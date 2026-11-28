@@ -24,6 +24,16 @@
 #include "ove/ove.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+/* Handler mode is privileged, but CONTROL.nPRIV still describes the
+ * interrupted task, so the MPU wrapper would raise privilege with an SVC
+ * on every tick that interrupts an unprivileged task.  Call the kernel
+ * function directly. */
+#ifdef xTaskGetSchedulerState
+#undef xTaskGetSchedulerState
+BaseType_t xTaskGetSchedulerState(void);
+#endif
+
 #include "serial_wrapper.h"
 #include "stm32f7xx_hal.h"
 
