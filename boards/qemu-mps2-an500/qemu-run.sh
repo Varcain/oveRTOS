@@ -164,8 +164,8 @@ if [ "${PERS_MODE}" = headless ]; then
         fi
     fi
     pers_restore() {
-        [ -n "${SAVED_TTY}" ] && stty "${SAVED_TTY}" 2>/dev/null
-        [ -n "${PERS_NET_PID}" ] && kill "${PERS_NET_PID}" 2>/dev/null
+        [ -n "${SAVED_TTY}" ] && stty "${SAVED_TTY}" 2>/dev/null || true
+        [ -n "${PERS_NET_PID}" ] && kill "${PERS_NET_PID}" 2>/dev/null || true
         [ "${NO_NET}" -eq 0 ] && rm -f "${PERS_NET_PATH}"
         true
     }
