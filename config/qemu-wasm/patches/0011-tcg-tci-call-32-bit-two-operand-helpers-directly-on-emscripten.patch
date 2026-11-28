@@ -1,0 +1,59 @@
+From: oveRTOS
+Subject: [PATCH] tcg/tci: call 32-bit two-operand helpers directly on Emscripten
+
+TCI calls the helpers of TCG call ops through libffi, which on
+Emscripten calls into JavaScript. With 0001-0010, a browser profile of
+lvmusic playback still showed ffi_call() at about 27% of the vCPU
+thread, 12% in bigintToI53Checked alone. Almost all of those calls were
+helper_add_setq(), from the SMLABB in LVGL's ARGB8888 to RGB565 blend,
+about 153,000 calls per frame. Its signature, (env, i32, i32) returning
+i32, is not one of the four that the interpreter calls directly.
+
+Call two more signatures through a typed function pointer: (env, i32,
+i32) returning i32, including add_setq (SMLAxy, SMLAWy, SMLAD),
+add_saturate and sub_saturate (QADD, QSUB, QDADD, QDSUB), udiv, ssat,
+usat, ssat16, usat16, v7m_tt (TT) and the flag-setting register shifts
+shl_cc, shr_cc, sar_cc and ror_cc; and (env, s32, s32) returning s32,
+which covers sdiv. The typemask codes of i32 and s32 differ, so each
+has its own case. As before, each argument is the low half of its
+8-byte slot and the result goes to stack[0], of which the result switch
+reads only the low half.
+
+Against 0001-0010 on identical FreeRTOS AN500 Linux firmware in
+headless Chromium (host load 1.7-4.4), lvmusic playback after the Play
+tap rose from 3.3-3.5 to 5.6-5.7 redraws/s (5 interleaved pairs,
+render 277-288 to 158-166 ms per frame) and lvbench from 21 to 24 FPS
+(3 rounds, render 29 to 20-21 ms); the shell loop held at 5.7-6.2 s. A
+guest program that runs SMLAxy, QADD/QSUB, SSAT/USAT, SDIV/UDIV and the
+register shifts on edge operands prints the same results and flags as
+native QEMU, and a build that passes the wrong operand to these cases
+prints different ones.
+---
+--- a/tcg/tci.c
++++ b/tcg/tci.c
+@@ -395,7 +395,7 @@
+  * libffi calls through JavaScript on Emscripten.  Call helpers of the
+  * signatures common on M-profile directly, keyed by the typemask that
+  * tcg_out_call() stores after the cif, and leave any result where
+- * ffi_call() does.  An i32 argument is the low half of its slot.
++ * ffi_call() does.  A 32-bit argument is the low half of its slot.
+  */
+ static inline bool QEMU_DISABLE_CFI tci_call_direct(void *func,
+                                                     tcg_target_ulong typemask,
+@@ -416,6 +416,16 @@
+     case dh_typemask(i32, 0) | dh_typemask(ptr, 1) | dh_typemask(i32, 2):
+         stack[0] = ((uint32_t (*)(void *, uint32_t))func)(a0, stack[1]);
+         return true;
++    case dh_typemask(i32, 0) | dh_typemask(ptr, 1) | dh_typemask(i32, 2) |
++         dh_typemask(i32, 3):
++        stack[0] = ((uint32_t (*)(void *, uint32_t, uint32_t))func)(
++            a0, stack[1], stack[2]);
++        return true;
++    case dh_typemask(s32, 0) | dh_typemask(ptr, 1) | dh_typemask(s32, 2) |
++         dh_typemask(s32, 3):
++        stack[0] = ((int32_t (*)(void *, int32_t, int32_t))func)(
++            a0, stack[1], stack[2]);
++        return true;
+     }
+     return false;
+ }
