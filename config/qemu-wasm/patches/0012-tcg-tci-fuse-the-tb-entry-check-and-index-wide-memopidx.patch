@@ -1,0 +1,253 @@
+From: oveRTOS
+Subject: [PATCH] tcg/tci: fuse the TB entry check and index wide MemOpIdx values
+
+Every translation block starts with the check of icount_decr.u32 that
+exits when an interrupt or exit is requested and, before its first
+instruction unless it has only one, a store that clears can_do_io.
+Native backends need a few host instructions for these; TCI dispatches
+each op, so with --enable-tcg-interpreter, -d out_asm shows most TBs of
+qemu-system-arm starting with
+
+    ld32u          r4, env, -16
+    tci_movi       r5, 0x0
+    tci_setcond32  r13, r4, r5, lt
+    brcond         r13, 0, ne, <exit_tb>
+    st8            r5, env, -12
+
+and ending with an exit_tb for the taken branch. Unless the TB uses
+icount or has CF_NOIRQ, which keep this sequence, emit one tci_tb_enter
+op from tcg_out_tb_start() instead: it returns the TB pointer plus
+TB_EXIT_REQUESTED, as that exit_tb would, when icount_decr.u32 is
+negative, and otherwise clears can_do_io. For a TB of one instruction
+it clears can_do_io before the store that sets it again, which is the
+same state when the instruction runs.
+
+The qemu_ld and qemu_st ops hold 16 bits of MemOpIdx, so TCI loads a
+wider one into a temporary with tci_movi and uses the three-register
+form, two dispatches per access. In serial TBs (without CF_PARALLEL)
+tcg_canonicalize_memop() sets MO_ATOM_NONE on every access, which puts
+its MemOpIdx above 16 bits; in parallel ones LDRD and STRD
+(MO_64 | MO_ALIGN_4 | MO_ATOM_SUBALIGN) still exceed it. Name such
+values instead by their index in a table of 256 entries, which
+translating vCPU threads claim with cmpxchg and which never change. If
+the table fills, the tci_movi form is still used.
+
+Neither change depends on the host, so both apply to every TCI build.
+On a native TCI build booting the FreeRTOS AN500 Linux image, 1,758 of
+the first 1,844 TBs translated started with tci_tb_enter, and all 4,871
+guest loads and stores in those 1,844 TBs used the indexed form. Guest
+LDRD/STRD and DSP checks printed the same results as without this
+patch, and the count of cpu_io_recompile() replays was about the same
+(127 against 128 in 30 s). Builds that
+skip the exit check or point at the next table entry stop booting, and
+one that does not clear can_do_io replays no device access.
+
+Against 0001-0011 on identical FreeRTOS AN500 Linux firmware in
+headless Chromium (host load 2.2-2.7, 3 interleaved rounds), lvmusic
+playback after the Play tap rose from 7.05-7.41 to 7.98-8.24 redraws/s
+and its render time fell from 131-138 to 115-119 ms per frame.
+
+---
+--- a/accel/tcg/translator.c
++++ b/accel/tcg/translator.c
+@@ -45,6 +45,18 @@
+     TCGv_i32 count = NULL;
+     TCGOp *icount_start_insn = NULL;
+ 
++#ifdef CONFIG_TCG_INTERPRETER
++    /*
++     * The interpreter runs the exit-request check and the can_do_io
++     * clear as one op, emitted by tcg_out_tb_start().
++     */
++    tcg_ctx->tci_tb_enter = !(cflags & (CF_USE_ICOUNT | CF_NOIRQ));
++    if (tcg_ctx->tci_tb_enter) {
++        tcg_ctx->exitreq_label = NULL;
++        return NULL;
++    }
++#endif
++
+     if ((cflags & CF_USE_ICOUNT) || !(cflags & CF_NOIRQ)) {
+         count = tcg_temp_new_i32();
+         tcg_gen_ld_i32(count, tcg_env,
+@@ -215,8 +227,13 @@
+         tcg_debug_assert(first_insn_start == db->insn_start);
+     } else {
+         tcg_debug_assert(first_insn_start != db->insn_start);
+-        tcg_ctx->emit_before_op = first_insn_start;
+-        set_can_do_io(db, false);
++#ifdef CONFIG_TCG_INTERPRETER
++        if (!tcg_ctx->tci_tb_enter)
++#endif
++        {
++            tcg_ctx->emit_before_op = first_insn_start;
++            set_can_do_io(db, false);
++        }
+     }
+     tcg_ctx->emit_before_op = db->insn_start;
+     set_can_do_io(db, true);
+--- a/include/tcg/tcg.h
++++ b/include/tcg/tcg.h
+@@ -389,6 +389,10 @@
+     struct TCGLabelPoolData *pool_labels;
+ 
+     TCGLabel *exitreq_label;
++#ifdef CONFIG_TCG_INTERPRETER
++    /* tcg_out_tb_start() emits the exit check and can_do_io clear. */
++    bool tci_tb_enter;
++#endif
+ 
+ #ifdef CONFIG_PLUGIN
+     /*
+--- a/tcg/tci/tcg-target.c.inc
++++ b/tcg/tci/tcg-target.c.inc
+@@ -1141,10 +1141,33 @@
+     .out_r = tcg_out_st,
+ };
+ 
++/*
++ * MemOpIdx values wider than 16 bits, named by index in the rrx ops.
++ * Entries are claimed with cmpxchg, as vCPU threads translate at once,
++ * and never change; 0 marks a free entry, which such a value never is.
++ */
++uint32_t tci_oi_table[256];
++
++static int tci_oi_index(MemOpIdx oi)
++{
++    for (unsigned i = 0; i < ARRAY_SIZE(tci_oi_table); i++) {
++        uint32_t old = qatomic_cmpxchg(&tci_oi_table[i], 0, oi);
++
++        if (old == 0 || old == oi) {
++            return i;
++        }
++    }
++    return -1;
++}
++
+ static void tgen_qemu_ld(TCGContext *s, TCGType type, TCGReg data,
+                          TCGReg addr, MemOpIdx oi)
+ {
+-    if (oi & ~0xffff) {
++    int k = (oi & ~0xffff) ? tci_oi_index(oi) : -1;
++
++    if (k >= 0) {
++        tcg_out_op_rrm(s, INDEX_op_tci_qemu_ld_rrx, data, addr, k);
++    } else if (oi & ~0xffff) {
+         tcg_out_movi(s, TCG_TYPE_I32, TCG_REG_TMP, oi);
+         tcg_out_op_rrr(s, INDEX_op_tci_qemu_ld_rrr, data, addr, TCG_REG_TMP);
+     } else {
+@@ -1164,7 +1187,11 @@
+ static void tgen_qemu_st(TCGContext *s, TCGType type, TCGReg data,
+                          TCGReg addr, MemOpIdx oi)
+ {
+-    if (oi & ~0xffff) {
++    int k = (oi & ~0xffff) ? tci_oi_index(oi) : -1;
++
++    if (k >= 0) {
++        tcg_out_op_rrm(s, INDEX_op_tci_qemu_st_rrx, data, addr, k);
++    } else if (oi & ~0xffff) {
+         tcg_out_movi(s, TCG_TYPE_I32, TCG_REG_TMP, oi);
+         tcg_out_op_rrr(s, INDEX_op_tci_qemu_st_rrr, data, addr, TCG_REG_TMP);
+     } else {
+@@ -1244,7 +1271,10 @@
+ 
+ static void tcg_out_tb_start(TCGContext *s)
+ {
+-    /* nothing to do */
++    if (s->tci_tb_enter) {
++        tcg_out_op_p(s, INDEX_op_tci_tb_enter,
++                     (void *)tcg_splitwx_to_rx(s->gen_tb) + TB_EXIT_REQUESTED);
++    }
+ }
+ 
+ bool tcg_target_has_memory_bswap(MemOp memop)
+--- a/tcg/tci/tcg-target-opc.h.inc
++++ b/tcg/tci/tcg-target-opc.h.inc
+@@ -15,3 +15,6 @@
+ DEF(tci_movcond32, 1, 2, 1, TCG_OPF_NOT_PRESENT)
+ DEF(tci_qemu_ld_rrr, 1, 2, 0, TCG_OPF_NOT_PRESENT)
+ DEF(tci_qemu_st_rrr, 0, 3, 0, TCG_OPF_NOT_PRESENT)
++DEF(tci_qemu_ld_rrx, 1, 1, 1, TCG_OPF_NOT_PRESENT)
++DEF(tci_qemu_st_rrx, 0, 2, 1, TCG_OPF_NOT_PRESENT)
++DEF(tci_tb_enter, 0, 0, 1, TCG_OPF_NOT_PRESENT)
+--- a/tcg/tci/tcg-target.h
++++ b/tcg/tci/tcg-target.h
+@@ -73,4 +73,7 @@
+ 
+ #define HAVE_TCG_QEMU_TB_EXEC
+ 
++/* MemOpIdx values of the qemu_ld/st_rrx ops; see tci_oi_index(). */
++extern uint32_t tci_oi_table[];
++
+ #endif /* TCG_TARGET_H */
+--- a/tcg/tci.c
++++ b/tcg/tci.c
+@@ -24,6 +24,8 @@
+ #include "disas/dis-asm.h"
+ #include "tcg-has.h"
+ #include <ffi.h>
++#include "exec/cpu-common.h"
++#include "hw/core/cpu.h"
+ #ifdef EMSCRIPTEN
+ #include "exec/helper-proto-common.h"
+ #ifndef CONFIG_USER_ONLY
+@@ -871,6 +873,19 @@
+             tci_args_l(insn, tb_ptr, &ptr);
+             return (uintptr_t)ptr;
+ 
++        case INDEX_op_tci_tb_enter:
++            {
++                CPUState *cs = env_cpu(env);
++
++                if (unlikely((int32_t)qatomic_read(&cs->neg.icount_decr.u32)
++                             < 0)) {
++                    tci_args_l(insn, tb_ptr, &ptr);
++                    return (uintptr_t)ptr;
++                }
++                cs->neg.can_do_io = false;
++            }
++            break;
++
+         case INDEX_op_goto_tb:
+             tci_args_l(insn, tb_ptr, &ptr);
+             tb_ptr = *(void **)ptr;
+@@ -896,6 +911,11 @@
+             oi = regs[r2];
+             regs[r0] = tci_qemu_ld(env, taddr, oi, tb_ptr);
+             break;
++        case INDEX_op_tci_qemu_ld_rrx:
++            tci_args_rrm(insn, &r0, &r1, &oi);
++            taddr = regs[r1];
++            regs[r0] = tci_qemu_ld(env, taddr, tci_oi_table[oi], tb_ptr);
++            break;
+ 
+         case INDEX_op_qemu_st:
+             tci_args_rrm(insn, &r0, &r1, &oi);
+@@ -908,6 +928,11 @@
+             oi = regs[r2];
+             tci_qemu_st(env, taddr, regs[r0], oi, tb_ptr);
+             break;
++        case INDEX_op_tci_qemu_st_rrx:
++            tci_args_rrm(insn, &r0, &r1, &oi);
++            taddr = regs[r1];
++            tci_qemu_st(env, taddr, regs[r0], tci_oi_table[oi], tb_ptr);
++            break;
+ 
+         case INDEX_op_mb:
+             /* Ensure ordering for all kinds */
+@@ -990,6 +1015,7 @@
+     case INDEX_op_br:
+     case INDEX_op_exit_tb:
+     case INDEX_op_goto_tb:
++    case INDEX_op_tci_tb_enter:
+         tci_args_l(insn, tb_ptr, &ptr);
+         info->fprintf_func(info->stream, "%-12s  %p", op_name, ptr);
+         break;
+@@ -1134,6 +1160,8 @@
+ 
+     case INDEX_op_qemu_ld:
+     case INDEX_op_qemu_st:
++    case INDEX_op_tci_qemu_ld_rrx:
++    case INDEX_op_tci_qemu_st_rrx:
+         tci_args_rrm(insn, &r0, &r1, &oi);
+         info->fprintf_func(info->stream, "%-12s  %s, %s, %x",
+                            op_name, str_r(r0), str_r(r1), oi);
