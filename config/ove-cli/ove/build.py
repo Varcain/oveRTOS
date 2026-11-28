@@ -588,7 +588,7 @@ def build_zephyr(ws):
 
     logger.info("Building Zephyr firmware")
     west_args = [
-        west, "build",
+        west, "build", "--cmake-only",
         "-b", zephyr_board,
         "-d", fw_build,
         board_dir,
@@ -603,6 +603,13 @@ def build_zephyr(ws):
     if tc:
         west_args.append(f"-DOVE_TOOLCHAIN_DIR={tc}")
     run(west_args, env=env, log_file=ws.build_log)
+    # Check before compiling: a dropped dependency otherwise surfaces as
+    # obscure C errors. merged_prj.conf holds the template, the app's
+    # prj.conf and rtos.config (the board's own conf files are not checked).
+    dot_config = os.path.join(fw_build, "zephyr", ".config")
+    if conf_file:
+        _check_config_landed("Zephyr", [conf_file], dot_config)
+    run([west, "build", "-d", fw_build], env=env, log_file=ws.build_log)
 
     # Copy images
     os.makedirs(ws.images_dir, exist_ok=True)
@@ -614,12 +621,7 @@ def build_zephyr(ws):
         if os.path.isfile(src_path):
             shutil.copy2(src_path, os.path.join(ws.images_dir, dst))
 
-    # merged_prj.conf holds the template, the app's prj.conf and rtos.config
-    # (the board's own conf files are not checked)
-    if conf_file:
-        _check_config_landed(
-            "Zephyr", [conf_file], os.path.join(fw_build, "zephyr", ".config"))
-    _check_rtos_config_drift(ws, os.path.join(fw_build, "zephyr", ".config"))
+    _check_rtos_config_drift(ws, dot_config)
     _check_source_trees_unchanged(ws)
     _create_run_or_flash_script(ws, rtos="zephyr")
 
