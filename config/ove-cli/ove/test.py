@@ -3912,8 +3912,7 @@ def test_qemu_freertos_linux_evread(ove_dir, output_dir):
                             "qemu-freertos-linux-evread", cwd=ove_dir)
 
 
-# NuttX's AN500 QEMU build has no network device, so the full interop profile
-# stops at eth0 bring-up. The isolation suites need no networking; run them on
+# The isolation suites need no networking, framebuffer or input; run them on
 # the minimal profile, which pins every optional Linux subsystem off.
 NUTTX_QEMU_LINUX_FRAGMENT = "qemu.nuttx.linux_interop_minimal"
 

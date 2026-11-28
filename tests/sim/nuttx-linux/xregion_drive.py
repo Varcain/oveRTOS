@@ -11,9 +11,8 @@
 # the shell survives. Broken inter-program isolation would instead let the store return (xregion
 # prints its "FAILED" line), fault the kernel (HardFault / up_assert / panic), or hang — all caught.
 #
-# Same shell-pipeline shape as segv_drive.py (QEMU's an500 MPU emulation is timing-fragile, so any
-# host-side pty/reader perturbs the unrelated phase-1 program; keystrokes go through a plain shell
-# pipeline with output redirected to a file, parsed afterward).
+# Same shell-pipeline shape as segv_drive.py: keystrokes go through a plain shell pipeline with
+# output redirected to a file, parsed afterward.
 #
 # Requires the active workspace to be the an500 NuttX linux_interop_minimal build (ove run uses it):
 #   ove defconfig-fragments qemu.nuttx.linux_interop_minimal && ove build

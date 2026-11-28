@@ -9,11 +9,8 @@
 # survives. A broken isolation would instead let the store return (segv prints its "FAILED" line),
 # fault the kernel (HardFault / up_assert / panic), or hang — all of which this test catches.
 #
-# The keystrokes are fed by a plain shell pipeline (printf ... | ove run --headless > log), NOT a Python
-# pty/subprocess reader: QEMU's mps2-an500 MPU emulation is timing-fragile, and any host-side reader
-# (a pty's line discipline, a draining thread, even a Python parent's GIL/scheduler jitter) perturbs
-# it enough to corrupt the unrelated phase-1 program. The shell pipeline with output redirected to a
-# file is the only stable shape. Output is parsed afterward.
+# The keystrokes are fed by a plain shell pipeline (printf ... | ove run --headless > log) and the
+# output is parsed afterward.
 #
 # Requires the active workspace to be the an500 NuttX linux_interop_minimal build (ove run uses it):
 #   ove defconfig-fragments qemu.nuttx.linux_interop_minimal && ove build
