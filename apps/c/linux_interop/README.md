@@ -12,6 +12,7 @@ personality core:
 | Engine | Board | CPU | Program isolation |
 |--------|-------|-----|-------------------|
 | **Zephyr**   | `qemu-mps2-an521` | Cortex-M33 | unprivileged + MPU (`CONFIG_USERSPACE`) |
+| **Zephyr**   | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`CONFIG_USERSPACE`) |
 | **FreeRTOS** | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`ARM_CM4_MPU`) |
 | **NuttX**    | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`CONTROL.nPRIV` + `PRIVDEFENA`, programmed by LXP's port in `BUILD_FLAT`) |
 
@@ -621,6 +622,8 @@ the actual artifact rather than only `.text`.
 ```sh
 # Zephyr / Cortex-M33 (an521):
 ove defconfig-fragments qemu-mps2-an521.zephyr.linux_interop
+# …or Zephyr / Cortex-M7 (an500):
+ove defconfig-fragments qemu-mps2-an500.zephyr.linux_interop
 # …or FreeRTOS / Cortex-M7 (an500):
 ove defconfig-fragments qemu-mps2-an500.freertos.linux_interop
 # …or NuttX / Cortex-M7 (an500):
@@ -726,7 +729,10 @@ option (`-Wl,--wrap=z_do_kernel_oops`) and the rootfs-fixture include path. The
 `CONFIG_USERSPACE` knobs come from `config/templates/prj.conf.j2`; LXP's Zephyr
 port (`modules/lxp/ports/zephyr/lxp_zephyr_port.c`) owns the native K_USER
 thread, memory-domain and fatal-error hooks, so illegal guest accesses terminate
-only the current Linux process.
+only the current Linux process. The an500 runs the same personality on a
+Cortex-M7 with Zephyr's ARMv7-M MPU; its Linux overlay moves the LAN9118 node
+to `0xa0000000`, where QEMU's AN500 model has it. The QEMU guest network has
+no host peer on Zephyr yet.
 
 **FreeRTOS — `qemu-mps2-an500` (Cortex-M7).** Reuses the *stock* an500 FreeRTOS
 board. Native Linux builds use the sim framework for thread, CPU, and heap
@@ -734,7 +740,7 @@ statistics, trace swimlanes, and sampling profiles with a `[Linux guest]` bucket
 The FreeRTOS an500 browser bundle opens the dashboard with Terminal, Log,
 LCD (`/dev/fb0`), pointer input (`/dev/input/event0`), Threads, CPU, heap,
 and trace swimlanes. The browser has no profiler or debugger.
-NuttX an500 and Zephyr an521 Linux bundles open a guest console terminal.
+NuttX an500 and Zephyr Linux bundles open a guest console terminal.
 When `CONFIG_OVE_LINUX` is set, the board drops the
 `vPortSVCHandler → SVC_Handler` alias so LXP's FreeRTOS port
 (`modules/lxp/ports/freertos/lxp_freertos_port.c`)

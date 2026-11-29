@@ -1,6 +1,6 @@
 # Board Configurations
 
-oveRTOS ships with two reference board definitions, `stm32f746g-discovery` and `qemu-mps2-an500`, plus `qemu-mps2-an521`, the Cortex-M33 board that Zephyr's Linux personality runs on. Each board lives under `boards/<name>/` and supplies:
+oveRTOS ships with two reference board definitions, `stm32f746g-discovery` and `qemu-mps2-an500`, plus `qemu-mps2-an521`, a Cortex-M33 board that also runs Zephyr's Linux personality. Each board lives under `boards/<name>/` and supplies:
 
 - `board.yaml` — machine-readable hardware description (clocks, memory, peripherals), plus under `rtos:` the engines the board supports and the upstream NuttX/Zephyr board each one builds. The board's Kconfig entry (`board.symbol`, `title`, `description`, optional `kconfig` attributes) and `OVE_BOARD_NAME` / `OVE_FLASH_SIZE` / `OVE_RAM_SIZE` / `OVE_MCU` are generated from it into `output/kconfig/boards/Config.in`
 - A CMakeLists.txt (or equivalent) that selects the correct backend and passes hardware parameters to the build
@@ -94,7 +94,7 @@ QEMU emulates no AN500 GPIO, storage or STM32 peripherals, so the board supplies
 | Watchdog | `qemu_watchdog.c`: QEMU's CMSDK APB watchdog; an unfed dog resets the machine `timeout_ms` after the last feed | same |
 | Network | `qemu_net.c`: lwIP netif over the frame rings in `/dev/shm/ove-net` | `qemu_netdev.c`: `eth0` over the same rings |
 
-QEMU's LAN9118 is not used. `qemu-run.sh` creates the ring file, and `config/scripts/qemu-net-bridge.py` connects it to the `tap-ove` interface that `sudo config/scripts/qemu-net-setup.sh` sets up. Without the TAP the interface still comes up, without a carrier, and network configuration succeeds.
+FreeRTOS and NuttX do not use QEMU's LAN9118; Zephyr's Linux build drives it through Zephyr's SMSC911x driver, without a host peer. `qemu-run.sh` creates the ring file, and `config/scripts/qemu-net-bridge.py` connects it to the `tap-ove` interface that `sudo config/scripts/qemu-net-setup.sh` sets up. Without the TAP the interface still comes up, without a carrier, and network configuration succeeds.
 
 ```bash
 # After building:
@@ -120,14 +120,14 @@ For this example, `output/web/<rtos>/<app>/serve/` contains the sim dashboard, t
 - The page needs `SharedArrayBuffer`, so it must be cross-origin isolated. `serve/run.sh` sends the COOP/COEP headers; on a static host such as GitHub Pages the bundled `coi-serviceworker.js` supplies them.
 - The dashboard shows the display, terminal, log, audio, thread panel and trace swimlanes and takes pointer, terminal and audio input. The browser has no profiler, debugger or network peer.
 
-Linux personality bundles carry the rootfs image `qemu-run.sh` would load. FreeRTOS an500 opens the dashboard. NuttX an500 and Zephyr an521 open a guest console terminal.
+Linux personality bundles carry the rootfs image `qemu-run.sh` would load. FreeRTOS an500 opens the dashboard. NuttX an500 and Zephyr, on either board, open a guest console terminal.
 
 ```bash
-make web.freertos.linux_interop       # FreeRTOS or NuttX, on the an500
+make web.freertos.linux_interop       # FreeRTOS, NuttX or Zephyr, on the an500
 make web-an521.zephyr.linux_interop   # Zephyr, on the an521
 ```
 
-`make docs-demos` adds these three to the site as `demos/<rtos>/linux_interop/`, booting each under the native QEMU first and keeping those that reach the login prompt. Their rootfs is the local Buildroot output when there is one; otherwise the docs build downloads the copy `manifest.yaml` pins under `tools.linux-rootfs` (a URL and its SHA-256) and leaves the demos TBD while no URL is set. `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes any personality web build bundle that file instead.
+`make docs-demos` adds the FreeRTOS, NuttX and an521 Zephyr bundles to the site as `demos/<rtos>/linux_interop/`, booting each under the native QEMU first and keeping those that reach the login prompt. Their rootfs is the local Buildroot output when there is one; otherwise the docs build downloads the copy `manifest.yaml` pins under `tools.linux-rootfs` (a URL and its SHA-256) and leaves the demos TBD while no URL is set. `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes any personality web build bundle that file instead.
 
 A variant is declared under `variants:` in `board.yaml`: a name that stands in for the board in `<board>.<rtos>.<app>` and adds Kconfig lines (`CONFIG_OVE_SIM_WEB=y` here).
 

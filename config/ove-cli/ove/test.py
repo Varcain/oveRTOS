@@ -4074,6 +4074,32 @@ def test_qemu_zephyr_linux_kstress(ove_dir, output_dir):
     return _linux_kstress(ove_dir, output_dir, ZEPHYR_QEMU_LINUX_FRAGMENT, "zephyr")
 
 
+def _zephyr_an500_linux(ove_dir, output_dir, drive_name, label):
+    """Zephyr AN500 Linux full profile under a tests/sim/zephyr-linux drive, which runs
+    ove run in the workspace OVE_WORKSPACE_DIR names. Builds that workspace without
+    activating it. Manual/opt-in (QEMU + uClinux boot)."""
+    ove = venv.bin_path(ove_dir, "ove")
+    workspace = Path(output_dir) / "qemu-mps2-an500" / "zephyr" / "linux_interop"
+    env = dict(os.environ, **{WORKSPACE_DIR_ENV: str(workspace)})
+    run([ove, "defconfig-fragments", "qemu-mps2-an500.zephyr.linux_interop", "--no-activate"],
+        cwd=ove_dir, env=env)
+    for step in ("download", "configure", "build"):
+        run([ove, step], cwd=ove_dir, env=env)
+    drive = os.path.join(ove_dir, "tests", "sim", "zephyr-linux", drive_name + "_drive.py")
+    logdir = os.path.join(output_dir, "tests", label)
+    os.makedirs(logdir, exist_ok=True)
+    return _run_test_binary([sys.executable, drive, os.path.join(logdir, drive_name + ".log")],
+                            label, cwd=ove_dir, env=env)
+
+
+def test_qemu_zephyr_an500_linux_segv(ove_dir, output_dir):
+    return _zephyr_an500_linux(ove_dir, output_dir, "segv", "qemu-zephyr-an500-linux-segv")
+
+
+def test_qemu_zephyr_an500_linux_kstress(ove_dir, output_dir):
+    return _zephyr_an500_linux(ove_dir, output_dir, "kstress", "qemu-zephyr-an500-linux-kstress")
+
+
 def test_qemu_freertos_linux_kstress(ove_dir, output_dir):
     return _linux_kstress(ove_dir, output_dir, "qemu.freertos.linux_interop", "freertos")
 
@@ -4454,6 +4480,8 @@ TEST_TARGETS = {
     "qemu-zephyr-linux-segv": test_qemu_zephyr_linux_segv,
     "qemu-nuttx-linux-kstress": test_qemu_nuttx_linux_kstress,
     "qemu-zephyr-linux-kstress": test_qemu_zephyr_linux_kstress,
+    "qemu-zephyr-an500-linux-segv": test_qemu_zephyr_an500_linux_segv,
+    "qemu-zephyr-an500-linux-kstress": test_qemu_zephyr_an500_linux_kstress,
     "qemu-freertos-linux-kstress": test_qemu_freertos_linux_kstress,
     "renode-stm32f746-freertos": test_renode_stm32f746_freertos,
     "renode-stm32f746-freertos-zeroheap": test_renode_stm32f746_freertos_zeroheap,

@@ -9,6 +9,21 @@
  * zephyr,uart-pipe choice is left alone (nothing here enables UART_PIPE).
  */
 
+/* QEMU's mps2-an500 maps its LAN9118 at 0xa0000000; the MPS2 devicetree
+ * Zephyr shares with the AN385 places it at 0x40200000, where nothing answers
+ * and the driver's ID read takes a bus fault at boot. */
+/delete-node/ &eth0;
+
+/ {
+	soc {
+		eth0: eth@a0000000 {
+			compatible = "smsc,lan9220";
+			reg = <0xa0000000 0x100000>;
+			interrupts = <13 3>;
+		};
+	};
+};
+
 / {
 	/* qemu-run.sh rejects a rootfs larger than this reserved window. */
 	lxp_rootfs_ram: memory@60000000 {

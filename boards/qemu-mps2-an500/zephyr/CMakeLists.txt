@@ -14,7 +14,8 @@ ove_zephyr_pre_find()
 
 if(OVE_LINUX)
     # Split PSRAM between the QEMU-loaded rootfs and the NOLOAD program-pool
-    # region (see ove-psram.overlay), as on the AN521.
+    # region (see ove-psram.overlay), as on the AN521, and move the LAN9118
+    # node to the address QEMU's AN500 model uses.
     set(EXTRA_DTC_OVERLAY_FILE ${CMAKE_CURRENT_LIST_DIR}/ove-psram.overlay)
 else()
     # DTS overlay for semihosting display (adds zephyr,display chosen node)

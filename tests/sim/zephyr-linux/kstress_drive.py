@@ -10,6 +10,7 @@
 # The shell must survive both and poweroff cleanly. Same shell-pipeline shape as segv_drive.py (the
 # Cortex-M MPU emulation is timing-fragile — no host-side pty/reader). Run from the repo root with the
 # active workspace = this engine's linux_interop_minimal build (ove run uses it).
+# The AN500 targets set OVE_WORKSPACE_DIR, so ove run uses that workspace instead.
 #
 # Usage: kstress_drive.py [logfile]
 import subprocess, sys, re, os

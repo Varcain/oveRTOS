@@ -14,6 +14,7 @@
 # readers). NOTE the FULL board name for the workspace: this drive and the DSP note below target
 # the AN521 and `qemu.zephyr` prefix-matches the an500, so the build is
 # qemu-mps2-an521.zephyr.linux_interop_minimal.
+# The AN500 targets set OVE_WORKSPACE_DIR, so ove run uses that workspace instead.
 #
 # A SQLite statement then runs ARMv7E-M DSP code (SMLABB): QEMU models the AN521 CPU0 without the
 # DSP extension, which the shared guest needs, so qemu-run.sh must enable it for this to pass.

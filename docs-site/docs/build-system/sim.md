@@ -9,7 +9,7 @@ bundles. Native QEMU also shows profiling samples. The native NuttX Linux dashbo
 shows the same panels without profiling samples. The LCD and pointer input need an app profile
 with `/dev/fb0` and `/dev/input/event0`, which the minimal one lacks. Linux browser
 bundles omit the profiler and debugger.
-NuttX an500 and Zephyr an521 Linux bundles open a guest console terminal.
+NuttX an500 and Zephyr Linux bundles open a guest console terminal.
 
 ## Architecture
 
@@ -217,7 +217,7 @@ Each sample is `u64 ts_us`, `u32 tid`, `u8 depth`, `u8 state`, `u16 isr` (interr
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `CONFIG_OVE_SIM` | bool | selected by the an500 for non-Linux, FreeRTOS Linux and native NuttX Linux builds | Enable the simulation plugin framework |
-| `CONFIG_OVE_SIM_WEB` | bool | `n` | Also package the QEMU firmware for a web browser (`make web.<rtos>.<app>`; `web-an521.zephyr.<app>` for Zephyr's Linux personality) |
+| `CONFIG_OVE_SIM_WEB` | bool | `n` | Also package the QEMU firmware for a web browser (`make web.<rtos>.<app>`; Zephyr's Linux personality also builds as `web-an521.zephyr.<app>`) |
 | `CONFIG_OVE_SIM_DASHBOARD` | bool | `y` with `CONFIG_OVE_SIM` | Enable the dashboard |
 | `CONFIG_OVE_THREAD_STATE_STATS` | bool | `y` with `CONFIG_OVE_SIM` | Per-thread state time tracking (prerequisite for trace and profiler) |
 | `CONFIG_OVE_TRACE_STREAM` | bool | `y` with `CONFIG_OVE_SIM` and `CONFIG_OVE_THREAD_STATE_STATS` | Stream state transitions for dashboard swimlanes |
