@@ -50,6 +50,14 @@ tools:
     url: "https://github.com/Varcain/oveRTOS/releases/download/linux-rootfs-2026-11-28/rootfs.cpio"
     sha256: "12b5a1833b2ae51b1f404d26aa5c14319b37f63b00c7124c145f152d52b678e1"
 
+  # The Buildroot fork that builds the Linux personality rootfs; `ove download`
+  # fetches this commit shallow into dl/buildroot-<hash> for CONFIG_OVE_LINUX
+  # workspaces.  Code ignores `branch`; it records where pins come from.
+  buildroot:
+    url: "https://github.com/Varcain/buildroot.git"
+    branch: "lxp"
+    version: "1788ec4295be4bc07c87b413e7ee9e171ea4b51c"
+
 rtos:
   freertos:
     stm32cubef7:

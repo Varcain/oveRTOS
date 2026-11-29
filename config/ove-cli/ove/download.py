@@ -78,6 +78,37 @@ def git_clone(url, tag, dest, name, submodules=None):
     return True
 
 
+def git_fetch_commit(url, sha, dest, name):
+    """Fetch one commit of a git repository into dest with shallow depth."""
+    if os.path.isdir(dest):
+        logger.info(f"{name}: up to date")
+        return True
+
+    logger.info(f"{name}: fetching (commit: {sha})...")
+    # Unlike git clone, init+fetch leaves a partial tree on failure.
+    tmp = dest + ".part"
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    def _git(*args):
+        ret = subprocess.run(["git", *args], capture_output=True, text=True)
+        if ret.returncode != 0:
+            raise RuntimeError(ret.stderr.strip())
+
+    try:
+        _git("init", "-q", tmp)
+        _retry(lambda: _git("-C", tmp, "fetch", "-q", "--depth", "1",
+                            url, sha), f"git fetch {name}")
+        _git("-C", tmp, "checkout", "-q", "FETCH_HEAD")
+        os.rename(tmp, dest)
+    except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        logger.error(f"git fetch failed for {name}: {e}")
+        return False
+
+    logger.info(f"{name}: done")
+    return True
+
+
 def extract_tarball(tarball_path, dest_dir, name):
     """Extract a tarball to dest_dir."""
     if not os.path.isfile(tarball_path):
@@ -205,6 +236,23 @@ def download_picolibc(config, dl_dir, ws_dl_dir=None, manifest=None):
 
     dest, link, global_link = hashed_dir(dl_dir, "picolibc", tag, ws_dl_dir)
     ok = git_clone(url, tag, dest, "picolibc")
+    if os.path.isdir(dest):
+        update_symlink(link, dest)
+        if global_link:
+            update_symlink(global_link, dest)
+    return ok
+
+
+def download_buildroot(manifest, dl_dir, ws_dl_dir=None):
+    """Download the Buildroot fork that builds the Linux personality rootfs."""
+    url = get_component(manifest, "tools", "buildroot", "url")
+    sha = get_component(manifest, "tools", "buildroot", "version")
+    if not url or not sha:
+        logger.error("buildroot version/url missing from manifest.yaml")
+        return False
+
+    dest, link, global_link = hashed_dir(dl_dir, "buildroot", sha, ws_dl_dir)
+    ok = git_fetch_commit(url, sha, dest, "buildroot")
     if os.path.isdir(dest):
         update_symlink(link, dest)
         if global_link:
@@ -1081,6 +1129,10 @@ def download_all(ws):
         ok = download_nuttx(config, ws.dl_dir, ws.build_dir,
                             ws.ws_dl_dir, manifest=manifest) and ok
 
+    # The Linux personality rootfs builds the same way on every RTOS.
+    if get_bool(config, "CONFIG_OVE_LINUX"):
+        ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
+
     if get_bool(config, "CONFIG_OVE_INFER"):
         ok = download_tflm(config, ws.dl_dir, ws.ws_dl_dir,
                            manifest=manifest) and ok
@@ -1159,6 +1211,8 @@ def cmd_download(args):
             wanted.append("tflite-micro")
         if get_bool(ws.config, "CONFIG_OVE_NET"):
             wanted += ["lwip", "mbedtls"]
+        if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+            wanted.append("buildroot")
         print(f"[dry-run] would download into {ws.ws_dl_dir}")
         for name in wanted:
             print(f"[dry-run]   {name}")
