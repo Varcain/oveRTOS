@@ -88,8 +88,8 @@ def _preflight_check(ws):
 _PATCH_STATE_VERSION = 1
 _PATCH_STATE_FILE = ".ove_patch_state.json"
 
-# A rootfs.cpio for a Linux personality web bundle in place of the Buildroot
-# output the workspace configures.
+# A rootfs.cpio that replaces the configured Buildroot output for every
+# consumer of a Linux build's staged <ws>/build/rootfs.cpio.
 LINUX_ROOTFS_ENV = "OVE_LINUX_ROOTFS"
 
 
@@ -1103,23 +1103,16 @@ def _personality_web_config(ws, machine, serve_dir):
     The page runs QEMU with the arguments the board's qemu-run.sh uses for
     a personality build: the guest console on UART1 (stdio), the rootfs
     loaded raw into its window, and the image fit-rootfs.py picks for that
-    window.  The rootfs is the configured Buildroot output's, or the file
-    OVE_LINUX_ROOTFS names (the docs demos use a published image).
+    window.  The rootfs is the one ove build staged in the build directory.
     """
     from .workspace import get_str
 
-    rootfs = os.environ.get(LINUX_ROOTFS_ENV)
-    if not rootfs:
-        br = get_str(ws.config, "CONFIG_OVE_BUILDROOT") or "../buildroot"
-        out = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT") or "output"
-        if not os.path.isabs(br):
-            br = os.path.join(ws.ove_dir, br)
-        rootfs = os.path.normpath(
-            os.path.join(br, out, "images", "rootfs.cpio"))
+    rootfs = os.path.join(ws.build_dir, "rootfs.cpio")
     base = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_BASE")
     size = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_SIZE")
     if not os.path.isfile(rootfs):
-        logger.error(f"web bundle: {rootfs} not found (build Buildroot first)")
+        logger.error(f"web bundle: {rootfs} not found (build Buildroot or "
+                     f"set {LINUX_ROOTFS_ENV}, then run 'ove build')")
         sys.exit(1)
     if not base or not size:
         logger.error("web bundle: the rootfs window is not configured")
@@ -1253,6 +1246,23 @@ def _check_rtos_config_drift(ws, config_path):
         logger.debug("Run 'ove rtos-menuconfig' to inspect.")
 
 
+def _stage_linux_rootfs(ws):
+    """Link <build>/rootfs.cpio to the rootfs every Linux consumer reads."""
+    from .utils import update_symlink
+    from .workspace import get_str
+
+    target = os.environ.get(LINUX_ROOTFS_ENV) or os.path.join(
+        ws.ove_dir, get_str(ws.config, "CONFIG_OVE_BUILDROOT") or "../buildroot",
+        get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT") or "output",
+        "images", "rootfs.cpio")
+    target = os.path.abspath(target)
+    link = os.path.join(ws.build_dir, "rootfs.cpio")
+    update_symlink(link, target)
+    if not os.path.isfile(link):
+        logger.warning(f"Linux rootfs {target} not found: build Buildroot "
+                       f"or set {LINUX_ROOTFS_ENV}")
+
+
 def build(ws):
     """Auto-detect RTOS and build."""
     from .manifest import warn_if_dirty
@@ -1267,6 +1277,8 @@ def build(ws):
 
     _preflight_check(ws)
     _check_generated_current(ws)
+    if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+        _stage_linux_rootfs(ws)
 
     dispatch = {
         "freertos": build_freertos,

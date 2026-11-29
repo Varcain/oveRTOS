@@ -98,16 +98,11 @@ PERS_MODE=""
 if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_CFG}"; then
     # The rootfs cpio is XIP'd from PSRAM @ 0x60000000 (not embedded in the ELF — keeps the
     # 11 MB rootfs off the 4 MB internal flash; the QEMU analog of the STM32 QSPI-NOR rootfs).
-    # Inject the raw cpio into PSRAM at reset with -device loader. Resolve its path the way
-    # cmake/OveLinuxFixtures.cmake does: <OVE_BUILDROOT>/<OVE_LINUX_ROOTFS_OUTPUT>/images/.
-    _br="$(sed -n 's/^CONFIG_OVE_BUILDROOT="\(.*\)"$/\1/p' "${PERSONALITY_CFG}")"; _br="${_br:-../buildroot}"
-    _ro="$(sed -n 's/^CONFIG_OVE_LINUX_ROOTFS_OUTPUT="\(.*\)"$/\1/p' "${PERSONALITY_CFG}")"; _ro="${_ro:-output}"
-    case "${_br}" in
-        /*) ROOTFS_CPIO="${_br}/${_ro}/images/rootfs.cpio" ;;
-        *)  ROOTFS_CPIO="${OVE_DIR}/${_br}/${_ro}/images/rootfs.cpio" ;;
-    esac
+    # Inject the raw cpio into PSRAM at reset with -device loader. The cpio is the one
+    # `ove build` staged in the workspace's build directory.
+    ROOTFS_CPIO="${OVE_WS_DIR:-$(dirname "$(realpath "${ELF}")")}/build/rootfs.cpio"
     if [ ! -f "${ROOTFS_CPIO}" ]; then
-        echo "[qemu-run] ERROR: rootfs.cpio not found at ${ROOTFS_CPIO} (build Buildroot first)" >&2
+        echo "[qemu-run] ERROR: rootfs.cpio not found at ${ROOTFS_CPIO} (run 'ove build')" >&2
         exit 1
     fi
     ROOTFS_BASE="$(sed -n 's/^CONFIG_OVE_LINUX_ROOTFS_BASE=//p' "${PERSONALITY_CFG}")"

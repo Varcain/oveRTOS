@@ -1,0 +1,94 @@
+# Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of oveRTOS.
+
+"""Check that Linux builds stage one rootfs.cpio and its consumers read it."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from ove import build, image_id
+from ove.utils import hash_file
+
+BOARDS = Path(__file__).resolve().parents[2] / "boards"
+
+
+class LinuxRootfsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.ws = SimpleNamespace(
+            ove_dir=str(self.root / "ove"), build_dir=str(self.root / "ws/build"),
+            linux_guest_float_abi="soft",
+            config={"CONFIG_OVE_BUILDROOT": "../br",
+                    "CONFIG_OVE_LINUX_ROOTFS_OUTPUT": "output"})
+        os.makedirs(self.ws.build_dir)
+        self.link = Path(self.ws.build_dir, "rootfs.cpio")
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(build.LINUX_ROOTFS_ENV, None)
+
+    def _file(self, rel, data=b"070701"):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_stages_buildroot_output_then_env(self):
+        output = self._file("br/output/images/rootfs.cpio")
+        build._stage_linux_rootfs(self.ws)
+        self.assertEqual(self.link.resolve(), output)
+
+        other = self._file("published.cpio")
+        os.environ[build.LINUX_ROOTFS_ENV] = str(other)
+        build._stage_linux_rootfs(self.ws)
+        self.assertEqual(self.link.resolve(), other)
+
+    def test_missing_rootfs_only_warns(self):
+        with self.assertLogs("ove", "WARNING"):
+            build._stage_linux_rootfs(self.ws)
+        self.assertTrue(self.link.is_symlink())
+        self.assertFalse(self.link.exists())
+
+    def test_qemu_run_loads_the_staged_rootfs(self):
+        target = self._file("rootfs.cpio")
+        self._file("bin/qemu-system-arm", b'#!/bin/sh\necho "$@"\n').chmod(0o755)
+        os.environ["PATH"] = f"{self.root / 'bin'}:{os.environ['PATH']}"
+        for board in ("qemu-mps2-an500", "qemu-mps2-an521"):
+            with self.subTest(board=board):
+                ws = self.root / board
+                self._file(f"{board}/.config", b"CONFIG_OVE_LINUX=y\n"
+                           b'CONFIG_OVE_BUILDROOT="/nonexistent"\n'
+                           b"CONFIG_OVE_LINUX_ROOTFS_BASE=0x60000000\n"
+                           b"CONFIG_OVE_LINUX_ROOTFS_SIZE=0x00800000\n")
+                elf = self._file(f"{board}/images/firmware.elf", b"")
+                (ws / "build").mkdir()
+                (ws / "build/rootfs.cpio").symlink_to(target)
+                run = subprocess.run(
+                    [str(BOARDS / board / "qemu-run.sh"), str(elf), "--headless",
+                     "--no-net", "--no-gdb"], stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(f"loader,file={ws}/build/rootfs.cpio,", run.stdout)
+
+    def test_image_id_hashes_the_staged_rootfs(self):
+        self.ws.config["CONFIG_OVE_BUILDROOT"] = "/nonexistent"
+        target = self._file("rootfs.cpio")
+        self.link.symlink_to(target)
+        info = image_id._rootfs(self.ws)
+        self.assertEqual(info["path"], os.path.realpath(target))
+        self.assertEqual(info["sha256"], hash_file(str(target)))
+        self.assertEqual(info["output"], "output")
+
+
+if __name__ == "__main__":
+    unittest.main()

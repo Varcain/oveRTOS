@@ -90,25 +90,17 @@ def build_id(ws):
 
 
 def _rootfs(ws):
-    """Identify the Buildroot rootfs.cpio backing a Linux personality build.
+    """Identify the staged rootfs.cpio backing a Linux personality build.
 
     Reports the *configured* output subdir rather than the one the guest ABI
-    implies: this records what the build actually embedded, so that a
-    contradiction between the two stays visible instead of being normalised
-    away here.  See :func:`rootfs_abi_conflict`.
+    implies, so that a contradiction between the two stays visible instead
+    of being normalised away here.  See :func:`rootfs_abi_conflict`.
     """
     if ws.linux_guest_float_abi is None:
         return None
     from .workspace import get_str
-    br = get_str(ws.config, "CONFIG_OVE_BUILDROOT")
     out = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT")
-    if not br or not out:
-        return None
-    # Relative Buildroot paths resolve against the oveRTOS root, matching
-    # cmake/OveLinuxFixtures.cmake.
-    if not os.path.isabs(br):
-        br = os.path.join(ws.ove_dir, br)
-    path = os.path.normpath(os.path.join(br, out, "images", "rootfs.cpio"))
+    path = os.path.realpath(os.path.join(ws.build_dir, "rootfs.cpio"))
     info = {"path": path, "output": out}
     if os.path.isfile(path):
         info["sha256"] = hash_file(path)

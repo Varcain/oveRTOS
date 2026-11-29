@@ -51,16 +51,10 @@ OVE_WS_DIR="$(ove_ws_dir "${ELF}" || true)"
 PERSONALITY_CFG="${OVE_WS_DIR:-$(dirname "$(realpath "${ELF}")")}/.config"
 PERS_ARGS=()
 if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_CFG}"; then
-    _br="$(sed -n 's/^CONFIG_OVE_BUILDROOT="\(.*\)"$/\1/p' "${PERSONALITY_CFG}")"
-    _br="${_br:-../buildroot}"
-    _ro="$(sed -n 's/^CONFIG_OVE_LINUX_ROOTFS_OUTPUT="\(.*\)"$/\1/p' "${PERSONALITY_CFG}")"
-    _ro="${_ro:-output}"
-    case "${_br}" in
-        /*) ROOTFS_CPIO="${_br}/${_ro}/images/rootfs.cpio" ;;
-        *)  ROOTFS_CPIO="${OVE_DIR}/${_br}/${_ro}/images/rootfs.cpio" ;;
-    esac
+    # The cpio `ove build` staged in the workspace's build directory.
+    ROOTFS_CPIO="${OVE_WS_DIR:-$(dirname "$(realpath "${ELF}")")}/build/rootfs.cpio"
     if [ ! -f "${ROOTFS_CPIO}" ]; then
-        echo "[qemu-run] ERROR: rootfs.cpio not found at ${ROOTFS_CPIO} (build Buildroot first)" >&2
+        echo "[qemu-run] ERROR: rootfs.cpio not found at ${ROOTFS_CPIO} (run 'ove build')" >&2
         exit 1
     fi
     ROOTFS_BASE="$(sed -n 's/^CONFIG_OVE_LINUX_ROOTFS_BASE=//p' "${PERSONALITY_CFG}")"
