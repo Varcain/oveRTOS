@@ -1,0 +1,27 @@
+/*
+ * Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Linux personality: split the AN500 PSRAM (16 MB @ 0x60000000) between a raw
+ * rootfs loaded by QEMU and a NOLOAD linker region ("OVE_PROG_RAM") for the
+ * program pools, as on the AN521. UART1 stays the LXP console, so the board's
+ * zephyr,uart-pipe choice is left alone (nothing here enables UART_PIPE).
+ */
+
+/ {
+	/* qemu-run.sh rejects a rootfs larger than this reserved window. */
+	lxp_rootfs_ram: memory@60000000 {
+		device_type = "memory";
+		reg = <0x60000000 0x00800000>;
+	};
+
+	/* Guest program rows, their cold captures and the optional 256 KiB
+	 * netfs-exec stage in the upper 8 MiB. */
+	lxp_pool_ram: memory@60800000 {
+		device_type = "memory";
+		reg = <0x60800000 0x00800000>;
+		compatible = "zephyr,memory-region", "mmio-sram";
+		zephyr,memory-region = "OVE_PROG_RAM";
+	};
+};

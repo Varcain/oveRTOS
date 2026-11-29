@@ -12,11 +12,17 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../../cmake/OveZephyrCommon.cmake)
 
 ove_zephyr_pre_find()
 
-# DTS overlay for semihosting display (adds zephyr,display chosen node)
-set(DTC_OVERLAY_FILE "${OVE_BOARD_DIR}/dts/shmem_display.overlay" CACHE STRING "" FORCE)
+if(OVE_LINUX)
+    # Split PSRAM between the QEMU-loaded rootfs and the NOLOAD program-pool
+    # region (see ove-psram.overlay), as on the AN521.
+    set(EXTRA_DTC_OVERLAY_FILE ${CMAKE_CURRENT_LIST_DIR}/ove-psram.overlay)
+else()
+    # DTS overlay for semihosting display (adds zephyr,display chosen node)
+    set(DTC_OVERLAY_FILE "${OVE_BOARD_DIR}/dts/shmem_display.overlay" CACHE STRING "" FORCE)
 
-# Shmem display driver (writes to /dev/shm/ove-fb via semihosting)
-list(APPEND ZEPHYR_EXTRA_MODULES ${OVE_BOARD_DIR}/drivers)
+    # Shmem display driver (writes to /dev/shm/ove-fb via semihosting)
+    list(APPEND ZEPHYR_EXTRA_MODULES ${OVE_BOARD_DIR}/drivers)
+endif()
 
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(ove_firmware)
@@ -54,6 +60,10 @@ endif()
 if(OVE_AUDIO)
     list(APPEND SIM_QEMU_SOURCES ${OVE_DIR}/sim/hal/sim_audio.c)
 endif()
+# The headless Linux personality (OVE_SIM off) has no sim transport.
+if(NOT OVE_SIM)
+    set(SIM_QEMU_SOURCES)
+endif()
 if(OVE_ASYNC_NET)
     list(APPEND SIM_QEMU_SOURCES ${OVE_BOARD_DIR}/../src/qemu_net_async.c)
 endif()
@@ -63,6 +73,12 @@ target_sources(app PRIVATE
     ${OVE_BACKEND_SOURCES}
     ${SIM_QEMU_SOURCES}
 )
+
+# The Linux personality seam traps the program's svc by interposing the
+# engine's software-fault handler at link time; qemu-run.sh loads the rootfs.
+if(OVE_LINUX)
+    target_link_options(app PUBLIC "-Wl,--wrap=z_do_kernel_oops")
+endif()
 
 ove_zephyr_add_tflm_if_enabled()
 ove_zephyr_add_mbedtls_if_enabled()

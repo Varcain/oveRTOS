@@ -4004,8 +4004,8 @@ def test_qemu_zephyr_linux_segv(ove_dir, output_dir):
     It also runs a MicroPython SQLite statement that executes DSP code (needs MicroPython's sqlite3
     and libsqlite3 in the rootfs).
 
-    Uses the FULL board name (qemu-mps2-an521.zephyr.linux_interop_minimal) — `qemu.zephyr`
-    prefix-matches the an500 and would drop USERSPACE. Manual/opt-in — needs the embedded Buildroot rootfs.cpio carrying
+    Uses the FULL board name (qemu-mps2-an521.zephyr.linux_interop_minimal): the drive targets
+    the AN521 and `qemu.zephyr` prefix-matches the an500. Manual/opt-in — needs the embedded Buildroot rootfs.cpio carrying
     /usr/bin/segv plus QEMU and the slow uClinux boot, so it is deliberately NOT in any auto-run
     group."""
     ove = venv.bin_path(ove_dir, "ove")

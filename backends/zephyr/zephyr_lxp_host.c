@@ -65,8 +65,18 @@ BUILD_ASSERT(CONFIG_ETH_STM32_HAL_RX_THREAD_PRIO == OVE_ZEPHYR_PRIO_ABOVE_NORMAL
 
 #if defined(CONFIG_OVE_BOARD_STM32F746G_DISCO)
 #define OVE_PROG_RAM_NODE DT_NODELABEL(sdram1)
-#else
+#elif defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN500) || defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN521)
+/* QEMU MPS2: the rootfs and guest pool split one 16 MiB PSRAM bank. */
+#define OVE_LXP_QEMU_MPS2 1
 #define OVE_PROG_RAM_NODE DT_NODELABEL(lxp_pool_ram)
+#if defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN500)
+/* PMSAv7 RASR TEX/S/C/B of K_MEM_PARTITION_P_RW_U_RW: WBWA non-shareable. */
+#define OVE_LXP_GUEST_TEXSCB 0x0bu
+#else
+#define OVE_LXP_GUEST_TEXSCB 0x08u
+#endif
+#else
+#error "Zephyr Linux personality: unsupported board"
 #endif
 
 #if defined(CONFIG_MPU_REQUIRES_POWER_OF_TWO_ALIGNMENT)
@@ -94,7 +104,7 @@ _Static_assert(offsetof(struct lxp_ove_zephyr_guest_storage, prog_regions) % LXP
 		       0u,
 	       "program rows must be aligned to their MPU region size");
 
-#if defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN521)
+#if defined(OVE_LXP_QEMU_MPS2)
 BUILD_ASSERT(DT_REG_ADDR(DT_NODELABEL(lxp_rootfs_ram)) == OVE_LXP_ROOTFS_BASE,
 	     "generated rootfs base must match devicetree");
 BUILD_ASSERT(DT_REG_SIZE(DT_NODELABEL(lxp_rootfs_ram)) == OVE_LXP_ROOTFS_SIZE,
@@ -104,9 +114,9 @@ BUILD_ASSERT(DT_REG_ADDR(DT_NODELABEL(lxp_pool_ram)) == OVE_LXP_GUEST_POOL_BASE,
 BUILD_ASSERT(DT_REG_SIZE(DT_NODELABEL(lxp_pool_ram)) == OVE_LXP_GUEST_POOL_SIZE,
 	     "generated guest-pool size must match devicetree");
 BUILD_ASSERT(OVE_LXP_ROOTFS_END == OVE_LXP_GUEST_POOL_BASE,
-	     "AN521 rootfs and guest-pool ranges must be adjacent");
+	     "QEMU MPS2 rootfs and guest-pool ranges must be adjacent");
 BUILD_ASSERT(sizeof(g_lxp_storage) <= OVE_LXP_GUEST_POOL_SIZE,
-	     "AN521 guest storage overflows its generated pool");
+	     "QEMU MPS2 guest storage overflows its generated pool");
 #endif
 
 static int host_thread_list(struct lxp_thread_info *out, size_t max_count, size_t *actual_count,
@@ -202,8 +212,9 @@ const lxp_zephyr_port_config_t g_lxp_zephyr_port_config = {
 			.exec_stage = g_lxp_storage.netfs_exec_stage,
 			.exec_stage_size = sizeof(g_lxp_storage.netfs_exec_stage),
 #endif
-#if defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN521)
-			.guest_memory_texscb = 0x08u,
+#if defined(OVE_LXP_QEMU_MPS2)
+			/* QEMU models no cache, so any guest attribute stays coherent. */
+			.guest_memory_texscb = OVE_LXP_GUEST_TEXSCB,
 			.cpu_memory_contract = OVE_LXP_MEMORY_CONTRACT_UNCACHED_INITIALIZER,
 #else
 			.guest_memory_texscb = 0x0bu,
@@ -214,7 +225,7 @@ const lxp_zephyr_port_config_t g_lxp_zephyr_port_config = {
 			LXP_OVE_PORT_SERVICES(host_thread_list, LXP_SYSTEM_VERSION,
 					      HOST_MEMORY_VALIDATOR),
 		},
-#if defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN521)
+#if defined(OVE_LXP_QEMU_MPS2)
 	.rootfs_base = OVE_LXP_ROOTFS_BASE,
 	.rootfs_size = OVE_LXP_ROOTFS_SIZE,
 	.rootfs_partition_enabled = 1u,
