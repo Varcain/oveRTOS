@@ -3975,6 +3975,25 @@ def test_qemu_nuttx_linux_xregion(ove_dir, output_dir):
                             "qemu-nuttx-linux-xregion", cwd=ove_dir)
 
 
+def test_qemu_nuttx_linux_fbmap(ove_dir, output_dir):
+    """NuttX AN500 Linux full profile: kstress fbmap must be refused (or faulted) rather than
+    map kernel RAM, fbtest must PASS through /dev/fb0, and the frame must reach /dev/shm/ove-fb.
+    Builds its own workspace without activating it. Manual/opt-in (QEMU + uClinux boot)."""
+    ove = venv.bin_path(ove_dir, "ove")
+    workspace = Path(output_dir) / "qemu-mps2-an500" / "nuttx" / "linux_interop"
+    env = dict(os.environ, **{WORKSPACE_DIR_ENV: str(workspace)})
+    run([ove, "defconfig-fragments", "qemu-mps2-an500.nuttx.linux_interop", "--no-activate"],
+        cwd=ove_dir, env=env)
+    for step in ("download", "configure", "build"):
+        run([ove, step], cwd=ove_dir, env=env)
+    drive = os.path.join(ove_dir, "tests", "sim", "nuttx-linux", "fbmap_drive.py")
+    logdir = os.path.join(output_dir, "tests", "qemu-nuttx-linux-fbmap")
+    os.makedirs(logdir, exist_ok=True)
+    return _run_test_binary([sys.executable, drive, str(workspace),
+                             os.path.join(logdir, "fbmap.log")],
+                            "qemu-nuttx-linux-fbmap", cwd=ove_dir)
+
+
 def test_qemu_zephyr_linux_segv(ove_dir, output_dir):
     """Build the QEMU mps2-an521 Zephyr Linux personality and run the NEGATIVE isolation test:
     /usr/bin/segv deliberately writes kernel SRAM, outside its K_USER MPU domain. Zephyr's default
@@ -4412,6 +4431,7 @@ TEST_TARGETS = {
     "qemu-freertos-linux-evread": test_qemu_freertos_linux_evread,
     "qemu-nuttx-linux-segv": test_qemu_nuttx_linux_segv,
     "qemu-nuttx-linux-xregion": test_qemu_nuttx_linux_xregion,
+    "qemu-nuttx-linux-fbmap": test_qemu_nuttx_linux_fbmap,
     "qemu-zephyr-linux-segv": test_qemu_zephyr_linux_segv,
     "qemu-nuttx-linux-kstress": test_qemu_nuttx_linux_kstress,
     "qemu-zephyr-linux-kstress": test_qemu_zephyr_linux_kstress,

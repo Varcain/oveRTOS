@@ -190,7 +190,9 @@ set(OVE_BACKEND_SOURCES
     ${OVE_DIR}/src/ove_{{ mod|lower }}.c
 {% endif %}
 {% endfor %}
-{% if config.get("CONFIG_OVE_FB") == True %}
+{# NuttX AN500 Linux links the strong qemu_fb.c alone: a weak stub in the same
+   static archive would satisfy the reference first and the strong object never pull. #}
+{% if config.get("CONFIG_OVE_FB") == True and not (config.get("CONFIG_OVE_RTOS_NUTTX") == True and config.get("CONFIG_OVE_BOARD_QEMU_MPS2_AN500") == True and config.get("CONFIG_OVE_LINUX") == True) %}
     ${OVE_DIR}/src/ove_fb_stub.c
 {% endif %}
 {% if config.get("CONFIG_OVE_RTOS_FREERTOS") == True %}

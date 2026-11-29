@@ -60,6 +60,13 @@ if(OVE_LINUX)
     # QEMU loads the rootfs into PSRAM (OVE_LINUX_ROOTFS_EXTERNAL), so the
     # firmware embeds no rootfs fixture.
     ove_nuttx_exclude_backends(LVGL AUDIO)
+    # Guest /dev/fb0 pushes its RGB565 framebuffer to /dev/shm/ove-fb, as on
+    # FreeRTOS. The template omits the weak fb stub here: in NuttX's single
+    # archive it would satisfy ove_fb.c first and this object never pull.
+    if(OVE_FB)
+        ove_nuttx_add_sources(${OVE_DIR}/boards/qemu-mps2-an500/src/qemu_fb.c)
+        ove_nuttx_add_include_dirs(${OVE_DIR}/boards/qemu-mps2-an500/src)
+    endif()
 else()
 
 # ── Sim framework (replaces NuttX display/audio backends) ────────
