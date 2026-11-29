@@ -120,14 +120,14 @@ For this example, `output/web/<rtos>/<app>/serve/` contains the sim dashboard, t
 - The page needs `SharedArrayBuffer`, so it must be cross-origin isolated. `serve/run.sh` sends the COOP/COEP headers; on a static host such as GitHub Pages the bundled `coi-serviceworker.js` supplies them.
 - The dashboard shows the display, terminal, log, audio, thread panel and trace swimlanes and takes pointer, terminal and audio input. The browser has no profiler, debugger or network peer.
 
-Linux personality bundles carry the rootfs image `qemu-run.sh` would load. FreeRTOS and NuttX an500 open the dashboard. Zephyr, on either board, opens a guest console terminal.
+Linux personality bundles carry the rootfs image `qemu-run.sh` would load. On the an500 they open the dashboard. Zephyr on the an521 opens a guest console terminal.
 
 ```bash
-make web.freertos.linux_interop       # FreeRTOS, NuttX or Zephyr, on the an500
-make web-an521.zephyr.linux_interop   # Zephyr, on the an521
+make web.freertos.linux_interop       # FreeRTOS, NuttX or Zephyr, on the an500 (dashboard)
+make web-an521.zephyr.linux_interop   # Zephyr, on the an521 (terminal)
 ```
 
-`make docs-demos` adds the FreeRTOS, NuttX and an521 Zephyr bundles to the site as `demos/<rtos>/linux_interop/`, booting each under the native QEMU first and keeping those that reach the login prompt. Their rootfs is the local Buildroot output when there is one; otherwise the docs build downloads the copy `manifest.yaml` pins under `tools.linux-rootfs` (a URL and its SHA-256) and leaves the demos TBD while no URL is set. `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes any personality web build bundle that file instead.
+`make docs-demos` adds the FreeRTOS, NuttX and Zephyr an500 bundles to the site as `demos/<rtos>/linux_interop/`, booting each under the native QEMU first and keeping those that reach the login prompt. Their rootfs is the local Buildroot output when there is one; otherwise the docs build downloads the copy `manifest.yaml` pins under `tools.linux-rootfs` (a URL and its SHA-256) and leaves the demos TBD while no URL is set. `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes any personality web build bundle that file instead.
 
 A variant is declared under `variants:` in `board.yaml`: a name that stands in for the board in `<board>.<rtos>.<app>` and adds Kconfig lines (`CONFIG_OVE_SIM_WEB=y` here).
 

@@ -1,8 +1,8 @@
 /*
  * oveRTOS browser bundle — terminal for a Linux personality build
  *
- * Zephyr Linux bundles (an500 and an521) use this guest console page.
- * FreeRTOS and NuttX an500 Linux bundles open the sim dashboard.
+ * Zephyr an521 Linux bundles use this guest console page.
+ * Linux bundles for the an500 open the sim dashboard.
  * It boots the firmware in WebAssembly QEMU with the arguments from the
  * board's qemu-run.sh and connects QEMU's stdio to the terminal.
  *

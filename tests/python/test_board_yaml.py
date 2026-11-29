@@ -108,11 +108,15 @@ class BoardKconfigTest(unittest.TestCase):
     def test_an500_linux_sim_selection(self):
         self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         self.kconf.syms["OVE_LINUX"].set_value(2)
-        # (OVE_SIM, OVE_THREAD_STATE_STATS, OVE_TRACE_STREAM, OVE_PROFILER)
-        for rtos, expected in (("FREERTOS", "yyyy"), ("NUTTX", "yyyn"), ("ZEPHYR", "yyyn")):
+        self.kconf.syms["OVE_LINUX_DEV"].set_value(2)
+        self.kconf.syms["OVE_LINUX_DEV_INPUT"].set_value(2)
+        # (OVE_SIM, OVE_THREAD_STATE_STATS, OVE_TRACE_STREAM, OVE_PROFILER,
+        #  OVE_LINUX_DEV_INPUT_DASHBOARD)
+        for rtos, expected in (("FREERTOS", "yyyyy"), ("NUTTX", "yyyny"), ("ZEPHYR", "yyyny")):
             self.kconf.syms[f"OVE_RTOS_{rtos}"].set_value(2)
             for symbol, value in zip(("OVE_SIM", "OVE_THREAD_STATE_STATS",
-                                      "OVE_TRACE_STREAM", "OVE_PROFILER"), expected):
+                                      "OVE_TRACE_STREAM", "OVE_PROFILER",
+                                      "OVE_LINUX_DEV_INPUT_DASHBOARD"), expected):
                 with self.subTest(rtos=rtos, symbol=symbol):
                     self.assertEqual(self._sym(symbol), value)
 
@@ -130,7 +134,7 @@ class BoardKconfigTest(unittest.TestCase):
             ("FREERTOS", "y", "y", "y", "y"),
             ("FREERTOS", "n", "y", "y", "n"),
             ("NUTTX", "y", "y", "y", "y"),
-            ("ZEPHYR", "y", "n", "n", "n"),
+            ("ZEPHYR", "y", "y", "y", "y"),
         ):
             self.kconf.syms[f"OVE_RTOS_{rtos}"].set_value(2)
             self.kconf.syms["OVE_LINUX"].set_value(linux)

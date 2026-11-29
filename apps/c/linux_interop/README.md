@@ -731,9 +731,9 @@ port (`modules/lxp/ports/zephyr/lxp_zephyr_port.c`) owns the native K_USER
 thread, memory-domain and fatal-error hooks, so illegal guest accesses terminate
 only the current Linux process. The an500 runs the same personality on a
 Cortex-M7 with Zephyr's ARMv7-M MPU; its Linux overlay moves the LAN9118 node
-to `0xa0000000`, where QEMU's AN500 model has it. Native an500 runs open the
-dashboard with the same panels as NuttX. The QEMU guest network has no host
-peer on Zephyr yet.
+to `0xa0000000`, where QEMU's AN500 model has it. Native an500 runs and the
+an500 browser bundle open the dashboard with the same panels as NuttX. The QEMU
+guest network has no host peer on Zephyr yet.
 
 **FreeRTOS — `qemu-mps2-an500` (Cortex-M7).** Reuses the *stock* an500 FreeRTOS
 board. Native Linux builds use the sim framework for thread, CPU, and heap
@@ -741,8 +741,8 @@ statistics, trace swimlanes, and sampling profiles with a `[Linux guest]` bucket
 The FreeRTOS an500 browser bundle opens the dashboard with Terminal, Log,
 LCD (`/dev/fb0`), pointer input (`/dev/input/event0`), Threads, CPU, heap,
 and trace swimlanes. The browser has no profiler or debugger. The NuttX
-an500 bundle opens the same dashboard; Zephyr Linux bundles open a guest
-console terminal.
+and Zephyr an500 bundles open the same dashboard; the Zephyr an521 bundle
+opens a guest console terminal.
 When `CONFIG_OVE_LINUX` is set, the board drops the
 `vPortSVCHandler → SVC_Handler` alias so LXP's FreeRTOS port
 (`modules/lxp/ports/freertos/lxp_freertos_port.c`)

@@ -28,4 +28,4 @@
 - web.zephyr.example_zig_zh
 - web.freertos.linux_interop
 - web.nuttx.linux_interop
-- web-an521.zephyr.linux_interop
+- web.zephyr.linux_interop

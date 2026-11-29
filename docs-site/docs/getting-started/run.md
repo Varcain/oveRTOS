@@ -40,7 +40,7 @@ make
 make run   # http://127.0.0.1:8080, or the next free port
 ```
 
-For the Linux personality, `make web.freertos.linux_interop` and `make web.nuttx.linux_interop` configure dashboard bundles for the an500. Zephyr Linux bundles open a guest console terminal. Zephyr's Linux personality builds for the an500 (`make web.zephyr.linux_interop`) and the an521 (`make web-an521.zephyr.<app>`).
+For the Linux personality, `make web.freertos.linux_interop`, `make web.nuttx.linux_interop` and `make web.zephyr.linux_interop` configure dashboard bundles for the an500. Zephyr's Linux personality also builds for the an521 (`make web-an521.zephyr.<app>`), whose bundle opens a guest console terminal.
 
 The emulator is built on first use (`ove ensure-toolchain qemu-wasm`, needs Docker or Podman). It runs QEMU's interpreter, several times slower than the native run above, so this variant builds the optimised firmware. See [Board Configurations](../build-system/boards.md) for what the bundle contains and how to host it.
 
