@@ -402,7 +402,8 @@ int ove_socket_connect(ove_socket_t sock, const ove_sockaddr_t *addr, uint64_t t
 	sockaddr_to_zephyr(addr, &sin);
 
 	if (ove_timeout_is_forever(timeout_ns)) {
-		if (zsock_connect(sock->fd, (struct sockaddr *)&sin, sizeof(sin)) < 0)
+		int rc = zsock_connect(sock->fd, (struct sockaddr *)&sin, sizeof(sin));
+		if (rc < 0)
 			return zephyr_errno_to_ove(errno);
 		return OVE_OK;
 	}
@@ -413,7 +414,8 @@ int ove_socket_connect(ove_socket_t sock, const ove_sockaddr_t *addr, uint64_t t
 	zsock_fcntl(sock->fd, ZVFS_F_SETFL, flags | ZVFS_O_NONBLOCK);
 
 	int result;
-	if (zsock_connect(sock->fd, (struct sockaddr *)&sin, sizeof(sin)) == 0) {
+	int rc = zsock_connect(sock->fd, (struct sockaddr *)&sin, sizeof(sin));
+	if (rc == 0) {
 		result = OVE_OK; /* completed immediately (e.g. loopback) */
 	} else if (errno != EINPROGRESS) {
 		result = zephyr_errno_to_ove(errno);
@@ -445,7 +447,8 @@ int ove_socket_bind(ove_socket_t sock, const ove_sockaddr_t *addr)
 		return OVE_ERR_INVALID_PARAM;
 	struct sockaddr_in sin;
 	sockaddr_to_zephyr(addr, &sin);
-	if (zsock_bind(sock->fd, (struct sockaddr *)&sin, sizeof(sin)) < 0)
+	int rc = zsock_bind(sock->fd, (struct sockaddr *)&sin, sizeof(sin));
+	if (rc < 0)
 		return zephyr_errno_to_ove(errno);
 	return OVE_OK;
 }
@@ -454,7 +457,8 @@ int ove_socket_listen(ove_socket_t sock, int backlog)
 {
 	if (!sock)
 		return OVE_ERR_INVALID_PARAM;
-	if (zsock_listen(sock->fd, backlog) < 0)
+	int rc = zsock_listen(sock->fd, backlog);
+	if (rc < 0)
 		return zephyr_errno_to_ove(errno);
 	return OVE_OK;
 }
@@ -535,8 +539,8 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 	 * the full IP datagram (CONFIG_NET_SOCKETS_INET_RAW), which is what ping expects. */
 	int stype = 0;
 	socklen_t olen = sizeof(stype);
-	if (zsock_getsockopt(sock->fd, SOL_SOCKET, ZSOCK_SO_TYPE, &stype, &olen) == 0 &&
-	    stype == SOCK_RAW) {
+	int rc = zsock_getsockopt(sock->fd, SOL_SOCKET, ZSOCK_SO_TYPE, &stype, &olen);
+	if (rc == 0 && stype == SOCK_RAW) {
 		if (len > 512)
 			return OVE_ERR_INVALID_PARAM;
 		int proto = IPPROTO_ICMP;
@@ -663,7 +667,8 @@ int ove_socket_shutdown(ove_socket_t sock, int how)
 	int lh = (how == OVE_SHUT_RD)	? ZSOCK_SHUT_RD
 		 : (how == OVE_SHUT_WR) ? ZSOCK_SHUT_WR
 					: ZSOCK_SHUT_RDWR;
-	if (zsock_shutdown(sock->fd, lh) < 0)
+	int rc = zsock_shutdown(sock->fd, lh);
+	if (rc < 0)
 		return zephyr_errno_to_ove(errno);
 	return OVE_OK;
 }
@@ -674,7 +679,8 @@ int ove_socket_getsockname(ove_socket_t sock, ove_sockaddr_t *addr)
 		return OVE_ERR_INVALID_PARAM;
 	struct sockaddr_in sin;
 	socklen_t sl = sizeof(sin);
-	if (zsock_getsockname(sock->fd, (struct sockaddr *)&sin, &sl) < 0)
+	int rc = zsock_getsockname(sock->fd, (struct sockaddr *)&sin, &sl);
+	if (rc < 0)
 		return zephyr_errno_to_ove(errno);
 	zephyr_to_sockaddr(&sin, addr);
 	return OVE_OK;
@@ -686,7 +692,8 @@ int ove_socket_getpeername(ove_socket_t sock, ove_sockaddr_t *addr)
 		return OVE_ERR_INVALID_PARAM;
 	struct sockaddr_in sin;
 	socklen_t sl = sizeof(sin);
-	if (zsock_getpeername(sock->fd, (struct sockaddr *)&sin, &sl) < 0)
+	int rc = zsock_getpeername(sock->fd, (struct sockaddr *)&sin, &sl);
+	if (rc < 0)
 		return zephyr_errno_to_ove(errno);
 	zephyr_to_sockaddr(&sin, addr);
 	return OVE_OK;
@@ -698,7 +705,8 @@ int ove_socket_get_error(ove_socket_t sock)
 		return OVE_ERR_INVALID_PARAM;
 	int soerr = 0;
 	socklen_t sl = sizeof(soerr);
-	if (zsock_getsockopt(sock->fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) < 0)
+	int rc = zsock_getsockopt(sock->fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
+	if (rc < 0)
 		return zephyr_errno_to_ove(errno);
 	return soerr ? zephyr_errno_to_ove(soerr) : OVE_OK;
 }
