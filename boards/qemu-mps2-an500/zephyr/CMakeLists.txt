@@ -17,6 +17,9 @@ if(OVE_LINUX)
     # region (see ove-psram.overlay), as on the AN521, and move the LAN9118
     # node to the address QEMU's AN500 model uses.
     set(EXTRA_DTC_OVERLAY_FILE ${CMAKE_CURRENT_LIST_DIR}/ove-psram.overlay)
+    # A build directory reused from a non-Linux build still caches the
+    # display overlay below.
+    unset(DTC_OVERLAY_FILE CACHE)
 else()
     # DTS overlay for semihosting display (adds zephyr,display chosen node)
     set(DTC_OVERLAY_FILE "${OVE_BOARD_DIR}/dts/shmem_display.overlay" CACHE STRING "" FORCE)
@@ -67,6 +70,11 @@ if(NOT OVE_SIM)
 endif()
 if(OVE_ASYNC_NET)
     list(APPEND SIM_QEMU_SOURCES ${OVE_BOARD_DIR}/../src/qemu_net_async.c)
+endif()
+# Linux guest /dev/fb0 pushes its RGB565 framebuffer to /dev/shm/ove-fb. The
+# app library links whole-archive, so qemu_fb.c overrides the weak fb stubs.
+if(OVE_LINUX AND OVE_FB)
+    list(APPEND SIM_QEMU_SOURCES ${OVE_BOARD_DIR}/../src/qemu_fb.c)
 endif()
 
 target_sources(app PRIVATE

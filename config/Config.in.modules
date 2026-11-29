@@ -459,7 +459,7 @@ config OVE_LINUX_DEV_INPUT
     help
       Expose a single-touch evdev stream (ABS_X/ABS_Y/BTN_TOUCH/SYN_REPORT) as
       /dev/input/event0, fed by the FT5336 driver on real hardware, the dashboard
-      pointer on FreeRTOS and NuttX an500, or the testpad on QEMU.
+      pointer on an500 dashboard builds, or the testpad on QEMU.
 
 config OVE_LINUX_DEV_INPUT_TESTPAD
     bool "Linux personality: synthetic touch injector (QEMU)"
@@ -469,8 +469,8 @@ config OVE_LINUX_DEV_INPUT_TESTPAD
       Replay a canned touch gesture on QEMU when no touch provider is present.
 
 config OVE_LINUX_DEV_INPUT_DASHBOARD
-    # Use the dashboard pointer as a Linux touch provider on FreeRTOS and NuttX an500.
-    def_bool OVE_LINUX_DEV_INPUT && OVE_BOARD_QEMU_MPS2_AN500 && (OVE_RTOS_FREERTOS || OVE_RTOS_NUTTX) && OVE_SIM_DASHBOARD
+    # Use the dashboard pointer as a Linux touch provider on an500 dashboard builds.
+    def_bool OVE_LINUX_DEV_INPUT && OVE_BOARD_QEMU_MPS2_AN500 && OVE_SIM_DASHBOARD
 
 config OVE_FT5336
     bool "FT5336 capacitive touch controller (STM32F746-Discovery)"
@@ -1101,8 +1101,9 @@ config OVE_SIM
       HAL implementations with plugin-aware versions that support
       virtual peripherals, sensor injection, and host-side
       web dashboard visualization.
-      The QEMU MPS2-AN500 board selects it for non-Linux builds and
-      FreeRTOS and NuttX Linux personality builds.
+      The QEMU MPS2-AN500 board selects it for non-Linux builds,
+      FreeRTOS and NuttX Linux personality builds, and native Zephyr
+      Linux personality builds.
 
 config OVE_SIM_WEB
     bool "Browser bundle (firmware + QEMU compiled to WebAssembly)"
@@ -1133,8 +1134,8 @@ config OVE_SIM_DASHBOARD
       Enable the browser-based simulation dashboard in native runs
       and browser bundles. Displays framebuffer, audio,
       LED states, GPIO matrix, and sensor controls.
-      On FreeRTOS and NuttX an500 Linux builds, it shows the guest
-      UART, framebuffer, threads, CPU usage, and RTOS heap.
+      On an500 Linux builds (Zephyr in native runs only), it shows the
+      guest UART, framebuffer, threads, CPU usage, and RTOS heap.
 
 endmenu
 

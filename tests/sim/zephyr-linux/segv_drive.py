@@ -15,6 +15,7 @@
 # the AN521 and `qemu.zephyr` prefix-matches the an500, so the build is
 # qemu-mps2-an521.zephyr.linux_interop_minimal.
 # The AN500 targets set OVE_WORKSPACE_DIR, so ove run uses that workspace instead.
+# --headless keeps an AN500 dashboard build on stdio; the AN521 runner ignores it.
 #
 # A SQLite statement then runs ARMv7E-M DSP code (SMLABB): QEMU models the AN521 CPU0 without the
 # DSP extension, which the shared guest needs, so qemu-run.sh must enable it for this to pass.
@@ -34,7 +35,7 @@ seq = (r"printf 'root\n'; sleep 5; "
        r"""c.execute(\"create table t(x)\")'; echo DSP_RC=\$?"; sleep 10; """
        r"printf 'uname -a\n'; sleep 3; "
        r"printf 'poweroff\n'; sleep 4")
-cmd = f"( {seq} ) | QEMU_TIMEOUT=90 .venv/bin/ove run > {log} 2>&1"
+cmd = f"( {seq} ) | QEMU_TIMEOUT=90 .venv/bin/ove run --headless > {log} 2>&1"
 
 try:
     subprocess.run(["/bin/sh", "-c", cmd], timeout=140)

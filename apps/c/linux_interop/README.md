@@ -671,8 +671,8 @@ On STM32F746G-DISCO, `/usr/bin/sigctx` provides the corresponding hardware
 regression for nested signal return. It nests SIGUSR2 inside SIGUSR1 and checks
 both complete VFP contexts after LIFO return.
 
-`ove run` attaches the guest UART to the terminal. On FreeRTOS and NuttX an500
-it also serves the dashboard with the UART console and shows `/dev/fb0` on its LCD.
+`ove run` attaches the guest UART to the terminal. On the an500 it also serves
+the dashboard with the UART console and shows `/dev/fb0` on its LCD.
 The dashboard also shows CPU usage, RTOS heap usage, and RTOS threads.
 Once a frame is visible, LCD clicks and drags feed `/dev/input/event0`.
 Use `make run HEADLESS=1` for the terminal only. Phase 1 is deterministic and
@@ -731,8 +731,9 @@ port (`modules/lxp/ports/zephyr/lxp_zephyr_port.c`) owns the native K_USER
 thread, memory-domain and fatal-error hooks, so illegal guest accesses terminate
 only the current Linux process. The an500 runs the same personality on a
 Cortex-M7 with Zephyr's ARMv7-M MPU; its Linux overlay moves the LAN9118 node
-to `0xa0000000`, where QEMU's AN500 model has it. The QEMU guest network has
-no host peer on Zephyr yet.
+to `0xa0000000`, where QEMU's AN500 model has it. Native an500 runs open the
+dashboard with the same panels as NuttX. The QEMU guest network has no host
+peer on Zephyr yet.
 
 **FreeRTOS — `qemu-mps2-an500` (Cortex-M7).** Reuses the *stock* an500 FreeRTOS
 board. Native Linux builds use the sim framework for thread, CPU, and heap

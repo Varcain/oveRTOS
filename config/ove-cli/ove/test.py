@@ -3846,7 +3846,8 @@ def test_qemu_freertos_linux_dashboard(ove_dir, output_dir):
     """Manual dashboard smoke for the console, fbtest LCD frame, evread touch
     reports, a thread snapshot, trace state records for IDLE and a guest task,
     and profiler samples in firmware text and the Linux guest window.
-    The drive also serves qemu-nuttx-linux-dashboard, which has no profiler.
+    The drive also serves qemu-nuttx-linux-dashboard and
+    qemu-zephyr-an500-linux-dashboard, which have no profiler.
     Needs the Buildroot rootfs, QEMU, a free loopback port and no running dashboard."""
     ove = venv.bin_path(ove_dir, "ove")
     run([ove, "defconfig-fragments", "qemu.freertos.linux_interop"], cwd=ove_dir)
@@ -3995,21 +3996,29 @@ def test_qemu_nuttx_linux_fbmap(ove_dir, output_dir):
                             "qemu-nuttx-linux-fbmap", cwd=ove_dir)
 
 
-def test_qemu_nuttx_linux_dashboard(ove_dir, output_dir):
-    """NuttX AN500 Linux full profile: the dashboard drive of qemu-freertos-linux-dashboard,
+def _an500_linux_dashboard(ove_dir, output_dir, rtos, label):
+    """AN500 Linux full profile of `rtos`: the dashboard drive of qemu-freertos-linux-dashboard,
     without profiler checks. Builds its own workspace without activating it. Manual/opt-in."""
     ove = venv.bin_path(ove_dir, "ove")
-    workspace = Path(output_dir) / "qemu-mps2-an500" / "nuttx" / "linux_interop"
+    workspace = Path(output_dir) / "qemu-mps2-an500" / rtos / "linux_interop"
     env = dict(os.environ, **{WORKSPACE_DIR_ENV: str(workspace)})
-    run([ove, "defconfig-fragments", "qemu-mps2-an500.nuttx.linux_interop", "--no-activate"],
+    run([ove, "defconfig-fragments", f"qemu-mps2-an500.{rtos}.linux_interop", "--no-activate"],
         cwd=ove_dir, env=env)
     for step in ("download", "configure", "build"):
         run([ove, step], cwd=ove_dir, env=env)
     drive = os.path.join(ove_dir, "tests", "sim", "freertos-linux", "dashboard_drive.py")
-    logdir = os.path.join(output_dir, "tests", "qemu-nuttx-linux-dashboard")
+    logdir = os.path.join(output_dir, "tests", label)
     os.makedirs(logdir, exist_ok=True)
     return _run_test_binary([sys.executable, drive, os.path.join(logdir, "dashboard.log")],
-                            "qemu-nuttx-linux-dashboard", cwd=ove_dir, env=env)
+                            label, cwd=ove_dir, env=env)
+
+
+def test_qemu_nuttx_linux_dashboard(ove_dir, output_dir):
+    return _an500_linux_dashboard(ove_dir, output_dir, "nuttx", "qemu-nuttx-linux-dashboard")
+
+
+def test_qemu_zephyr_an500_linux_dashboard(ove_dir, output_dir):
+    return _an500_linux_dashboard(ove_dir, output_dir, "zephyr", "qemu-zephyr-an500-linux-dashboard")
 
 
 def test_qemu_zephyr_linux_segv(ove_dir, output_dir):
@@ -4482,6 +4491,7 @@ TEST_TARGETS = {
     "qemu-zephyr-linux-kstress": test_qemu_zephyr_linux_kstress,
     "qemu-zephyr-an500-linux-segv": test_qemu_zephyr_an500_linux_segv,
     "qemu-zephyr-an500-linux-kstress": test_qemu_zephyr_an500_linux_kstress,
+    "qemu-zephyr-an500-linux-dashboard": test_qemu_zephyr_an500_linux_dashboard,
     "qemu-freertos-linux-kstress": test_qemu_freertos_linux_kstress,
     "renode-stm32f746-freertos": test_renode_stm32f746_freertos,
     "renode-stm32f746-freertos-zeroheap": test_renode_stm32f746_freertos_zeroheap,

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Usage: .venv/bin/python tests/sim/freertos-linux/dashboard_drive.py [logfile]
-# Run from the repo root with an an500 linux_interop workspace (FreeRTOS or NuttX)
-# active or named by OVE_WORKSPACE_DIR. The served /manifest.json selects the
-# RTOS-specific checks.
+# Run from the repo root with an an500 linux_interop workspace (FreeRTOS, NuttX or
+# Zephyr) active or named by OVE_WORKSPACE_DIR. The served /manifest.json selects
+# the RTOS-specific checks.
 import json
 import os
 import re
@@ -182,7 +182,7 @@ try:
         if manifest.get("features", {}).get("debugger") is not False:
             raise RuntimeError("manifest features.debugger must be false for a Linux dashboard run")
         rtos = manifest.get("rtos")
-        idle = b"IDLE" if rtos == "freertos" else b"Idle_Task"
+        idle = {"freertos": b"IDLE", "nuttx": b"Idle_Task", "zephyr": b"idle"}[rtos]
         profiler = manifest["features"].get("profiler", False)
         if rtos == "freertos" and not profiler:
             raise RuntimeError("manifest features.profiler must be true for a FreeRTOS dashboard run")

@@ -61,7 +61,7 @@ ove download && ove build && ove flash
 #   console: /dev/ttyACM0 @ 115200
 ```
 
-On FreeRTOS and NuttX an500, `make run` serves the dashboard and shows `/dev/fb0` on its LCD.
+On the an500, `make run` serves the dashboard and shows `/dev/fb0` on its LCD.
 Without a DMA2D accelerator, the personality copies each LVGL flush rectangle with the
 CPU in one call instead of one write per scanline.
 The **Terminal** panel shows the guest serial session and sends typed keys to the UART.
@@ -70,8 +70,8 @@ The dashboard shows CPU usage and RTOS heap usage. The **Threads** panel
 lists RTOS tasks, including Linux guest slots named `lnxN`. The **Perf**
 workspace shows trace swimlanes and, on FreeRTOS, sampling profiles, with guest
 code grouped as `[Linux guest]`.
-The **Debug** panel browses firmware source while QEMU's GDB server stays available for
-[debugging Linux programs with `ove-fdpic-gdb`](debugging.md).
+The **Debug** panel browses firmware source. On FreeRTOS and NuttX, QEMU's GDB server stays
+available for [debugging Linux programs with `ove-fdpic-gdb`](debugging.md).
 Once a frame is visible, LCD clicks and drags feed `/dev/input/event0`.
 Use `make run HEADLESS=1` for a terminal-only console.
 
@@ -88,10 +88,11 @@ password `root`.
 The FreeRTOS and NuttX an500 browser dashboards also show Terminal, Log,
 Threads, CPU, RTOS heap, and trace swimlanes, show `/dev/fb0` on the LCD and
 send pointer input to `/dev/input/event0`. The browser has no profiler or
-debugger. Zephyr bundles open a guest console terminal. All three use
-the full `linux_interop` profile. Besides the shell, the rootfs has
-`micropython` (with `sqlite3`) and `lua` (with SQLite, LuaSocket, cjson and
-lfs); on the dashboard, `lvmusic >/dev/null &` draws an LVGL demo on the LCD.
+debugger. Zephyr bundles open a guest console terminal; the Zephyr
+dashboard is native only. All three use the full `linux_interop` profile.
+Besides the shell, the rootfs has `micropython` (with `sqlite3`) and `lua`
+(with SQLite, LuaSocket, cjson and lfs); on the dashboard,
+`lvmusic >/dev/null &` draws an LVGL demo on the LCD.
 
 ```bash
 make web.freertos.linux_interop                 # an500, FreeRTOS dashboard

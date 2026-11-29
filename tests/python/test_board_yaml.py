@@ -109,7 +109,7 @@ class BoardKconfigTest(unittest.TestCase):
         self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         self.kconf.syms["OVE_LINUX"].set_value(2)
         # (OVE_SIM, OVE_THREAD_STATE_STATS, OVE_TRACE_STREAM, OVE_PROFILER)
-        for rtos, expected in (("FREERTOS", "yyyy"), ("NUTTX", "yyyn"), ("ZEPHYR", "nnnn")):
+        for rtos, expected in (("FREERTOS", "yyyy"), ("NUTTX", "yyyn"), ("ZEPHYR", "yyyn")):
             self.kconf.syms[f"OVE_RTOS_{rtos}"].set_value(2)
             for symbol, value in zip(("OVE_SIM", "OVE_THREAD_STATE_STATS",
                                       "OVE_TRACE_STREAM", "OVE_PROFILER"), expected):

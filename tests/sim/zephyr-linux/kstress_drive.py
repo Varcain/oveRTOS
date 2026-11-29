@@ -11,6 +11,7 @@
 # Cortex-M MPU emulation is timing-fragile — no host-side pty/reader). Run from the repo root with the
 # active workspace = this engine's linux_interop_minimal build (ove run uses it).
 # The AN500 targets set OVE_WORKSPACE_DIR, so ove run uses that workspace instead.
+# --headless keeps an AN500 dashboard build on stdio; the AN521 runner ignores it.
 #
 # Usage: kstress_drive.py [logfile]
 import subprocess, sys, re, os
@@ -30,7 +31,7 @@ seq = (r"printf 'root\n'; sleep 5; "
        r"printf 'kstress elf; echo ERC=$?\n'; sleep 4; "
        r"printf 'uname -a\n'; sleep 3; "
        r"printf 'poweroff\n'; sleep 4")
-cmd = f"( {seq} ) | QEMU_TIMEOUT=150 .venv/bin/ove run > {log} 2>&1"
+cmd = f"( {seq} ) | QEMU_TIMEOUT=150 .venv/bin/ove run --headless > {log} 2>&1"
 
 try:
     subprocess.run(["/bin/sh", "-c", cmd], timeout=210)
