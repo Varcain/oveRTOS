@@ -129,7 +129,7 @@ class BoardKconfigTest(unittest.TestCase):
         for rtos, linux, sim, trace, pointer in (
             ("FREERTOS", "y", "y", "y", "y"),
             ("FREERTOS", "n", "y", "y", "n"),
-            ("NUTTX", "y", "n", "n", "n"),
+            ("NUTTX", "y", "y", "y", "y"),
             ("ZEPHYR", "y", "n", "n", "n"),
         ):
             self.kconf.syms[f"OVE_RTOS_{rtos}"].set_value(2)

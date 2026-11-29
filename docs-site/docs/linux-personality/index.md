@@ -81,21 +81,21 @@ background job, `vi`, then `poweroff`.
 
 Try it in the browser:
 [FreeRTOS dashboard](demo:freertos/linux_interop){:target="_blank"} ·
-[NuttX](demo:nuttx/linux_interop){:target="_blank"} ·
+[NuttX dashboard](demo:nuttx/linux_interop){:target="_blank"} ·
 [Zephyr](demo:zephyr/linux_interop){:target="_blank"}. Log in as `root`,
 password `root`.
 
-The FreeRTOS an500 browser dashboard also shows Terminal, Log, Threads, CPU,
-RTOS heap, and trace swimlanes, shows `/dev/fb0` on the LCD and sends pointer
-input to `/dev/input/event0`. The browser has no profiler or debugger. NuttX
-an500 and Zephyr bundles open a guest console terminal. All three use
+The FreeRTOS and NuttX an500 browser dashboards also show Terminal, Log,
+Threads, CPU, RTOS heap, and trace swimlanes, show `/dev/fb0` on the LCD and
+send pointer input to `/dev/input/event0`. The browser has no profiler or
+debugger. Zephyr bundles open a guest console terminal. All three use
 the full `linux_interop` profile. Besides the shell, the rootfs has
 `micropython` (with `sqlite3`) and `lua` (with SQLite, LuaSocket, cjson and
 lfs); on the dashboard, `lvmusic >/dev/null &` draws an LVGL demo on the LCD.
 
 ```bash
 make web.freertos.linux_interop                 # an500, FreeRTOS dashboard
-make web.nuttx.linux_interop                    # an500, NuttX terminal
+make web.nuttx.linux_interop                    # an500, NuttX dashboard
 make web.zephyr.linux_interop                   # an500, Zephyr terminal
 make web-an521.zephyr.linux_interop             # an521, Zephyr terminal
 make && make run                                # http://127.0.0.1:8080, or the next free port

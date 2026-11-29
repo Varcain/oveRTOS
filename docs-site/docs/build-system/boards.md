@@ -120,7 +120,7 @@ For this example, `output/web/<rtos>/<app>/serve/` contains the sim dashboard, t
 - The page needs `SharedArrayBuffer`, so it must be cross-origin isolated. `serve/run.sh` sends the COOP/COEP headers; on a static host such as GitHub Pages the bundled `coi-serviceworker.js` supplies them.
 - The dashboard shows the display, terminal, log, audio, thread panel and trace swimlanes and takes pointer, terminal and audio input. The browser has no profiler, debugger or network peer.
 
-Linux personality bundles carry the rootfs image `qemu-run.sh` would load. FreeRTOS an500 opens the dashboard. NuttX an500 and Zephyr, on either board, open a guest console terminal.
+Linux personality bundles carry the rootfs image `qemu-run.sh` would load. FreeRTOS and NuttX an500 open the dashboard. Zephyr, on either board, opens a guest console terminal.
 
 ```bash
 make web.freertos.linux_interop       # FreeRTOS, NuttX or Zephyr, on the an500
