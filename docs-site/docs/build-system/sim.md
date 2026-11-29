@@ -2,10 +2,11 @@
 
 The simulation framework provides virtual peripheral emulation for the QEMU MPS2-AN500 board. It replaces bare-stub HAL implementations with plugin-aware versions that support virtual peripherals, sensor injection, and a browser-based web dashboard for real-time visualisation of display, audio, LEDs, GPIO, and console output.
 
-The an500 board selects `CONFIG_OVE_SIM` for non-Linux and FreeRTOS Linux
-builds. The FreeRTOS Linux dashboard shows Terminal, Log, Threads, CPU usage,
-RTOS heap, and trace swimlanes in native QEMU and browser bundles. Native QEMU
-also shows profiling samples. The LCD and pointer input need an app profile
+The an500 board selects `CONFIG_OVE_SIM` for non-Linux builds, FreeRTOS Linux
+builds, and native NuttX Linux builds. The FreeRTOS Linux dashboard shows Terminal,
+Log, Threads, CPU usage, RTOS heap, and trace swimlanes in native QEMU and browser
+bundles. Native QEMU also shows profiling samples. The native NuttX Linux dashboard
+shows the same panels without profiling samples. The LCD and pointer input need an app profile
 with `/dev/fb0` and `/dev/input/event0`, which the minimal one lacks. Linux browser
 bundles omit the profiler and debugger.
 NuttX an500 and Zephyr an521 Linux bundles open a guest console terminal.
@@ -117,12 +118,12 @@ The dashboard's CPU figures show the load over the last snapshot interval (about
 Tracked ove threads use their own timers and kernel threads such as `IDLE` use kernel counters, so the percentages can add up to more or less than 100%.
 Under the NuttX CPU-load fallback, kernel thread figures are based on NuttX's decaying load average.
 
-- **Board**: the LCD shows the live LVGL framebuffer or the Linux personality's `/dev/fb0`. Once a frame is visible, clicks and drags send touch input to LVGL or to `/dev/input/event0` on FreeRTOS an500 Linux personality builds with evdev enabled. The board's parts are drawn from `boards/<board>/board.yaml`: the MCU with its CPU load, RAM with heap usage, the console UART with TX/RX activity, the debug port, the audio codec, user LEDs, and the status LEDs. Clicking a part opens its tool. The **Reset** switch resets the board (needs the debugger). The display scales to the largest whole-number size that fits (**Auto**), or **Fit**, **1×** or **2×**.
+- **Board**: the LCD shows the live LVGL framebuffer or the Linux personality's `/dev/fb0`. Once a frame is visible, clicks and drags send touch input to LVGL or to `/dev/input/event0` on FreeRTOS and native NuttX an500 Linux personality builds with evdev enabled. The board's parts are drawn from `boards/<board>/board.yaml`: the MCU with its CPU load, RAM with heap usage, the console UART with TX/RX activity, the debug port, the audio codec, user LEDs, and the status LEDs. Clicking a part opens its tool. The **Reset** switch resets the board (needs the debugger). The display scales to the largest whole-number size that fits (**Auto**), or **Fit**, **1×** or **2×**.
 - **Glance strip**: CPU, heap, threads and log warnings at a glance, under the board.
 - **Inspector** has one pane or two stacked panes. **Terminal** shows the serial session and sends typed keys to the console UART. When you open the native dashboard later, the Terminal shows up to the last 64 KB of serial output. The `clear` command also clears the Terminal's scrollback. **Log** shows other output, dashboard events, and copies of firmware `[D]`/`[I]`/`[W]`/`[E]` lines from the serial console, with search and level filters. The other panels are Threads, Trace, Profiler, Debug and Audio. A tool the build does not enable says which Kconfig option turns it on.
 - **Status bar**: run state, simulated time, run control (pause / continue / step / reset), the selected thread, and warning/error counts.
 
-In native runs without a dashboard debugger, the **Debug** panel only browses source, and FreeRTOS an500 Linux runs leave QEMU's GDB server available for `ove-fdpic-gdb`.
+In native runs without a dashboard debugger, the **Debug** panel only browses source, and FreeRTOS and NuttX an500 Linux runs leave QEMU's GDB server available for `ove-fdpic-gdb`.
 
 The default **Run** workspace shows Terminal above Log, **Debug** shows Debug above Terminal, and **Perf** shows Trace above Profiler. Halting the target switches to Debug and resuming switches back. Pane choices and sizes are kept per build. Selecting a thread (in Threads, or a Trace lane label) highlights it in Trace and filters the Profiler to it.
 
@@ -215,7 +216,7 @@ Each sample is `u64 ts_us`, `u32 tid`, `u8 depth`, `u8 state`, `u16 isr` (interr
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `CONFIG_OVE_SIM` | bool | selected by the an500 for non-Linux and FreeRTOS Linux builds | Enable the simulation plugin framework |
+| `CONFIG_OVE_SIM` | bool | selected by the an500 for non-Linux, FreeRTOS Linux and native NuttX Linux builds | Enable the simulation plugin framework |
 | `CONFIG_OVE_SIM_WEB` | bool | `n` | Also package the QEMU firmware for a web browser (`make web.<rtos>.<app>`; `web-an521.zephyr.<app>` for Zephyr's Linux personality) |
 | `CONFIG_OVE_SIM_DASHBOARD` | bool | `y` with `CONFIG_OVE_SIM` | Enable the dashboard |
 | `CONFIG_OVE_THREAD_STATE_STATS` | bool | `y` with `CONFIG_OVE_SIM` | Per-thread state time tracking (prerequisite for trace and profiler) |

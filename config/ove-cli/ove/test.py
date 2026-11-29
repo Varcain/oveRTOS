@@ -3846,6 +3846,7 @@ def test_qemu_freertos_linux_dashboard(ove_dir, output_dir):
     """Manual dashboard smoke for the console, fbtest LCD frame, evread touch
     reports, a thread snapshot, trace state records for IDLE and a guest task,
     and profiler samples in firmware text and the Linux guest window.
+    The drive also serves qemu-nuttx-linux-dashboard, which has no profiler.
     Needs the Buildroot rootfs, QEMU, a free loopback port and no running dashboard."""
     ove = venv.bin_path(ove_dir, "ove")
     run([ove, "defconfig-fragments", "qemu.freertos.linux_interop"], cwd=ove_dir)
@@ -3992,6 +3993,23 @@ def test_qemu_nuttx_linux_fbmap(ove_dir, output_dir):
     return _run_test_binary([sys.executable, drive, str(workspace),
                              os.path.join(logdir, "fbmap.log")],
                             "qemu-nuttx-linux-fbmap", cwd=ove_dir)
+
+
+def test_qemu_nuttx_linux_dashboard(ove_dir, output_dir):
+    """NuttX AN500 Linux full profile: the dashboard drive of qemu-freertos-linux-dashboard,
+    without profiler checks. Builds its own workspace without activating it. Manual/opt-in."""
+    ove = venv.bin_path(ove_dir, "ove")
+    workspace = Path(output_dir) / "qemu-mps2-an500" / "nuttx" / "linux_interop"
+    env = dict(os.environ, **{WORKSPACE_DIR_ENV: str(workspace)})
+    run([ove, "defconfig-fragments", "qemu-mps2-an500.nuttx.linux_interop", "--no-activate"],
+        cwd=ove_dir, env=env)
+    for step in ("download", "configure", "build"):
+        run([ove, step], cwd=ove_dir, env=env)
+    drive = os.path.join(ove_dir, "tests", "sim", "freertos-linux", "dashboard_drive.py")
+    logdir = os.path.join(output_dir, "tests", "qemu-nuttx-linux-dashboard")
+    os.makedirs(logdir, exist_ok=True)
+    return _run_test_binary([sys.executable, drive, os.path.join(logdir, "dashboard.log")],
+                            "qemu-nuttx-linux-dashboard", cwd=ove_dir, env=env)
 
 
 def test_qemu_zephyr_linux_segv(ove_dir, output_dir):
@@ -4432,6 +4450,7 @@ TEST_TARGETS = {
     "qemu-nuttx-linux-segv": test_qemu_nuttx_linux_segv,
     "qemu-nuttx-linux-xregion": test_qemu_nuttx_linux_xregion,
     "qemu-nuttx-linux-fbmap": test_qemu_nuttx_linux_fbmap,
+    "qemu-nuttx-linux-dashboard": test_qemu_nuttx_linux_dashboard,
     "qemu-zephyr-linux-segv": test_qemu_zephyr_linux_segv,
     "qemu-nuttx-linux-kstress": test_qemu_nuttx_linux_kstress,
     "qemu-zephyr-linux-kstress": test_qemu_zephyr_linux_kstress,

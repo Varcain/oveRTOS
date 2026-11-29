@@ -61,15 +61,15 @@ ove download && ove build && ove flash
 #   console: /dev/ttyACM0 @ 115200
 ```
 
-On FreeRTOS an500, `make run` serves the dashboard and shows `/dev/fb0` on its LCD.
+On FreeRTOS and NuttX an500, `make run` serves the dashboard and shows `/dev/fb0` on its LCD.
 Without a DMA2D accelerator, the personality copies each LVGL flush rectangle with the
 CPU in one call instead of one write per scanline.
 The **Terminal** panel shows the guest serial session and sends typed keys to the UART.
 The **Log** panel shows other output and dashboard events.
-The dashboard shows CPU usage and FreeRTOS heap usage. The **Threads** panel
+The dashboard shows CPU usage and RTOS heap usage. The **Threads** panel
 lists RTOS tasks, including Linux guest slots named `lnxN`. The **Perf**
-workspace shows trace swimlanes and sampling profiles, with guest code grouped
-as `[Linux guest]`.
+workspace shows trace swimlanes and, on FreeRTOS, sampling profiles, with guest
+code grouped as `[Linux guest]`.
 The **Debug** panel browses firmware source while QEMU's GDB server stays available for
 [debugging Linux programs with `ove-fdpic-gdb`](debugging.md).
 Once a frame is visible, LCD clicks and drags feed `/dev/input/event0`.

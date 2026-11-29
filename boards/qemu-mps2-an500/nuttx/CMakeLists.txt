@@ -8,8 +8,8 @@
 # boards/qemu-mps2-an500/nuttx/CMakeLists.txt
 #
 # NuttX CMake application for oveRTOS on QEMU MPS2-AN500.
-# Sim framework replaces the NuttX display/audio backends — QEMU uses
-# semihosting transport, never native drivers.
+# The sim framework replaces the NuttX display/audio backends and carries
+# the dashboard over its semihosting transport; QEMU has no native drivers.
 ############################################################################
 
 if(NOT CONFIG_EXTERNAL_OVE_APP)
@@ -55,26 +55,25 @@ if(OVE_NET)
     ove_nuttx_add_include_dirs(${OVE_DIR}/boards/qemu-mps2-an500/src)
 endif()
 
-if(OVE_LINUX)
-    # Linux personality build is headless: no sim display/audio framework.
-    # QEMU loads the rootfs into PSRAM (OVE_LINUX_ROOTFS_EXTERNAL), so the
-    # firmware embeds no rootfs fixture.
-    ove_nuttx_exclude_backends(LVGL AUDIO)
-    # Guest /dev/fb0 pushes its RGB565 framebuffer to /dev/shm/ove-fb, as on
-    # FreeRTOS. The template omits the weak fb stub here: in NuttX's single
-    # archive it would satisfy ove_fb.c first and this object never pull.
-    if(OVE_FB)
-        ove_nuttx_add_sources(${OVE_DIR}/boards/qemu-mps2-an500/src/qemu_fb.c)
-        ove_nuttx_add_include_dirs(${OVE_DIR}/boards/qemu-mps2-an500/src)
-    endif()
-else()
+# QEMU has no native display or audio device: LVGL and audio go through the
+# sim framework, and the Linux personality's /dev/fb0 through qemu_fb.c.
+# QEMU loads a Linux build's rootfs into PSRAM (OVE_LINUX_ROOTFS_EXTERNAL), so
+# the firmware embeds no rootfs fixture.
+ove_nuttx_exclude_backends(LVGL AUDIO)
 
-# ── Sim framework (replaces NuttX display/audio backends) ────────
+# Guest /dev/fb0 pushes its RGB565 framebuffer to /dev/shm/ove-fb, as on
+# FreeRTOS. The template omits the weak fb stub here: in NuttX's single
+# archive it would satisfy ove_fb.c first and this object never pull.
+if(OVE_LINUX AND OVE_FB)
+    ove_nuttx_add_sources(${OVE_DIR}/boards/qemu-mps2-an500/src/qemu_fb.c)
+    ove_nuttx_add_include_dirs(${OVE_DIR}/boards/qemu-mps2-an500/src)
+endif()
+
+# ── Sim framework (dashboard statistics and virtual peripherals) ─
+if(OVE_SIM)
 set(SIM_DIR "${OVE_DIR}/sim")
 set(OVE_BOARD_BASE "${OVE_DIR}/boards/qemu-mps2-an500")
 set(QEMU_SRC_DIR "${OVE_BOARD_BASE}/src")
-
-ove_nuttx_exclude_backends(LVGL AUDIO)
 
 set(SIM_QEMU_SOURCES
     ${SIM_DIR}/hal/sim_board.c
@@ -101,11 +100,10 @@ ove_nuttx_add_include_dirs(
     ${OVE_DIR}/sim/src
     ${QEMU_SRC_DIR}
 )
+endif() # OVE_SIM
 
-# LVGL
+# LVGL (builds only with OVE_LVGL)
 ove_nuttx_build_lvgl()
-
-endif() # OVE_LINUX (sim framework excluded for the headless personality build)
 
 # Build firmware app
 ove_nuttx_register_app()

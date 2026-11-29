@@ -24,7 +24,7 @@ _Static_assert(CONFIG_RAM_START == OVE_MEMORY_RAM_START &&
 _Static_assert(MPS_SYSTICK_CLOCK == OVE_CLOCK_SYSCLK_MHZ * 1000 * 1000,
 	       "board.yaml sysclk differs from NuttX's MPS_SYSTICK_CLOCK");
 
-#ifndef CONFIG_OVE_LINUX
+#ifdef CONFIG_OVE_SIM
 extern int ove_sim_board_init(void);
 #endif
 #ifdef CONFIG_OVE_NET
@@ -36,8 +36,8 @@ int main(int argc, char *argv[])
 	(void)argc;
 	(void)argv;
 
-#ifndef CONFIG_OVE_LINUX
-	ove_sim_board_init(); /* sim display/audio transport; personality is headless */
+#ifdef CONFIG_OVE_SIM
+	ove_sim_board_init(); /* Start the sim transport and dashboard plugins. */
 #endif
 #ifdef CONFIG_OVE_NET
 	(void)qemu_netdev_init(); /* eth0 must exist before the app configures it */

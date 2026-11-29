@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # Usage: .venv/bin/python tests/sim/freertos-linux/dashboard_drive.py [logfile]
-# Run from the repo root with the FreeRTOS an500 linux_interop workspace active.
+# Run from the repo root with an an500 linux_interop workspace (FreeRTOS or NuttX)
+# active or named by OVE_WORKSPACE_DIR. The served /manifest.json selects the
+# RTOS-specific checks.
 import json
 import os
 import re
@@ -24,13 +26,14 @@ from ove_dashboard.protocol import (  # noqa: E402
 )
 
 
-def thread_snapshot_matches(frame):
+def thread_snapshot_matches(frame, rtos, idle):
     header = struct.Struct("<IB4I")  # Frame type, thread count, heap stats.
     pos = header.size
     if len(frame) < pos:
         return False
     _, count, heap_total, _, _, _ = header.unpack_from(frame)
-    if heap_total != 262144:
+    # FreeRTOS's heap is the fixed 256 KiB configTOTAL_HEAP_SIZE.
+    if not (heap_total == 262144 if rtos == "freertos" else heap_total > 0):
         return False
 
     rows = {}
@@ -45,7 +48,7 @@ def thread_snapshot_matches(frame):
         rows[name], = struct.unpack_from("<I", frame, name_end + 2)  # Skip state and priority.
         pos = row_end
     cpu_percent = 1 << 2
-    return (rows.get(b"IDLE", 0) & cpu_percent != 0
+    return (rows.get(idle, 0) & cpu_percent != 0
             and any(re.fullmatch(rb"lnx\d+", name) for name in rows)
             and b"sim_debug" in rows)
 
@@ -83,10 +86,10 @@ class TraceSummary:
                     self.state_tids.add(tid)
                     self.state_records += 1
 
-    def check_lanes(self):
+    def check_lanes(self, idle):
         names = {self.names.get(tid, b"") for tid in self.state_tids}
-        if b"IDLE" not in names:
-            raise RuntimeError("no FRAME_TRACE state records for IDLE")
+        if idle not in names:
+            raise RuntimeError(f"no FRAME_TRACE state records for {idle.decode()}")
         if not any(re.fullmatch(rb"lnx\d+", name) for name in names):
             raise RuntimeError("no FRAME_TRACE state records for an lnxN task")
 
@@ -178,6 +181,11 @@ try:
             raise RuntimeError(f"manifest gdbstub_port is {manifest.get('gdbstub_port')!r}, expected {gdb_port}")
         if manifest.get("features", {}).get("debugger") is not False:
             raise RuntimeError("manifest features.debugger must be false for a Linux dashboard run")
+        rtos = manifest.get("rtos")
+        idle = b"IDLE" if rtos == "freertos" else b"Idle_Task"
+        profiler = manifest["features"].get("profiler", False)
+        if rtos == "freertos" and not profiler:
+            raise RuntimeError("manifest features.profiler must be true for a FreeRTOS dashboard run")
 
         start = time.monotonic()
         deadline = start + 120
@@ -253,12 +261,14 @@ try:
 
     if not fbtest_seen[0]:
         raise RuntimeError("no fbtest frame on the LCD")
-    if not any(thread_snapshot_matches(frame) for frame in thread_frames):
-        raise RuntimeError("no FRAME_THREAD with a 256 KiB heap, IDLE CPU %, an lnxN task, and sim_debug")
-    trace.check_lanes()
+    if not any(thread_snapshot_matches(frame, rtos, idle) for frame in thread_frames):
+        raise RuntimeError(f"no {rtos} FRAME_THREAD with its heap, {idle.decode()} CPU %, "
+                           "an lnxN task, and sim_debug")
+    trace.check_lanes(idle)
     print(f"Trace: {trace.state_records} state records, {trace.records / elapsed:.0f} records/s, "
           f"{trace.dropped} dropped")
-    profile.check_samples()
+    if profiler:
+        profile.check_samples()
     qemu_exit = proc.wait(timeout=60)
     with open(log, "rb") as output:
         if b"Linux overtos" not in output.read():

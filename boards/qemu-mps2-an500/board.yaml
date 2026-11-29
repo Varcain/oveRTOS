@@ -8,10 +8,12 @@ board:
     ARM MPS2-AN500 board emulated by QEMU (Cortex-M7).
     Uses semihosting for I/O and the sim dashboard for display.
     Linux builds put the guest console on UART1. FreeRTOS Linux builds show
-    it in the dashboard in both native QEMU and browser bundles.
+    it in the dashboard in both native QEMU and browser bundles, NuttX Linux
+    builds in the native QEMU dashboard.
   kconfig: |
-    # FreeRTOS Linux uses sim for the native and browser dashboards.
-    select OVE_SIM if !OVE_LINUX || OVE_RTOS_FREERTOS
+    # Linux uses sim for the FreeRTOS native and browser dashboards and the
+    # NuttX native dashboard.
+    select OVE_SIM if !OVE_LINUX || OVE_RTOS_FREERTOS || (OVE_RTOS_NUTTX && !OVE_SIM_WEB)
     # Debug by default, for the dashboard's debugger.  The browser bundle
     # runs under an interpreter and wants the optimised build instead.
     imply OVE_DEBUG_BUILD if !OVE_SIM_WEB
