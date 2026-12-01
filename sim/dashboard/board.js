@@ -64,6 +64,7 @@ var S = {
     counts: { w: 0, e: 0 }, unseen: { w: 0, e: 0 }, lastAlert: null,
     selected: null,
     lcd: { w: 0, h: 0, fps: 0, scale: 1, live: false },
+    mcuLen: 0, ramLen: 0,
     simUs: 0, audioOut: 0,
     conLevel: "all", conQuery: "",
     autoFrom: null, autoTimer: null,
@@ -801,11 +802,15 @@ function renderBoard() {
         else openPanel(c.dataset.open);
     };
 
+    S.mcuLen = $("bv-mcu-live") ? $("bv-mcu-live").textContent.length : 0;
+    S.ramLen = $("bv-ram-live") ? $("bv-ram-live").textContent.length : 0;
     updateLcdOverlay();
     renderBoardLive();
     if (typeof ResizeObserver !== "undefined" && !renderBoard._ro) {
         renderBoard._ro = new ResizeObserver(function () { layoutBoard(); });
-        renderBoard._ro.observe($("bv-stage"));
+        /* Observe border-box so scrollbars appearing or disappearing inside
+         * the stage cannot feed back into layoutBoard() and oscillate. */
+        renderBoard._ro.observe($("bv-stage"), { box: "border-box" });
     }
 }
 
@@ -832,12 +837,20 @@ function layoutBoard() {
     var pcb = $("pcb"), stage = $("bv-stage"), cv = $("display-canvas");
     var glass = pcb.querySelector(".lcd-glass");
     var row = pcb.querySelector(".pcb-row");
-    if (!stage.clientWidth || !row) return;
+    var sr = stage.getBoundingClientRect();
+    if (!sr.width || !sr.height || !row) return;
+    function px(v) { return parseFloat(v) || 0; }
     var cs = getComputedStyle(stage);
-    var availW = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    var availH = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    /* Floor the unscrolled border-box inner size and ceil chrome sizes so
+     * sub-pixel grid widths and zoomed parts never overshoot the stage. */
+    var availW = Math.floor(sr.width - px(cs.paddingLeft) - px(cs.paddingRight) -
+        px(cs.borderLeftWidth) - px(cs.borderRightWidth));
+    var availH = Math.floor(sr.height - px(cs.paddingTop) - px(cs.paddingBottom) -
+        px(cs.borderTopWidth) - px(cs.borderBottomWidth));
+    if (availW <= 0 || availH <= 0) return;
     var ps = getComputedStyle(pcb);
-    var padX = parseFloat(ps.paddingLeft) + parseFloat(ps.paddingRight) + 2;
+    var padX = Math.ceil(px(ps.paddingLeft) + px(ps.paddingRight) +
+        px(ps.borderLeftWidth) + px(ps.borderRightWidth));
 
     row.style.zoom = 1;
     row.style.width = "";
@@ -851,7 +864,7 @@ function layoutBoard() {
         return;
     }
     var w = S.lcd.w || 480, h = S.lcd.h || 272;
-    var bezelX = glass.parentElement.offsetWidth - glass.offsetWidth;
+    var bezelX = Math.ceil(glass.parentElement.getBoundingClientRect().width - glass.getBoundingClientRect().width);
 
     function pick(fit) {
         var mode = S.prefs ? S.prefs.scale : "auto";
@@ -873,7 +886,7 @@ function layoutBoard() {
                 ? Math.max(0.4, Math.min(1, 1.85 * (pw - padX) / rowNat))
                 : Math.max(0.25, Math.min(1, 0.98 * (pw - padX) / rowNat));
             row.style.zoom = z;
-            row.style.width = Math.floor((pw - padX) / z) + "px";
+            row.style.width = Math.max(1, Math.floor((pw - padX) / z)) + "px";
             row.style.maxWidth = "none";
         } else {
             row.style.zoom = 1;
@@ -886,7 +899,7 @@ function layoutBoard() {
         var sc = pick(fitW);
         for (var pass = 0; pass < 4; pass++) {
             apply(sc, mode);
-            var chromeH = pcb.offsetHeight - glass.offsetHeight;
+            var chromeH = Math.ceil(pcb.getBoundingClientRect().height - glass.getBoundingClientRect().height);
             var next = pick(Math.max(0.1, Math.min(fitW, (availH - chromeH) / h)));
             if (next === sc) break;
             sc = next;
@@ -969,6 +982,10 @@ function renderBoardLive() {
     }
     var out = $("bv-jack-out");
     if (out) out.style.width = Math.min(100, S.audioOut * 140).toFixed(0) + "%";
+    var grew = false;
+    if (mcuLive.textContent.length > S.mcuLen) { S.mcuLen = mcuLive.textContent.length; grew = true; }
+    if (ramLive && ramLive.textContent.length > S.ramLen) { S.ramLen = ramLive.textContent.length; grew = true; }
+    if (grew) relayoutSoon();
 }
 
 var _blinkT = {};
