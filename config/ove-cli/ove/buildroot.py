@@ -14,18 +14,53 @@ import shutil
 import subprocess
 import sys
 
+import yaml
+
 from .manifest import get_component, load_manifest
-from .utils import hashed_dir
+from .utils import apply_defconfig_overlay, hashed_dir
 from .workspace import Workspace, get_bool
 
 logger = logging.getLogger("ove")
 
 
-def profile(ws):
-    """The fork's base defconfig, which also names the shared output."""
+def base(ws):
+    """The fork's base defconfig, chosen by the guest float ABI."""
     if get_bool(ws.config, "CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD"):
         return "overtos_fdpic_hardfloat"
     return "overtos_fdpic"
+
+
+def _lines(yaml_dir, name):
+    """The buildroot_defconfig lines of <yaml_dir>/<name>; exits if malformed."""
+    if not yaml_dir:
+        return []
+    path = os.path.join(yaml_dir, name)
+    try:
+        with open(path) as f:
+            lines = (yaml.safe_load(f) or {}).get("buildroot_defconfig", [])
+    except FileNotFoundError:
+        return []
+    if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+        logger.error(f"{path}: buildroot_defconfig must be a list of strings "
+                     "(quote the '# ...' items)")
+        sys.exit(1)
+    return lines
+
+
+def _layers(ws):
+    """The board, then the app, buildroot_defconfig lines."""
+    return {"board": _lines(ws.board_dir, "board.yaml"),
+            "app": _lines(ws.app_dir, "app.yaml")}
+
+
+def profile(ws):
+    """The shared output's name: the base, then each contributing layer."""
+    layers, name = _layers(ws), base(ws)
+    if layers["board"]:
+        name += f"-{ws.board_name}"
+    if layers["app"]:
+        name += f"-{ws.app_name}"
+    return name
 
 
 def rootfs_path(ws):
@@ -44,8 +79,10 @@ def _read(path):
 def ensure_rootfs(ws, force=False):
     """Build the profile's rootfs unless it exists for the pinned revision.
 
-    A different pin wipes the output first. The stamp is written before
-    the long build, so a failed build of an old pin is wiped as well.
+    A different pin wipes the output first. The board and app
+    buildroot_defconfig lines are layered over a copy of the base defconfig
+    and must land in .config. The stamp is written before the long build,
+    so a failed build of an old pin is wiped as well.
     """
     manifest = load_manifest(ws.ove_dir)
     sha = get_component(manifest, "tools", "buildroot", "version") or ""
@@ -82,16 +119,30 @@ def ensure_rootfs(ws, force=False):
 
         built = _read(stamp)
         if os.path.isdir(out) and built != sha:
-            logger.info(f"Buildroot pin changed ({built[:8] or 'unknown'} -> "
-                        f"{sha[:8]}): removing {out}")
+            why = (f"Buildroot pin changed ({built[:8]} -> {sha[:8]})" if built
+                   else "no finished configuration")
+            logger.info(f"{why}: removing {out}")
             shutil.rmtree(out)
         elif built == sha and os.path.isfile(image) and not force:
             return image
 
-        if subprocess.run(["make", *args, f"{name}_defconfig"],
-                          env=env).returncode:
-            logger.error(f"Buildroot {name}_defconfig failed")
+        os.makedirs(out, exist_ok=True)
+        merged = os.path.join(out, "ove_defconfig")
+        shutil.copyfile(os.path.join(src, "configs", f"{base(ws)}_defconfig"),
+                        merged)
+        layers = []
+        for layer, lines in _layers(ws).items():
+            layers.append(os.path.join(out, f"ove_{layer}_defconfig"))
+            with open(layers[-1], "w") as f:
+                f.writelines(f"{line}\n" for line in lines)
+            apply_defconfig_overlay(merged, layers[-1], prefix="BR2_")
+        if subprocess.run(["make", *args, f"BR2_DEFCONFIG={merged}",
+                           "defconfig"], env=env).returncode:
+            logger.error(f"Buildroot defconfig failed for {name}")
             sys.exit(1)
+        from .build import _check_config_landed
+        _check_config_landed("Buildroot", layers,
+                             os.path.join(out, ".config"), prefix="BR2_")
         with open(stamp, "w") as f:
             f.write(sha)
         logger.info(f"Building Buildroot {name} at {sha[:8]}, this takes a "

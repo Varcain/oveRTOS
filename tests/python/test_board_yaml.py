@@ -39,6 +39,14 @@ class TreeBoardsTest(unittest.TestCase):
                     data = yaml.safe_load(f)
                 jsonschema.validate({k: v for k, v in data.items() if k != "_meta"}, schema)
 
+    def test_buildroot_defconfig_items_are_br2_lines(self):
+        for name in ("board_schema.json", "app_schema.json"):
+            with open(os.path.join(TREE, "config", "schemas", name)) as f:
+                item = json.load(f)["properties"]["buildroot_defconfig"]
+            jsonschema.validate(["BR2_A=y", "# BR2_B is not set", "# ove:optional"], item)
+            with self.subTest(schema=name), self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(["FOO=1"], item)
+
     def test_declared_engines_match_board_directories(self):
         for board in _boards():
             for rtos in RTOSES:

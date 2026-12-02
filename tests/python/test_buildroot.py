@@ -14,15 +14,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import yaml
+
 from ove import buildroot
 from ove.utils import rev_hash
 
-# Logs "cwd|outer make variables seen|argv"; a non-defconfig call makes the image.
+# Logs "cwd|outer make variables seen|argv". defconfig writes .config as
+# BR2_DEFCONFIG without the FAKE_DROP symbols; the build call makes the image.
 FAKE_MAKE = """#!/bin/sh
-for a; do case "$a" in O=*) out="${a#O=}";; esac; done
+for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";; esac; done
 mkdir -p "$out"
 printf '%s|%s|%s\\n' "$(pwd -P)" "${MAKEFLAGS+F}${MAKELEVEL+L}${MFLAGS+M}" "$*" >> "$FAKE_MAKE_LOG"
-case "$*" in *_defconfig) exit 0;; esac
+drop=$(echo ${FAKE_DROP:-NONE} | tr ' ' '|')
+case "$*" in *" defconfig") grep -vE "^($drop)=" "$defc" > "$out/.config"; exit 0;; esac
 [ "${FAKE_MAKE_RC:-0}" = 0 ] || exit "$FAKE_MAKE_RC"
 mkdir -p "$out/images" && : > "$out/images/rootfs.cpio"
 """
@@ -36,7 +40,9 @@ class EnsureRootfsTest(unittest.TestCase):
         # Workspace.linux_guest_float_abi is None outside FreeRTOS.
         self.ws = SimpleNamespace(ove_dir=str(root), dl_dir=str(root / "dl"),
                                   output_dir=str(root / "output"), config={},
-                                  linux_guest_float_abi=None)
+                                  linux_guest_float_abi=None,
+                                  board_dir=str(root / "brd"), board_name="brd",
+                                  app_dir=str(root / "app"), app_name="app")
         self.lvgl = root / "dl" / f"lvgl-{rev_hash('v9')}"
         self.lvgl.mkdir(parents=True)
         (root / "modules/lxp/include/uapi").mkdir(parents=True)
@@ -56,6 +62,7 @@ class EnsureRootfsTest(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.out = root / "output/buildroot/overtos_fdpic"
         self.stamp, self.marker = self.out / ".ove-build", self.out / "marker"
+        self.app_image = str(root / "output/buildroot/overtos_fdpic-app/images/rootfs.cpio")
 
     @staticmethod
     def _script(path, text):
@@ -66,7 +73,14 @@ class EnsureRootfsTest(unittest.TestCase):
     def _source(self, sha):
         src = self.root / "dl" / f"buildroot-{rev_hash(sha)}"
         self._script(src / "utils/brmake", '#!/bin/sh\nexec make "$@"\n')
+        (src / "configs").mkdir()
+        (src / "configs/overtos_fdpic_defconfig").write_text("BR2_A=y\nBR2_B=y\n")
         return src
+
+    def _yaml(self, name, *lines):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump({"buildroot_defconfig": list(lines)}))
 
     def _calls(self):
         lines = self.log.read_text().splitlines() if self.log.exists() else []
@@ -81,7 +95,8 @@ class EnsureRootfsTest(unittest.TestCase):
                 f"OVERTOS_LVBENCH_LXP_UAPI={self.root}/modules/lxp/include/uapi")
         calls = self._calls()
         self.assertEqual([c[1:] for c in calls],
-                         [["", args + " overtos_fdpic_defconfig"], ["", args]])
+                         [["", f"{args} BR2_DEFCONFIG={self.out}/ove_defconfig defconfig"],
+                          ["", args]])
         self.assertEqual(calls[1][0], str(self.out))
         self.assertEqual(self.stamp.read_text(), self.sha)
 
@@ -135,6 +150,74 @@ class EnsureRootfsTest(unittest.TestCase):
             self.assertEqual(buildroot.rootfs_path(self.ws), str(hard))
         self.ws.config = {}
         self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
+
+    def test_profile_names_the_contributing_layers(self):
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
+        self._yaml("app/app.yaml", "BR2_C=1")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-app")
+        self._yaml("brd/board.yaml", "BR2_C=1")
+        self.assertEqual(buildroot.rootfs_path(self.ws), str(
+            self.root / "output/buildroot/overtos_fdpic-brd-app/images/rootfs.cpio"))
+        (self.root / "app/app.yaml").write_text("name: app\n")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-brd")
+
+    def test_app_layer_overrides_board_layer_over_a_copied_base(self):
+        base = (self.src / "configs/overtos_fdpic_defconfig").read_bytes()
+        self._yaml("brd/board.yaml", "BR2_A=n", "BR2_C=1")
+        self._yaml("app/app.yaml", "BR2_A=y")
+        buildroot.ensure_rootfs(self.ws)
+        merged = self.root / "output/buildroot/overtos_fdpic-brd-app/ove_defconfig"
+        self.assertEqual(sorted(merged.read_text().splitlines()),
+                         ["BR2_A=y", "BR2_B=y", "BR2_C=1"])
+        self.assertEqual((self.src / "configs/overtos_fdpic_defconfig").read_bytes(), base)
+
+    def test_unlanded_line_stops_before_the_build(self):
+        self._yaml("app/app.yaml", "BR2_TYPO=y")
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_TYPO"}), \
+                self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("BR2_TYPO", "\n".join(logs.output))
+        self.assertEqual(len(self._calls()), 1)
+        self.assertFalse((self.root / "output/buildroot/overtos_fdpic-app/.ove-build").exists())
+
+    def test_unlanded_board_line_fails_and_the_rerun_starts_afresh(self):
+        self._yaml("brd/board.yaml", "BR2_TYPO=y")
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_TYPO"}), \
+                self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("BR2_TYPO", "\n".join(logs.output))
+        self._yaml("brd/board.yaml", "BR2_C=1")
+        with self.assertLogs("ove", "INFO") as logs:
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("no finished configuration: removing", "\n".join(logs.output))
+
+    def test_malformed_layer_is_an_error(self):
+        (self.root / "app").mkdir()
+        for text in ("buildroot_defconfig: BR2_A=y\n",
+                     "buildroot_defconfig:\n  - # BR2_A is not set\n"):
+            (self.root / "app/app.yaml").write_text(text)
+            with self.subTest(text=text):
+                with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+                    buildroot.profile(self.ws)
+                self.assertIn("app/app.yaml", "\n".join(logs.output))
+
+    def test_hard_float_layers_over_the_hardfloat_base(self):
+        (self.src / "configs/overtos_fdpic_hardfloat_defconfig").write_text("BR2_HARD=y\n")
+        self.ws.config = {"CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD": True}
+        self._yaml("app/app.yaml", "BR2_C=1")
+        buildroot.ensure_rootfs(self.ws)
+        merged = self.root / "output/buildroot/overtos_fdpic_hardfloat-app/ove_defconfig"
+        self.assertEqual(merged.read_text(), "BR2_HARD=y\nBR2_C=1\n")
+
+    def test_optional_line_may_be_dropped(self):
+        self._yaml("app/app.yaml", "# ove:optional", "BR2_TYPO=y")
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_TYPO"}):
+            self.assertEqual(buildroot.ensure_rootfs(self.ws), self.app_image)
+
+    def test_base_lines_are_not_checked(self):
+        self._yaml("app/app.yaml", "BR2_C=1")
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_B"}):
+            self.assertEqual(buildroot.ensure_rootfs(self.ws), self.app_image)
 
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)

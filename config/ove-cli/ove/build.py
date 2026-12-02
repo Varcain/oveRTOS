@@ -850,8 +850,8 @@ def build_nuttx(ws):
     _create_run_or_flash_script(ws, rtos="nuttx")
 
 
-def _check_config_landed(rtos_name, layers, config_path):
-    """Fail when the RTOS's Kconfig dropped or changed a requested line.
+def _check_config_landed(rtos_name, layers, config_path, prefix="CONFIG_"):
+    """Fail when Kconfig dropped or changed a requested line.
 
     Kconfig drops an assignment to an unknown symbol, or to one whose
     dependencies are unmet, without a word (NuttX) or with only a warning
@@ -864,7 +864,8 @@ def _check_config_landed(rtos_name, layers, config_path):
     layers = [path for path in layers if os.path.isfile(path)]
     if not layers or not os.path.isfile(config_path):
         return
-    missed = unlanded_assignments(config_assignments(*layers), config_path)
+    missed = unlanded_assignments(config_assignments(*layers, prefix=prefix),
+                                  config_path, prefix=prefix)
     if not missed:
         return
     logger.error(f"{rtos_name} did not take these requested config lines "

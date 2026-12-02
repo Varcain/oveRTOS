@@ -166,10 +166,11 @@ def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
     return result
 
 
-def apply_defconfig_overlay(config_path: str, overlay_path: str) -> None:
+def apply_defconfig_overlay(config_path: str, overlay_path: str,
+                            prefix: str = "CONFIG_") -> None:
     """Apply defconfig overlay by stripping existing keys and appending.
 
-    Reads the overlay file, extracts CONFIG_* keys, removes matching lines
+    Reads the overlay file, extracts <prefix>* keys, removes matching lines
     from config_path, then appends the overlay content.
     """
     import re
@@ -177,11 +178,11 @@ def apply_defconfig_overlay(config_path: str, overlay_path: str) -> None:
     overlay_keys: set[str] = set()
     with open(overlay_path) as f:
         for line in f:
-            m = re.match(r'^(CONFIG_\w+)', line)
+            m = re.match(rf'^({prefix}\w+)', line)
             if m:
                 overlay_keys.add(m.group(1))
             else:
-                m = re.match(r'^# (CONFIG_\w+) is not set', line)
+                m = re.match(rf'^# ({prefix}\w+) is not set', line)
                 if m:
                     overlay_keys.add(m.group(1))
 
@@ -189,11 +190,11 @@ def apply_defconfig_overlay(config_path: str, overlay_path: str) -> None:
     with open(config_path) as f:
         for line in f:
             key = None
-            m = re.match(r'^(CONFIG_\w+)', line)
+            m = re.match(rf'^({prefix}\w+)', line)
             if m:
                 key = m.group(1)
             else:
-                m = re.match(r'^# (CONFIG_\w+) is not set', line)
+                m = re.match(rf'^# ({prefix}\w+) is not set', line)
                 if m:
                     key = m.group(1)
             if key and key in overlay_keys:
@@ -209,14 +210,14 @@ def apply_defconfig_overlay(config_path: str, overlay_path: str) -> None:
     seen_keys = set()
     with open(config_path) as f:
         for line in f:
-            m = re.match(r'^(CONFIG_\w+)', line)
+            m = re.match(rf'^({prefix}\w+)', line)
             if m:
                 k = m.group(1)
                 if k in seen_keys:
                     logger.warning(f"Duplicate config key after overlay: {k}")
                 seen_keys.add(k)
             else:
-                m = re.match(r'^# (CONFIG_\w+) is not set', line)
+                m = re.match(rf'^# ({prefix}\w+) is not set', line)
                 if m:
                     k = m.group(1)
                     if k in seen_keys:
@@ -227,8 +228,9 @@ def apply_defconfig_overlay(config_path: str, overlay_path: str) -> None:
 CONFIG_OPTIONAL_MARKER = "# ove:optional"
 
 
-def config_assignments(*paths: str) -> dict[str, str]:
-    """The CONFIG_* assignments in Kconfig files, later files winning.
+def config_assignments(*paths: str,
+                       prefix: str = "CONFIG_") -> dict[str, str]:
+    """The <prefix>* assignments in Kconfig files, later files winning.
 
     A value is its text after '='; '# CONFIG_X is not set' reads as 'n'. An
     assignment right after a '# ove:optional' line is left out: it is meant
@@ -245,11 +247,11 @@ def config_assignments(*paths: str) -> dict[str, str]:
                 if line == CONFIG_OPTIONAL_MARKER:
                     optional = True
                     continue
-                m = re.match(r'^(CONFIG_\w+)=(.*)$', line)
+                m = re.match(rf'^({prefix}\w+)=(.*)$', line)
                 if m:
                     key, value = m.group(1), m.group(2)
                 else:
-                    m = re.match(r'^# (CONFIG_\w+) is not set$', line)
+                    m = re.match(rf'^# ({prefix}\w+) is not set$', line)
                     if not m:
                         continue
                     key, value = m.group(1), "n"
@@ -261,15 +263,16 @@ def config_assignments(*paths: str) -> dict[str, str]:
     return values
 
 
-def unlanded_assignments(requested: dict[str, str],
-                         config_path: str) -> list[tuple[str, str, str | None]]:
+def unlanded_assignments(requested: dict[str, str], config_path: str,
+                         prefix: str = "CONFIG_"
+                         ) -> list[tuple[str, str, str | None]]:
     """Requested assignments a resolved .config does not hold.
 
     Returns (symbol, requested, final) for each, final None when the symbol
     is absent (unknown, or its dependencies are unmet). An 'n' request is
     met by an absent symbol too.
     """
-    final = config_assignments(config_path)
+    final = config_assignments(config_path, prefix=prefix)
     missed = []
     for key, want in requested.items():
         got = final.get(key)

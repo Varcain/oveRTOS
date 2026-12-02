@@ -101,6 +101,11 @@
       },
       "description": "Per-RTOS Kconfig overrides applied after app defconfig, keyed by RTOS name (freertos, zephyr, nuttx). A '<rtos>@<board name>' key (e.g. 'freertos@stm32f746g-discovery') applies only on that board, after the plain '<rtos>' lines."
     },
+    "buildroot_defconfig": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^(BR2_\\w+=.*|# BR2_\\w+ is not set|# ove:optional)$" },
+      "description": "Buildroot BR2_ lines layered over the board's lines when this app builds a Linux rootfs."
+    },
     "incompatible_boards": {
       "type": "array",
       "items": { "type": "string" },

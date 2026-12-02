@@ -11,7 +11,7 @@ import tempfile
 import textwrap
 import unittest
 
-from ove.utils import config_assignments, unlanded_assignments
+from ove.utils import apply_defconfig_overlay, config_assignments, unlanded_assignments
 
 
 class ConfigLandedTest(unittest.TestCase):
@@ -59,6 +59,15 @@ class ConfigLandedTest(unittest.TestCase):
             unlanded_assignments(requested, final),
             [("CONFIG_FOO", "2", "3"), ("CONFIG_BAR", "n", "y"), ("CONFIG_RENAMED", "8", None)],
         )
+
+    def test_br2_overlay_replaces_lines(self):
+        conf = self._file("conf", "BR2_A=y\nBR2_AB=1\n# BR2_B is not set\nCONFIG_C=y\n")
+        apply_defconfig_overlay(conf, self._file("ov", "BR2_A=n\nBR2_B=y\n"), prefix="BR2_")
+        with open(conf) as f:
+            self.assertEqual(f.read(), "BR2_AB=1\nCONFIG_C=y\nBR2_A=n\nBR2_B=y\n")
+        self.assertEqual(config_assignments(conf, prefix="BR2_"),
+                         {"BR2_AB": "1", "BR2_A": "n", "BR2_B": "y"})
+        self.assertEqual(unlanded_assignments({"BR2_B": "y"}, conf, prefix="BR2_"), [])
 
 
 if __name__ == "__main__":

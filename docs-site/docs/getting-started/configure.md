@@ -159,6 +159,20 @@ The layers go from generic to specific, and a later layer overrides a symbol an 
 
 NuttX and Zephyr resolve the requested lines with their own Kconfig, which drops a line for an unknown symbol or one whose dependencies are unmet. The build fails when a line oveRTOS asked for (the generated config, the board and app overlays, `rtos.config`) did not land, and names it. A line meant only for builds that meet its dependencies goes right after a `# ove:optional` comment.
 
+A Linux personality rootfs built from the pinned Buildroot fork, which a workspace uses when `CONFIG_OVE_BUILDROOT` is empty, is configured the same way. With a local tree (the default `../buildroot`) the build uses that tree's rootfs and ignores these lines, although `ove buildroot` still builds the fork's rootfs. A `buildroot_defconfig` list in `board.yaml` and `app.yaml` layers `BR2_` lines, board lines first, then app lines, over the fork's base defconfig, which follows the guest float ABI. A line that does not land fails the build. In YAML the optional marker must be a quoted item, and "not set" is written `BR2_X=n`, which needs no marker:
+
+```yaml
+buildroot_defconfig:
+  - BR2_PACKAGE_WHETSTONE=y
+  - "# ove:optional"
+  - BR2_PACKAGE_STRESS=y   # needs an MMU, so it may not land
+  - BR2_PACKAGE_IPERF3=n
+```
+
+An app that selects another member of a Kconfig choice the board set (`BR2_PACKAGE_LUA_5_4=y` over the board's `BR2_PACKAGE_LUA_5_3=y`) also sets the board's member to `=n` in its own list; otherwise the board line is reported as not landed.
+
+A board or app that contributes lines gets its own rootfs output, `output/buildroot/<base>-<board>-<app>` (only the contributing parts are named), which `ove build` builds on first use. Run `ove buildroot` after later changes. An output nothing uses any more stays on disk: for example after an app stops contributing lines or is renamed, or after a board starts contributing lines and its Linux apps move to new output names. Remove `output/buildroot/<profile>` and its `.lock` by hand; `make clean-all` removes every output.
+
 ## Saving a Modified Configuration
 
 After customising settings in `menuconfig`, save the minimal diff as a defconfig:

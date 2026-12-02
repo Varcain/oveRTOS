@@ -29,6 +29,7 @@ class LinuxRootfsTest(unittest.TestCase):
         self.ws = SimpleNamespace(
             ove_dir=str(self.root / "ove"), build_dir=str(self.root / "ws/build"),
             output_dir=str(self.root / "ove/output"), linux_guest_float_abi="soft",
+            board_dir=None, app_dir=None,
             config={"CONFIG_OVE_BUILDROOT": "../br",
                     "CONFIG_OVE_LINUX_ROOTFS_OUTPUT": "output"})
         os.makedirs(self.ws.build_dir)
