@@ -6,8 +6,10 @@
 
 """Check how ove drives Buildroot to build the Linux personality rootfs."""
 
+import itertools
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,12 +21,16 @@ import yaml
 from ove import buildroot
 from ove.utils import rev_hash
 
-# Logs "cwd|outer make variables seen|argv". defconfig writes .config as
-# BR2_DEFCONFIG without the FAKE_DROP symbols; the build call makes the image.
+ROOT = Path(__file__).resolve().parents[2]
+
+# Logs "cwd|outer make variables seen, B if bytecode may be written|argv".
+# defconfig writes .config as BR2_DEFCONFIG without the FAKE_DROP symbols;
+# the build call makes the image.
 FAKE_MAKE = """#!/bin/sh
 for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";; esac; done
 mkdir -p "$out"
-printf '%s|%s|%s\\n' "$(pwd -P)" "${MAKEFLAGS+F}${MAKELEVEL+L}${MFLAGS+M}" "$*" >> "$FAKE_MAKE_LOG"
+[ -n "$PYTHONDONTWRITEBYTECODE" ] || pyc=B
+printf '%s|%s|%s\\n' "$(pwd -P)" "${MAKEFLAGS+F}${MAKELEVEL+L}${MFLAGS+M}$pyc" "$*" >> "$FAKE_MAKE_LOG"
 drop=$(echo ${FAKE_DROP:-NONE} | tr ' ' '|')
 case "$*" in *" defconfig") grep -vE "^($drop)=" "$defc" > "$out/.config"; exit 0;; esac
 [ "${FAKE_MAKE_RC:-0}" = 0 ] || exit "$FAKE_MAKE_RC"
@@ -60,6 +66,7 @@ class EnsureRootfsTest(unittest.TestCase):
                     "libraries": {"lvgl": {"version": self.lvgl_tag}}})):
             patch.start()
             self.addCleanup(patch.stop)
+        os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
         self.out = root / "output/buildroot/overtos_fdpic"
         self.stamp, self.marker = self.out / ".ove-build", self.out / "marker"
         self.app_image = str(root / "output/buildroot/overtos_fdpic-app/images/rootfs.cpio")
@@ -256,12 +263,119 @@ class EnsureRootfsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_B"}):
             self.assertEqual(buildroot.ensure_rootfs(self.ws), self.app_image)
 
+    def _cmd(self, *targets, **config):
+        self.ws.config = {"CONFIG_OVE_LINUX": True, **config}
+        self.ws.require_config = lambda: None
+        with mock.patch.object(buildroot, "Workspace", lambda: self.ws):
+            buildroot.cmd_buildroot(SimpleNamespace(targets=list(targets)))
+
+    def _args(self):
+        return (f"O={self.out} BR2_DL_DIR={self.root}/dl/br2-downloads "
+                f"OVERTOS_LVBENCH_SITE={self.lvgl} "
+                f"OVERTOS_LVBENCH_LXP_UAPI={self.root}/modules/lxp/include/uapi")
+
+    def test_targets_run_after_configure_with_ove_variables_last(self):
+        with self.assertRaises(SystemExit) as exit_:
+            self._cmd("busybox-rebuild", "V=1", f"O={self.root}/x")
+        self.assertEqual(exit_.exception.code, 0)
+        args = self._args()
+        self.assertEqual([c[1:] for c in self._calls()],
+                         [["", f"-C {self.src} {args} BR2_DEFCONFIG="
+                               f"{self.out}/ove_defconfig defconfig"],
+                          ["", f"-C {self.src} busybox-rebuild V=1 "
+                               f"O={self.root}/x {args}"]])
+        self.assertEqual(self.stamp.read_text(), self.sha)
+        self.assertFalse((self.out / ".ove-inputs").exists())
+        # The image exists now; a target still configures and runs make.
+        with mock.patch.dict(os.environ, {"FAKE_MAKE_RC": "3"}), \
+                self.assertRaises(SystemExit) as exit_:
+            self._cmd("busybox-rebuild")
+        self.assertEqual(exit_.exception.code, 3)
+        self.assertEqual(len(self._calls()), 2)
+
+    def test_variables_alone_go_to_the_normal_build(self):
+        self._cmd("V=1")
+        self.assertEqual([c[1:] for c in self._calls()][1],
+                         ["", f"-C {self.src} V=1 {self._args()} "
+                              "BR_FORCE_CHECK_DEPENDENCIES=YES "
+                              "overtos-lvbench-dirclean all"])
+        self.assertTrue((self.out / ".ove-inputs").exists())
+
+    def test_refused_targets_run_no_make(self):
+        for why, words in (
+                ("regenerates", ("savedefconfig", "update-defconfig")),
+                ("shared pinned", ("busybox-update-config", "linux-update-defconfig",
+                                   "release", ".checkpackageignore")),
+                ("next configure", (
+                    "menuconfig", "nconfig", "xconfig", "gconfig", "config",
+                    "oldconfig", "defconfig", "qemu_defconfig", "randconfig",
+                    "allyesconfig", "allnoconfig", "alldefconfig", "randpackageconfig",
+                    "allyespackageconfig", "allnopackageconfig"))):
+            for word in words:
+                with self.subTest(word):
+                    with self.assertLogs("ove", "ERROR") as logs, \
+                            self.assertRaises(SystemExit) as exit_:
+                        self._cmd("printvars", word)
+                    self.assertNotEqual(exit_.exception.code, 0)
+                    self.assertIn(why, "\n".join(logs.output))
+                    self.assertEqual(self._calls(), [])
+        with mock.patch.dict(os.environ, {"OVE_LINUX_ROOTFS": "/r.cpio"}), \
+                self.assertLogs("ove", "WARNING") as logs, self.assertRaises(SystemExit):
+            self._cmd("olddefconfig", "syncconfig", "VARS=savedefconfig",
+                      "X=a-update-config")
+        self.assertIn("/r.cpio", "\n".join(logs.output))
+        self.assertEqual(len(self._calls()), 2)
+
+    def test_local_tree_refuses_every_form(self):
+        for targets in ((), ("busybox-menuconfig",)):
+            with self.subTest(targets):
+                with self.assertLogs("ove", "ERROR") as logs, \
+                        self.assertRaises(SystemExit) as exit_:
+                    self._cmd(*targets, CONFIG_OVE_BUILDROOT="../buildroot")
+                self.assertEqual(exit_.exception.code, 1)
+                self.assertIn("CONFIG_OVE_BUILDROOT", "\n".join(logs.output))
+                self.assertEqual(self._calls(), [])
+
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)
         with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
             buildroot.ensure_rootfs(self.ws)
         self.assertIn("ove download", "\n".join(logs.output))
         self.assertEqual(self._calls(), [])
+
+
+@unittest.skipUnless(shutil.which("make"), "make is not available")
+class MakeBuildrootTest(unittest.TestCase):
+    def test_make_targets_reach_ove_buildroot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            venv, app = Path(tmp), Path(tmp) / "app"
+            app.mkdir()
+            (app / "Makefile").write_text(
+                f"APP_DIR := {app}\nOVE_DIR := {ROOT}\n"
+                "include $(OVE_DIR)/config/make/ove_app.mk\n")
+            (venv / "bin").mkdir()
+            ove = venv / "bin/ove"
+            ove.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {venv}/argv\n')
+            ove.chmod(0o755)
+            (venv / ".stamp").touch()
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+            for (goal, extra, argv), cwd in itertools.product((
+                    ("buildroot", [], ["buildroot"]),
+                    ("buildroot", ["V=1"], ["buildroot"]),
+                    ("buildroot-x_defconfig", [], ["buildroot", "x_defconfig"]),
+                    ("buildroot-busybox-menuconfig", [],
+                     ["buildroot", "busybox-menuconfig"]),
+                    ("buildroot-printvars", ["VARS=A B"], ["buildroot", "printvars"]),
+                    ("buildroot-.checkpackageignore", [],
+                     ["buildroot", ".checkpackageignore"])), (ROOT, app)):
+                with self.subTest(goal=goal, extra=extra, cwd=cwd):
+                    subprocess.run(["make", "-s", f"VENV_DIR={venv}", goal, *extra],
+                                   cwd=cwd, env=env, check=True, timeout=30,
+                                   capture_output=True)
+                    got = [w for w in (venv / "argv").read_text().splitlines()
+                           if not w.startswith("VENV_DIR=")]
+                    self.assertEqual(got, argv + extra)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@ include $(OVE_DIR)/config/make/ove_app.mk
 | `make savedefconfig` | Save current config as minimal defconfig |
 | `make nuttx-menuconfig` | NuttX native menuconfig (layered) |
 | `make zephyr-menuconfig` | Zephyr native menuconfig (layered) |
+| `make buildroot`, `make buildroot-<target>` | Rebuild the Linux personality rootfs, or run a Buildroot target in its output |
 | `make download` | Fetch RTOS sources |
 | `make configure` | Generate build files from `.config` |
 | `make all` | Download + configure + build |

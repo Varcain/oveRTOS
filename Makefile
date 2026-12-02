@@ -90,6 +90,18 @@ setup:
 menuconfig: $(VENV_STAMP)
 	@$(OVE) menuconfig
 
+# Linux personality rootfs: make buildroot, or any Buildroot target in the
+# workspace's output (make buildroot-busybox-menuconfig); VAR=value passes on.
+# The shell re-reads the values, so pass plain ones only; use
+# 'ove buildroot <target> VAR=...' for values with shell characters.
+# Defined before %_defconfig so that buildroot-<x>_defconfig reaches ove.
+.PHONY: buildroot
+buildroot: $(VENV_STAMP)
+	@$(OVE) buildroot $(MAKEOVERRIDES)
+
+buildroot-%: $(VENV_STAMP) FORCE
+	@$(OVE) buildroot "$*" $(MAKEOVERRIDES)
+
 %_defconfig: $(VENV_STAMP)
 	@$(OVE) defconfig $@
 
@@ -104,8 +116,8 @@ menuconfig: $(VENV_STAMP)
 # Exclude paths (slashes) — `setup`'s recursive make passes the absolute
 # $(VENV_STAMP) path through MAKECMDGOALS, which would otherwise match here
 # and shadow the venv-build rule. Also exclude allconfigs-* / alldefconfigs
-# which have their own pattern rules.
-_DOT_TARGETS := $(foreach t,$(MAKECMDGOALS),$(if $(findstring /,$(t)),,$(if $(findstring .,$(t)),$(if $(filter allconfigs-% alldefconfigs,$(t)),,$(t)))))
+# and buildroot-* which have their own pattern rules.
+_DOT_TARGETS := $(foreach t,$(MAKECMDGOALS),$(if $(findstring /,$(t)),,$(if $(findstring .,$(t)),$(if $(filter allconfigs-% alldefconfigs buildroot-%,$(t)),,$(t)))))
 ifneq ($(_DOT_TARGETS),)
 # Each goal calls `ove defconfig-fragments`, which rewrites the single shared
 # .config. Running multiple goals in parallel would race on that file, so
@@ -547,6 +559,8 @@ help:
 	@echo "    savedefconfig           - Save current config as minimal defconfig"
 	@echo "    nuttx-menuconfig        - NuttX native kernel menuconfig"
 	@echo "    zephyr-menuconfig       - Zephyr native kernel menuconfig"
+	@echo "    buildroot               - Rebuild the Linux personality rootfs"
+	@echo "    buildroot-<target>      - Run a Buildroot target in its output"
 	@echo ""
 	@echo "Build:"
 	@echo "  all (default)           - Full pipeline: download, configure, build"

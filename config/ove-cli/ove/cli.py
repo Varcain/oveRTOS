@@ -86,9 +86,12 @@ def main():
                         "cmake/ninja")
 
     # ── buildroot ──────────────────────────────────────────────────────
-    sub.add_parser("buildroot",
-                   help="Rebuild the Linux personality rootfs from the "
-                        "pinned Buildroot fork")
+    p = sub.add_parser("buildroot",
+                       help="Rebuild the Linux personality rootfs from the "
+                            "pinned Buildroot fork")
+    p.add_argument("targets", nargs="*",
+                   help="Buildroot targets to run in this workspace's output "
+                        "(default: build the rootfs)")
 
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs

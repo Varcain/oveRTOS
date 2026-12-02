@@ -26,11 +26,20 @@ nuttx-menuconfig: $(VENV_STAMP)
 zephyr-menuconfig: $(VENV_STAMP)
 	@$(OVE) rtos-menuconfig zephyr
 
+# VAR=value words pass on to Buildroot, re-read by the shell: plain values
+# only; use 'ove buildroot <target> VAR=...' for shell characters.
+.PHONY: buildroot FORCE
+buildroot: $(VENV_STAMP)
+	@$(OVE) buildroot $(MAKEOVERRIDES)
+buildroot-%: $(VENV_STAMP) FORCE
+	@$(OVE) buildroot "$*" $(MAKEOVERRIDES)
+FORCE:
+
 %_defconfig: $(VENV_STAMP)
 	@$(OVE) defconfig $@
 
 # Fragment-based configuration: make <board>.<rtos>.<app>
-_DOT_TARGETS := $(foreach t,$(MAKECMDGOALS),$(if $(findstring .,$(t)),$(t)))
+_DOT_TARGETS := $(foreach t,$(MAKECMDGOALS),$(if $(findstring .,$(t)),$(if $(filter buildroot-%,$(t)),,$(t))))
 ifneq ($(_DOT_TARGETS),)
 .PHONY: $(_DOT_TARGETS)
 $(_DOT_TARGETS): $(VENV_STAMP)

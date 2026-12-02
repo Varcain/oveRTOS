@@ -63,6 +63,9 @@ config OVE_BUILDROOT
 
       The OVE_LINUX_ROOTFS environment variable overrides both.
 
+      'ove buildroot' and 'make buildroot-<target>' act on the pinned fork
+      and need this to be empty.
+
 choice OVE_LINUX_GUEST_FLOAT_ABI
     prompt "Linux guest floating-point calling convention"
     depends on OVE_LINUX && (OVE_RTOS_FREERTOS || OVE_RTOS_NUTTX || OVE_RTOS_ZEPHYR)
