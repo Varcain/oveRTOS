@@ -52,8 +52,11 @@ config OVE_BUILDROOT
       Empty: ove builds the pinned Buildroot fork (manifest.yaml
       tools.buildroot, fetched by 'ove download') into
       output/buildroot/<profile>/ when the workspace is built, and uses its
-      images/rootfs.cpio. A pin change rebuilds it from scratch;
-      'ove buildroot' rebuilds it on request.
+      images/rootfs.cpio. A pin change rebuilds it from scratch. When the
+      buildroot_defconfig lines, LVGL or LXP uapi headers change,
+      'ove build' warns and keeps it; 'ove buildroot' rebuilds it,
+      including the lvbench package. Delete output/buildroot/<profile>
+      first when lines were removed or affect packages already built.
 
       A path (relative to the oveRTOS root) names a Buildroot tree whose
       <output>/images/rootfs.cpio is used as is.

@@ -47,7 +47,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.lvgl.mkdir(parents=True)
         (root / "modules/lxp/include/uapi").mkdir(parents=True)
         self.log = root / "make.log"
-        self.sha = "a" * 40
+        self.sha, self.lvgl_tag = "a" * 40, "v9"
         self.src = self._source(self.sha)
         self._script(root / "bin/make", FAKE_MAKE)
         for patch in (
@@ -57,7 +57,7 @@ class EnsureRootfsTest(unittest.TestCase):
                     "MAKEFLAGS": "j4", "MAKELEVEL": "1", "MFLAGS": "-j4"}),
                 mock.patch.object(buildroot, "load_manifest", lambda _: {
                     "tools": {"buildroot": {"version": self.sha}},
-                    "libraries": {"lvgl": {"version": "v9"}}})):
+                    "libraries": {"lvgl": {"version": self.lvgl_tag}}})):
             patch.start()
             self.addCleanup(patch.stop)
         self.out = root / "output/buildroot/overtos_fdpic"
@@ -96,7 +96,8 @@ class EnsureRootfsTest(unittest.TestCase):
         calls = self._calls()
         self.assertEqual([c[1:] for c in calls],
                          [["", f"{args} BR2_DEFCONFIG={self.out}/ove_defconfig defconfig"],
-                          ["", args]])
+                          ["", f"{args} BR_FORCE_CHECK_DEPENDENCIES=YES "
+                               "overtos-lvbench-dirclean all"]])
         self.assertEqual(calls[1][0], str(self.out))
         self.assertEqual(self.stamp.read_text(), self.sha)
 
@@ -109,6 +110,42 @@ class EnsureRootfsTest(unittest.TestCase):
         buildroot.ensure_rootfs(self.ws, force=True)
         self.assertEqual(len(self._calls()), 2)
         self.assertTrue(self.marker.exists())
+
+    def test_changed_inputs_warn_until_a_successful_build(self):
+        def check(warns):
+            with (self.assertLogs if warns else self.assertNoLogs)("ove", "WARNING") as logs:
+                self.assertEqual(buildroot.ensure_rootfs(self.ws), str(image))
+            if warns:
+                self.assertIn("ove buildroot", "\n".join(logs.output))
+            self.assertEqual(self._calls(), [])
+
+        self._yaml("brd/board.yaml", "BR2_D=1")
+        self._yaml("app/app.yaml", "BR2_C=1")
+        header = self.root / "modules/lxp/include/uapi/sub/a.h"
+        header.parent.mkdir()
+        header.write_text("1")
+        (self.root / "dl" / f"lvgl-{rev_hash('v10')}").mkdir()
+        image = self.root / "output/buildroot/overtos_fdpic-brd-app/images/rootfs.cpio"
+        buildroot.ensure_rootfs(self.ws)
+        self._calls()
+        for name, change in (
+                ("board line", lambda: self._yaml("brd/board.yaml", "BR2_D=2")),
+                ("app line", lambda: self._yaml("app/app.yaml", "BR2_C=2")),
+                ("LVGL", lambda: setattr(self, "lvgl_tag", "v10")),
+                ("uapi", lambda: header.write_text("2")),
+                ("base", lambda: (self.src / "configs/overtos_fdpic_defconfig").write_text("BR2_A=y\n"))):
+            with self.subTest(name):
+                check(warns=False)
+                change()
+                check(warns=True)
+                with mock.patch.dict(os.environ, {"FAKE_MAKE_RC": "2"}), \
+                        self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
+                    buildroot.ensure_rootfs(self.ws, force=True)
+                self._calls()
+                check(warns=True)  # a failed rebuild keeps the warning
+                buildroot.ensure_rootfs(self.ws, force=True)
+                self._calls()
+        check(warns=False)
 
     def test_pin_change_wipes_output(self):
         self.out.mkdir(parents=True)

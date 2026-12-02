@@ -171,7 +171,7 @@ buildroot_defconfig:
 
 An app that selects another member of a Kconfig choice the board set (`BR2_PACKAGE_LUA_5_4=y` over the board's `BR2_PACKAGE_LUA_5_3=y`) also sets the board's member to `=n` in its own list; otherwise the board line is reported as not landed.
 
-A board or app that contributes lines gets its own rootfs output, `output/buildroot/<base>-<board>-<app>` (only the contributing parts are named), which `ove build` builds on first use. Run `ove buildroot` after later changes. An output nothing uses any more stays on disk: for example after an app stops contributing lines or is renamed, or after a board starts contributing lines and its Linux apps move to new output names. Remove `output/buildroot/<profile>` and its `.lock` by hand; `make clean-all` removes every output.
+A board or app that contributes lines gets its own rootfs output, `output/buildroot/<base>-<board>-<app>` (only the contributing parts are named), which `ove build` builds on first use. After later changes `ove build` warns that the rootfs is out of date, and `ove buildroot` rebuilds it; delete `output/buildroot/<profile>` first when lines were removed or affect packages already built. An output nothing uses any more stays on disk: for example after an app stops contributing lines or is renamed, or after a board starts contributing lines and its Linux apps move to new output names. Remove `output/buildroot/<profile>` and its `.lock` by hand; `make clean-all` removes every output.
 
 ## Saving a Modified Configuration
 

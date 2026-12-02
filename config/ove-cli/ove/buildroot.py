@@ -8,6 +8,7 @@
 
 import collections
 import fcntl
+import hashlib
 import logging
 import os
 import shutil
@@ -76,13 +77,32 @@ def _read(path):
         return ""
 
 
+def _inputs_digest(ws, src, lvgl_tag, uapi):
+    """A sha256 over the base defconfig, the layers, LVGL pin and uapi files."""
+    digest = hashlib.sha256()
+    with open(os.path.join(src, "configs", f"{base(ws)}_defconfig"), "rb") as f:
+        digest.update(f.read())
+    digest.update(repr((_layers(ws), lvgl_tag)).encode())
+    for root, dirs, files in os.walk(uapi):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                data = f.read()
+            digest.update(f"{os.path.relpath(path, uapi)}\0{len(data)}\0".encode())
+            digest.update(data)
+    return digest.hexdigest()
+
+
 def ensure_rootfs(ws, force=False):
     """Build the profile's rootfs unless it exists for the pinned revision.
 
     A different pin wipes the output first. The board and app
     buildroot_defconfig lines are layered over a copy of the base defconfig
     and must land in .config. The stamp is written before the long build,
-    so a failed build of an old pin is wiped as well.
+    so a failed build of an old pin is wiped as well. .ove-inputs records
+    the other inputs after a successful build; when they change later, only
+    a warning is given.
     """
     manifest = load_manifest(ws.ove_dir)
     sha = get_component(manifest, "tools", "buildroot", "version") or ""
@@ -100,7 +120,8 @@ def ensure_rootfs(ws, force=False):
     name = profile(ws)
     out = os.path.join(os.path.abspath(ws.output_dir), "buildroot", name)
     image = os.path.join(out, "images", "rootfs.cpio")
-    stamp = os.path.join(out, ".ove-build")
+    stamp, inputs = os.path.join(out, ".ove-build"), os.path.join(out, ".ove-inputs")
+    digest = _inputs_digest(ws, src, lvgl_tag, uapi)
     log = os.path.join(out, "br.log")
     args = ["-C", src, f"O={out}",
             f"BR2_DL_DIR={os.path.join(ws.dl_dir, 'br2-downloads')}",
@@ -124,6 +145,14 @@ def ensure_rootfs(ws, force=False):
             logger.info(f"{why}: removing {out}")
             shutil.rmtree(out)
         elif built == sha and os.path.isfile(image) and not force:
+            if _read(inputs) != digest:
+                logger.warning(
+                    f"{image} may be out of date: its buildroot_defconfig "
+                    "lines, LVGL or LXP uapi headers changed or were never "
+                    "recorded.\nove build does not rebuild it; run 'ove "
+                    "buildroot'. If the change affects packages already built "
+                    "(their options, or a library they can use) or removes "
+                    f"packages, delete {out} first.")
             return image
 
         os.makedirs(out, exist_ok=True)
@@ -147,9 +176,13 @@ def ensure_rootfs(ws, force=False):
             f.write(sha)
         logger.info(f"Building Buildroot {name} at {sha[:8]}, this takes a "
                     f"while (log: {log})")
+        # The local lvbench package is re-synced only from a clean state.
+        # Explicit goals turn off Buildroot's package dependency check.
         # brmake writes br.log through a pipeline it does not wait for; the
         # pipe reaches EOF only once that pipeline has finished the log.
-        with subprocess.Popen([os.path.join(src, "utils", "brmake"), *args],
+        with subprocess.Popen([os.path.join(src, "utils", "brmake"), *args,
+                               "BR_FORCE_CHECK_DEPENDENCIES=YES",
+                               "overtos-lvbench-dirclean", "all"],
                               cwd=out, env=env, stdout=subprocess.PIPE,
                               text=True) as brmake:
             for line in brmake.stdout:
@@ -161,6 +194,8 @@ def ensure_rootfs(ws, force=False):
                     tail = "".join(collections.deque(f, 20))
             logger.error(f"Buildroot build failed, see {log}:\n{tail}")
             sys.exit(1)
+        with open(inputs, "w") as f:
+            f.write(digest)
     return image
 
 
