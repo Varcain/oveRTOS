@@ -14,7 +14,7 @@ from . import venv
 from .configure import configure_all
 from .board_yaml import nuttx_board_config, zephyr_board as yaml_zephyr_board
 from .utils import apply_defconfig_overlay, diff_configs, hash_file, run
-from .workspace import Workspace
+from .workspace import Workspace, get_bool
 
 
 def merge_rtos_config_layers(ws, rtos):
@@ -441,6 +441,10 @@ def cmd_rtos_menuconfig(args):
     # Regenerate templates (fresh by construction)
     print("=== Regenerating config templates ===")
     configure_all(ws)
+    # The board CMake configure embeds the staged Linux rootfs.
+    if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+        from .build import _stage_linux_rootfs
+        _stage_linux_rootfs(ws)
 
     env = ws.toolchain_env()
 

@@ -14,10 +14,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import build, image_id
+from ove import build, image_id, rtos_menuconfig
 from ove.utils import hash_file
 
-BOARDS = Path(__file__).resolve().parents[2] / "boards"
+ROOT = Path(__file__).resolve().parents[2]
+BOARDS = ROOT / "boards"
 
 
 class LinuxRootfsTest(unittest.TestCase):
@@ -47,6 +48,7 @@ class LinuxRootfsTest(unittest.TestCase):
         output = self._file("br/output/images/rootfs.cpio")
         build._stage_linux_rootfs(self.ws)
         self.assertEqual(self.link.resolve(), output)
+        self.assertFalse(os.path.isabs(os.readlink(self.link)))
 
         other = self._file("published.cpio")
         os.environ[build.LINUX_ROOTFS_ENV] = str(other)
@@ -79,6 +81,35 @@ class LinuxRootfsTest(unittest.TestCase):
                     capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn(f"loader,file={ws}/build/rootfs.cpio,", run.stdout)
+
+    def test_web_bundle_serves_the_staged_rootfs(self):
+        self._file("br/output/images/rootfs.cpio", b"buildroot")
+        self.link.symlink_to(self._file("staged.cpio", b"staged"))
+        self.ws.ove_dir = str(ROOT)
+        self.ws.config.update({"CONFIG_OVE_BUILDROOT": str(self.root / "br"),
+                               "CONFIG_OVE_LINUX_ROOTFS_BASE": "0x60000000",
+                               "CONFIG_OVE_LINUX_ROOTFS_SIZE": "0x00800000"})
+        serve = self.root / "serve"
+        serve.mkdir()
+        build._personality_web_config(self.ws, [], str(serve))
+        self.assertEqual((serve / "rootfs.cpio").read_bytes(), b"staged")
+
+    def test_rtos_menuconfig_stages_before_cmake(self):
+        for linux in (True, False):
+            with self.subTest(linux=linux):
+                calls = mock.Mock()
+                ws = SimpleNamespace(
+                    require_config=lambda: None, ensure_dirs=lambda: None,
+                    toolchain_env=dict, rtos="zephyr",
+                    config={"CONFIG_OVE_LINUX": linux})
+                with mock.patch.object(rtos_menuconfig, "Workspace", return_value=ws), \
+                        mock.patch.object(rtos_menuconfig, "configure_all"), \
+                        mock.patch.object(build, "_stage_linux_rootfs", calls.stage), \
+                        mock.patch.object(rtos_menuconfig, "_run_zephyr_menuconfig",
+                                          calls.menuconfig):
+                    rtos_menuconfig.cmd_rtos_menuconfig(SimpleNamespace(rtos=None))
+                names = [c[0] for c in calls.mock_calls]
+                self.assertEqual(names, ["stage", "menuconfig"] if linux else ["menuconfig"])
 
     def test_image_id_hashes_the_staged_rootfs(self):
         self.ws.config["CONFIG_OVE_BUILDROOT"] = "/nonexistent"
