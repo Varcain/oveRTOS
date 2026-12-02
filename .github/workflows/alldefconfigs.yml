@@ -36,11 +36,19 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute toolchain and QEMU cache hashes
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+          HASH=$(python3 scripts/manifest_query.py --hash tools.qemu-wasm)
+          echo "qemu-wasm=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       # The browser bundle needs the emulator; building it takes a while
       # and it only changes with the pinned QEMU version or the recipe.
@@ -48,7 +56,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: output/tools/qemu-wasm
-          key: qemu-wasm-${{ hashFiles('manifest.yaml', 'config/scripts/build-qemu-wasm.sh', 'config/qemu-wasm/**') }}
+          key: qemu-wasm-${{ steps.manifest-hash.outputs.qemu-wasm }}-${{ hashFiles('config/scripts/build-qemu-wasm.sh', 'config/qemu-wasm/**') }}
 
       - name: Build allconfigs-web.freertos
         run: make allconfigs-web.freertos
@@ -71,11 +79,17 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Build allconfigs-qemu.freertos
         run: make allconfigs-qemu.freertos
@@ -100,11 +114,17 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Build allconfigs-qemu.nuttx
         run: make allconfigs-qemu.nuttx
@@ -172,11 +192,17 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Build allconfigs-stm32f746.freertos
         run: make allconfigs-stm32f746.freertos
@@ -199,11 +225,17 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Build allconfigs-stm32f746.nuttx
         # OVE_BUILD_JOBS=2: ubuntu-latest's 7 GB RAM can't sustain four

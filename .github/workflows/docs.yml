@@ -64,11 +64,19 @@ jobs:
             libclang-dev xz-utils qemu-system-arm gperf genromfs xxd \
             python3-venv device-tree-compiler ccache wget file
 
+      - name: Compute toolchain and QEMU cache hashes
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+          HASH=$(python3 scripts/manifest_query.py --hash tools.qemu-wasm)
+          echo "qemu-wasm=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       # Building the emulator takes a while (a container image with its
       # dependencies, then QEMU itself); it only changes with the pinned
@@ -77,7 +85,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: output/tools/qemu-wasm
-          key: qemu-wasm-${{ hashFiles('manifest.yaml', 'config/scripts/build-qemu-wasm.sh', 'config/qemu-wasm/**') }}
+          key: qemu-wasm-${{ steps.manifest-hash.outputs.qemu-wasm }}-${{ hashFiles('config/scripts/build-qemu-wasm.sh', 'config/qemu-wasm/**') }}
 
       - name: Build the WebAssembly QEMU
         run: .venv/bin/ove ensure-toolchain qemu-wasm

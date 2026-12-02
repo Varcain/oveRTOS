@@ -50,11 +50,17 @@ jobs:
           components: rustfmt, clippy, rust-src
           targets: thumbv7em-none-eabihf, thumbv7em-none-eabi, thumbv7m-none-eabi
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Bootstrap oveRTOS venv
         run: make setup
@@ -135,11 +141,17 @@ jobs:
           components: rustfmt, clippy, rust-src
           targets: thumbv7em-none-eabihf, thumbv7em-none-eabi, thumbv7m-none-eabi
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Bootstrap oveRTOS venv
         run: make setup

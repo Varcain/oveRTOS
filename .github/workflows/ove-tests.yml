@@ -610,11 +610,17 @@ jobs:
           sudo apt-get update && sudo apt-get install -y \
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build libclang-dev
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       # The build pulls FreeRTOS-Kernel and cmocka via CMake FetchContent
       # at configure time (no `dl/` pre-cache for this variant), so the
@@ -647,11 +653,17 @@ jobs:
           sudo apt-get update && sudo apt-get install -y \
             cmake build-essential libicu74 meson ninja-build
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Cache Renode portable
         uses: actions/cache@v4
@@ -689,11 +701,17 @@ jobs:
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build \
             gperf genromfs xxd python3-pip python3-venv
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Run tests
         run: timeout 900 make test-qemu-nuttx
@@ -770,11 +788,17 @@ jobs:
         with:
           targets: thumbv7em-none-eabihf
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Run zeroheap tests
         run: timeout 1200 make test-qemu-freertos-zeroheap
@@ -833,11 +857,17 @@ jobs:
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build \
             gperf genromfs xxd python3-pip python3-venv
 
+      - name: Compute toolchain cache hash
+        id: manifest-hash
+        run: |
+          HASH=$(python3 scripts/manifest_query.py --hash toolchains)
+          echo "toolchains=$HASH" >> "$GITHUB_OUTPUT"
+
       - name: Cache ARM toolchain
         uses: actions/cache@v4
         with:
           path: output/toolchains
-          key: arm-toolchain-${{ hashFiles('manifest.yaml') }}
+          key: arm-toolchain-${{ steps.manifest-hash.outputs.toolchains }}
 
       - name: Run constructor startup tests
         run: timeout 600 make test-nuttx-startup
