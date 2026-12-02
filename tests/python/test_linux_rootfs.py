@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import build, image_id, rtos_menuconfig
+from ove import build, buildroot, image_id, rtos_menuconfig
 from ove.utils import hash_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +28,7 @@ class LinuxRootfsTest(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.ws = SimpleNamespace(
             ove_dir=str(self.root / "ove"), build_dir=str(self.root / "ws/build"),
-            linux_guest_float_abi="soft",
+            output_dir=str(self.root / "ove/output"), linux_guest_float_abi="soft",
             config={"CONFIG_OVE_BUILDROOT": "../br",
                     "CONFIG_OVE_LINUX_ROOTFS_OUTPUT": "output"})
         os.makedirs(self.ws.build_dir)
@@ -54,6 +54,40 @@ class LinuxRootfsTest(unittest.TestCase):
         os.environ[build.LINUX_ROOTFS_ENV] = str(other)
         build._stage_linux_rootfs(self.ws)
         self.assertEqual(self.link.resolve(), other)
+
+    def test_empty_buildroot_stages_the_built_profile(self):
+        self.ws.config["CONFIG_OVE_BUILDROOT"] = ""
+        built = self._file("ove/output/buildroot/overtos_fdpic/images/rootfs.cpio")
+        build._stage_linux_rootfs(self.ws)
+        self.assertEqual(self.link.resolve(), built)
+        os.environ[build.LINUX_ROOTFS_ENV] = str(self._file("published.cpio"))
+        build._stage_linux_rootfs(self.ws)
+        self.assertEqual(self.link.resolve(), self.root / "published.cpio")
+
+    def test_build_runs_buildroot_only_for_the_pinned_tree(self):
+        vars(self.ws).update(require_config=lambda: None,
+                             ensure_dirs=lambda: None, rtos="freertos")
+        cases = [(True, "", None, 1), (True, "", "env.cpio", 0),
+                 (True, "../br", None, 0), (False, "", None, 0)]
+        for linux, tree, env, calls in cases:
+            with self.subTest(linux=linux, tree=tree, env=env):
+                if env:
+                    os.environ[build.LINUX_ROOTFS_ENV] = str(self.root / env)
+                else:
+                    os.environ.pop(build.LINUX_ROOTFS_ENV, None)
+                self.ws.config.update({"CONFIG_OVE_LINUX": linux,
+                                       "CONFIG_OVE_BUILDROOT": tree})
+                with mock.patch("ove.manifest.warn_if_dirty"), \
+                        mock.patch.object(build.logger, "warning"), \
+                        mock.patch.object(build, "_preflight_check"), \
+                        mock.patch.object(build, "_check_generated_current"), \
+                        mock.patch.object(build, "_write_build_id_header",
+                                          side_effect=StopIteration), \
+                        mock.patch.object(buildroot, "ensure_rootfs",
+                                          return_value="/built.cpio") as ensure, \
+                        self.assertRaises(StopIteration):
+                    build.build(self.ws)
+                self.assertEqual(ensure.call_count, calls)
 
     def test_missing_rootfs_only_warns(self):
         with self.assertLogs("ove", "WARNING"):
@@ -110,6 +144,8 @@ class LinuxRootfsTest(unittest.TestCase):
                     rtos_menuconfig.cmd_rtos_menuconfig(SimpleNamespace(rtos=None))
                 names = [c[0] for c in calls.mock_calls]
                 self.assertEqual(names, ["stage", "menuconfig"] if linux else ["menuconfig"])
+                if linux:  # staging only, never a Buildroot build
+                    calls.stage.assert_called_once_with(ws)
 
     def test_image_id_hashes_the_staged_rootfs(self):
         self.ws.config["CONFIG_OVE_BUILDROOT"] = "/nonexistent"

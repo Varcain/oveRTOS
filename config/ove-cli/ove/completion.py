@@ -26,8 +26,8 @@ from .test import TEST_TARGETS
 _SUBCOMMANDS = [
     "defconfig", "defconfig-fragments", "menuconfig", "rtos-menuconfig",
     "savedefconfig", "download", "ensure-toolchain", "configure", "build",
-    "allconfigs", "alldefconfigs", "docs-demos", "run", "flash", "test",
-    "benchmarks", "clean", "lint", "format", "ci",
+    "buildroot", "allconfigs", "alldefconfigs", "docs-demos", "run", "flash",
+    "test", "benchmarks", "clean", "lint", "format", "ci",
     "manifest", "doctor", "board", "completion", "vscode", "app",
 ]
 

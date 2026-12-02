@@ -84,14 +84,16 @@ class DownloadAllGateTest(unittest.TestCase):
             with mock.patch.object(download, "load_manifest",
                                    return_value={}), \
                     mock.patch.object(download, "warn_if_dirty"), \
+                    mock.patch.object(download, "download_lvgl",
+                                      return_value=True) as lvgl, \
                     mock.patch.object(download, "download_buildroot",
                                       return_value=True) as fetch:
                 download.download_all(ws)
-            return fetch.call_count
+            return lvgl.call_count, fetch.call_count
 
-    def test_linux_gates_buildroot(self):
-        self.assertEqual(self._calls({"CONFIG_OVE_LINUX": "y"}), 1)
-        self.assertEqual(self._calls({}), 0)
+    def test_linux_gates_buildroot_and_lvgl(self):
+        self.assertEqual(self._calls({"CONFIG_OVE_LINUX": "y"}), (1, 1))
+        self.assertEqual(self._calls({}), (0, 0))
 
 
 if __name__ == "__main__":

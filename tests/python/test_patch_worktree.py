@@ -229,6 +229,29 @@ class SharedSourceTreeTest(_GitSourceCase):
             check=True, capture_output=True, text=True).stdout
         self.assertNotIn(unused, worktrees)
 
+    def test_clean_sources_ignores_buildroot_outputs(self):
+        self._patch_a("bravo")
+        ws = self._workspace("a")
+        tree = self._shared(ws)
+        os.unlink(os.path.join(ws.build_dir, ".ove-source-trees"))
+        profile = os.path.join(self.root, "output", "buildroot", "p")
+        os.makedirs(os.path.join(profile, "host"))
+        os.symlink(".", os.path.join(profile, "host", "usr"))
+        self._write(os.path.join(profile, ".ove-source-trees"), f"{tree}\n")
+
+        self.assertEqual(discard_unreferenced_source_trees(self.root, self.dl_dir), 1)
+        self.assertFalse(os.path.exists(tree))
+
+    def test_clean_sources_keeps_the_active_external_workspace_trees(self):
+        self._patch_a("bravo")
+        external = os.path.join(self.root, "app", "output", "board", "rtos", "app")
+        tree = self._shared(type("Ws", (), {"build_dir": os.path.join(external, "build")}))
+        os.makedirs(os.path.join(self.root, "output"))
+        os.symlink(external, os.path.join(self.root, "output", "current"))
+
+        self.assertEqual(discard_unreferenced_source_trees(self.root, self.dl_dir), 0)
+        self.assertTrue(os.path.isdir(tree))
+
     def test_a_build_writing_into_a_shared_tree_fails(self):
         self._patch_a("bravo")
         ws = self._workspace("a")

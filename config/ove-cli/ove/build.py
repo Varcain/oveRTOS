@@ -373,13 +373,22 @@ def _discard_source_tree(path):
 def discard_unreferenced_source_trees(ove_dir, dl_dir):
     """Remove shared source trees no workspace under output/ records."""
     import fcntl
-    import glob
 
     referenced = set()
-    pattern = os.path.join(ove_dir, "output", "**", _SOURCE_TREES_RECORD)
-    for record in glob.glob(pattern, recursive=True):
-        with open(record) as f:
-            referenced.update(line.strip() for line in f if line.strip())
+    output = os.path.join(ove_dir, "output")
+    # output/current may name an external app's workspace outside output/.
+    current = os.path.realpath(os.path.join(output, "current"))
+    roots = [output]
+    if os.path.isdir(current) and not current.startswith(
+            os.path.realpath(output) + os.sep):
+        roots.append(current)
+    for top, dirs, files in (w for root in roots for w in os.walk(root)):
+        # Buildroot outputs are large and hold no records.
+        if top == output and "buildroot" in dirs:
+            dirs.remove("buildroot")
+        if _SOURCE_TREES_RECORD in files:
+            with open(os.path.join(top, _SOURCE_TREES_RECORD)) as f:
+                referenced.update(line.strip() for line in f if line.strip())
     removed = 0
     for root in _source_tree_roots(dl_dir):
         for name in sorted(os.listdir(root)):
@@ -1246,15 +1255,26 @@ def _check_rtos_config_drift(ws, config_path):
         logger.debug("Run 'ove rtos-menuconfig' to inspect.")
 
 
-def _stage_linux_rootfs(ws):
-    """Link <build>/rootfs.cpio to the rootfs every Linux consumer reads."""
+def _stage_linux_rootfs(ws, build_rootfs=False):
+    """Link <build>/rootfs.cpio to the rootfs every Linux consumer reads.
+
+    An empty CONFIG_OVE_BUILDROOT selects the pinned fork's output, which
+    build_rootfs builds first when needed.
+    """
+    from . import buildroot
     from .utils import update_symlink
     from .workspace import get_str
 
-    target = os.environ.get(LINUX_ROOTFS_ENV) or os.path.join(
-        ws.ove_dir, get_str(ws.config, "CONFIG_OVE_BUILDROOT") or "../buildroot",
-        get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT") or "output",
-        "images", "rootfs.cpio")
+    tree = get_str(ws.config, "CONFIG_OVE_BUILDROOT")
+    target = os.environ.get(LINUX_ROOTFS_ENV)
+    if not target and not tree:
+        target = (buildroot.ensure_rootfs(ws) if build_rootfs
+                  else buildroot.rootfs_path(ws))
+    elif not target:
+        target = os.path.join(
+            ws.ove_dir, tree,
+            get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT") or "output",
+            "images", "rootfs.cpio")
     target = os.path.abspath(target)
     link = os.path.join(ws.build_dir, "rootfs.cpio")
     update_symlink(link, target)
@@ -1278,7 +1298,7 @@ def build(ws):
     _preflight_check(ws)
     _check_generated_current(ws)
     if get_bool(ws.config, "CONFIG_OVE_LINUX"):
-        _stage_linux_rootfs(ws)
+        _stage_linux_rootfs(ws, build_rootfs=True)
 
     dispatch = {
         "freertos": build_freertos,

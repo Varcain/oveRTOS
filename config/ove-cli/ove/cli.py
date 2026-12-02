@@ -85,6 +85,11 @@ def main():
                    help="Print the build target and exit without invoking "
                         "cmake/ninja")
 
+    # ── buildroot ──────────────────────────────────────────────────────
+    sub.add_parser("buildroot",
+                   help="Rebuild the Linux personality rootfs from the "
+                        "pinned Buildroot fork")
+
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs
     _add_allconfigs(sub)
@@ -296,6 +301,10 @@ def main():
     elif args.command == "build":
         from .build import cmd_build
         cmd_build(args)
+
+    elif args.command == "buildroot":
+        from .buildroot import cmd_buildroot
+        cmd_buildroot(args)
 
     elif args.command == "allconfigs":
         from .allconfigs import cmd_allconfigs

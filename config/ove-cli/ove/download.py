@@ -260,6 +260,19 @@ def download_buildroot(manifest, dl_dir, ws_dl_dir=None):
     return ok
 
 
+def download_lvgl(manifest, dl_dir, ws_dl_dir=None):
+    """Download LVGL and link it as dl/lvgl."""
+    url = get_component(manifest, "libraries", "lvgl", "url")
+    tag = get_component(manifest, "libraries", "lvgl", "version")
+    dest, link, global_link = hashed_dir(dl_dir, "lvgl", tag, ws_dl_dir)
+    ok = git_clone(url, tag, dest, "LVGL")
+    if os.path.isdir(dest):
+        update_symlink(link, dest)
+        if global_link:
+            update_symlink(global_link, dest)
+    return ok
+
+
 def download_freertos(config, dl_dir, build_dir, ws_dl_dir=None,
                       manifest=None):
     """Download the FreeRTOS kernel, STM32CubeF7 (STM32 HAL/BSP), picolibc, LVGL."""
@@ -300,16 +313,7 @@ def download_freertos(config, dl_dir, build_dir, ws_dl_dir=None,
         if os.path.isdir(dest):
             update_symlink(link, dest)
 
-    lvgl_url = get_component(manifest, "libraries", "lvgl", "url")
-    lvgl_tag = get_component(manifest, "libraries", "lvgl", "version")
-    dest, link, global_link = hashed_dir(dl_dir, "lvgl", lvgl_tag, ws_dl_dir)
-    ok = git_clone(lvgl_url, lvgl_tag, dest, "LVGL") and ok
-    if os.path.isdir(dest):
-        update_symlink(link, dest)
-        if global_link:
-            update_symlink(global_link, dest)
-
-    return ok
+    return download_lvgl(manifest, dl_dir, ws_dl_dir) and ok
 
 
 def _find_west(ove_dir):
@@ -473,14 +477,7 @@ def download_nuttx(config, dl_dir, build_dir, ws_dl_dir=None, manifest=None):
                 update_symlink(global_link, dest)
 
         # External LVGL — NuttX no longer uses bundled nuttx-apps LVGL.
-        lvgl_url = get_component(manifest, "libraries", "lvgl", "url")
-        lvgl_tag = get_component(manifest, "libraries", "lvgl", "version")
-        dest, link, global_link = hashed_dir(dl_dir, "lvgl", lvgl_tag, ws_dl_dir)
-        ok = git_clone(lvgl_url, lvgl_tag, dest, "LVGL") and ok
-        if os.path.isdir(dest):
-            update_symlink(link, dest)
-            if global_link:
-                update_symlink(global_link, dest)
+        ok = download_lvgl(manifest, dl_dir, ws_dl_dir) and ok
 
     elif get_bool(config, "CONFIG_NUTTX_SOURCE_LOCAL"):
         path = get_str(config, "CONFIG_NUTTX_LOCAL_PATH")
@@ -1129,8 +1126,10 @@ def download_all(ws):
         ok = download_nuttx(config, ws.dl_dir, ws.build_dir,
                             ws.ws_dl_dir, manifest=manifest) and ok
 
-    # The Linux personality rootfs builds the same way on every RTOS.
+    # The Linux personality rootfs builds the same way on every RTOS. Its
+    # lvbench package needs LVGL even when the RTOS sources are local.
     if get_bool(config, "CONFIG_OVE_LINUX"):
+        ok = download_lvgl(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
         ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
 
     if get_bool(config, "CONFIG_OVE_INFER"):
@@ -1212,7 +1211,7 @@ def cmd_download(args):
         if get_bool(ws.config, "CONFIG_OVE_NET"):
             wanted += ["lwip", "mbedtls"]
         if get_bool(ws.config, "CONFIG_OVE_LINUX"):
-            wanted.append("buildroot")
+            wanted += [n for n in ("lvgl", "buildroot") if n not in wanted]
         print(f"[dry-run] would download into {ws.ws_dl_dir}")
         for name in wanted:
             print(f"[dry-run]   {name}")
