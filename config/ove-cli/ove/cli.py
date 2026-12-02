@@ -163,7 +163,8 @@ def main():
                    help="Clean all workspaces (entire output/)")
     p.add_argument("--sources", action="store_true",
                    help="Remove shared patched RTOS source trees no workspace "
-                        "under output/ uses")
+                        "under output/ uses, and Buildroot fork checkouts "
+                        "of other pins")
     p.add_argument("--dist", action="store_true",
                    help="Full reset (output/, dl/, .venv, .config)")
 
@@ -409,6 +410,9 @@ def _cmd_clean(args):
         from .build import discard_unreferenced_source_trees
         removed = discard_unreferenced_source_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} unused shared source tree(s)")
+        from .download import discard_old_buildroot_trees
+        removed = discard_old_buildroot_trees(ws.ove_dir, ws.dl_dir)
+        logger.info(f"Removed {removed} old Buildroot tree(s)")
 
     else:
         # Shared patched source trees stay: other workspaces may use them

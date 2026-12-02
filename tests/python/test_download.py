@@ -4,8 +4,9 @@
 #
 # This file is part of oveRTOS.
 
-"""Tests for fetching the pinned Buildroot commit."""
+"""Tests for fetching and pruning Buildroot fork checkouts."""
 
+import fcntl
 import os
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ove import download
+from ove.cli import _cmd_clean
 from ove.utils import rev_hash
 
 
@@ -68,9 +70,65 @@ class DownloadBuildrootTest(unittest.TestCase):
         with mock.patch.object(download.time, "sleep"), \
                 self.assertLogs("ove", "WARNING"):
             self.assertFalse(self._download(f"file://{self.bare}", "1" * 40))
+        # Only the fetch lock stays; a later fetch reuses it.
         self.assertEqual(
             [n for n in os.listdir(self.dl_dir) if n.startswith("buildroot")],
-            [])
+            [f"buildroot-{rev_hash('1' * 40)}.lock"])
+
+    def test_waits_for_a_concurrent_fetch(self):
+        dest = os.path.join(self.dl_dir, "buildroot-0badc0de")
+        real_flock = fcntl.flock
+
+        def flock(f, op):
+            # Another fetch finishes while this one waits for the lock.
+            if op & fcntl.LOCK_EX:
+                os.makedirs(dest, exist_ok=True)
+            return real_flock(f, op)
+
+        with mock.patch("fcntl.flock", side_effect=flock), \
+                mock.patch.object(download.subprocess, "run") as run:
+            self.assertTrue(download.git_fetch_commit(
+                f"file://{self.bare}", self.tip, dest, "buildroot"))
+        run.assert_not_called()
+
+
+class CleanOldBuildrootTest(unittest.TestCase):
+    OLD = {"buildroot-deadbeef", "buildroot-deadbeef.part",
+           "buildroot-deadbeef.lock", "buildroot-cafef00d"}
+
+    def _clean(self, pin):
+        with tempfile.TemporaryDirectory() as root:
+            dl = os.path.join(root, "dl")
+            cur = f"buildroot-{rev_hash('a' * 40)}"
+            os.makedirs(os.path.join(root, "output"))
+            for d in (cur, cur + ".part", "buildroot-deadbeef",
+                      "buildroot-deadbeef.part", "br2-downloads"):
+                os.makedirs(os.path.join(dl, d))
+            for f in (cur + ".lock", "buildroot-deadbeef.lock",
+                      "buildroot-deadbeef.lock.tmp"):
+                open(os.path.join(dl, f), "w").close()
+            # An old link must be unlinked, not followed.
+            os.symlink("br2-downloads",
+                       os.path.join(dl, "buildroot-cafef00d"))
+            os.symlink(cur, os.path.join(dl, "buildroot"))
+            with open(os.path.join(root, "manifest.yaml"), "w") as f:
+                f.write(f"tools:\n  buildroot:\n    version: '{pin}'\n")
+            before = set(os.listdir(dl))
+            with mock.patch("ove.workspace.find_ove_dir",
+                            return_value=root), \
+                    self.assertLogs("ove", "INFO") as logs:
+                _cmd_clean(SimpleNamespace(dist=False, all=False,
+                                           sources=True))
+            return before - set(os.listdir(dl)), logs.output[-1]
+
+    def test_sources_removes_only_old_pins(self):
+        gone, log = self._clean("a" * 40)
+        self.assertEqual(gone, self.OLD)
+        self.assertNotIn("buildroot-deadbeef.lock.tmp", gone)
+        self.assertIn("Removed 1 old Buildroot tree(s)", log)
+
+    def test_missing_pin_removes_nothing(self):
+        self.assertEqual(self._clean("")[0], set())
 
 
 class DownloadAllGateTest(unittest.TestCase):

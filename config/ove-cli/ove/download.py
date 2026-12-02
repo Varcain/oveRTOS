@@ -9,10 +9,12 @@
 Absorbs config/scripts/download.py into the ove CLI package.
 """
 
+import fcntl
 import glob
 import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +24,7 @@ import urllib.request
 
 from . import venv
 from .manifest import get_component, load_manifest, warn_if_dirty
-from .utils import hashed_dir, update_symlink, atomic_symlink
+from .utils import hashed_dir, rev_hash, update_symlink, atomic_symlink
 from .workspace import Workspace, get_bool, get_str
 
 logger = logging.getLogger("ove")
@@ -84,6 +86,16 @@ def git_fetch_commit(url, sha, dest, name):
         logger.info(f"{name}: up to date")
         return True
 
+    # Concurrent first fetches in two workspaces share the .part name.
+    with open(dest + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.isdir(dest):
+            logger.info(f"{name}: up to date")
+            return True
+        return _fetch_commit_locked(url, sha, dest, name)
+
+
+def _fetch_commit_locked(url, sha, dest, name):
     logger.info(f"{name}: fetching (commit: {sha})...")
     # Unlike git clone, init+fetch leaves a partial tree on failure.
     tmp = dest + ".part"
@@ -258,6 +270,27 @@ def download_buildroot(manifest, dl_dir, ws_dl_dir=None):
         if global_link:
             update_symlink(global_link, dest)
     return ok
+
+
+def discard_old_buildroot_trees(ove_dir, dl_dir):
+    """Remove Buildroot fork checkouts of pins other than the manifest's."""
+    sha = get_component(load_manifest(ove_dir), "tools", "buildroot",
+                        "version")
+    if not sha or not os.path.isdir(dl_dir):
+        return 0
+    removed = 0
+    for name in sorted(os.listdir(dl_dir)):
+        m = re.fullmatch(r"buildroot-([0-9a-f]{8})(\.part|\.lock)?", name)
+        if not m or m.group(1) == rev_hash(sha):
+            continue
+        path = os.path.join(dl_dir, name)
+        if os.path.islink(path) or not os.path.isdir(path):
+            os.unlink(path)
+        else:
+            shutil.rmtree(path)
+            if not m.group(2):
+                removed += 1
+    return removed
 
 
 def download_lvgl(manifest, dl_dir, ws_dl_dir=None):
