@@ -13,9 +13,9 @@ to them: <site>/demos/<rtos>/<app>/ per demo, the emulator binary once in
 TBD page in its place.  The Pages workflow and 'make docs-serve' both go
 through here, so a local preview holds what gets published.
 
-The Linux personality demos need a rootfs built with Buildroot outside this
-tree: the local Buildroot output when there is one, else the image
-manifest.yaml pins (tools.linux-rootfs).  Without either, they are TBD.
+The Linux personality demos boot the rootfs 'ove build' stages, as any
+Linux build does: OVE_LINUX_ROOTFS when set, else the pinned Buildroot
+fork's profile, built on first use.
 """
 
 import html
@@ -29,9 +29,7 @@ import sys
 import time
 
 from .allconfigs import _ove_bin, _run_interruptible, _run_pipeline
-from .build import LINUX_ROOTFS_ENV, _DASHBOARD_PAGES, _TERMINAL_PAGES
-from .download import download_linux_rootfs
-from .manifest import load_manifest
+from .build import _DASHBOARD_PAGES, _TERMINAL_PAGES
 from .workspace import Workspace
 
 logger = logging.getLogger("ove")
@@ -113,19 +111,6 @@ def _smoke_terminal(serve_dir, seconds=120):
         text.strip().splitlines()[-5:])
 
 
-def personality_rootfs(ws):
-    """The rootfs for the Linux personality demos, or None when there is none.
-
-    Returns "" for the local Buildroot output, which the workspaces find on
-    their own, else the path of the image manifest.yaml pins.
-    """
-    local = os.path.join(ws.ove_dir, "..", "buildroot", "output", "images",
-                         "rootfs.cpio")
-    if os.environ.get(LINUX_ROOTFS_ENV) or os.path.isfile(local):
-        return ""
-    return download_linux_rootfs(load_manifest(ws.ove_dir), ws.dl_dir)
-
-
 def load_demos(ove_dir):
     """The <board>.<rtos>.<app> specs docs-site/demos.yml lists."""
     import yaml
@@ -184,9 +169,8 @@ def _cmd_docs_demos(args):
         shutil.rmtree(demos_dir)
 
     apps = _app_metadata(ws.ove_dir)
-    rootfs = personality_rootfs(ws)
     ove_bin = _ove_bin(ws)
-    deployed, unbuilt, broken, no_rootfs = [], [], [], []
+    deployed, unbuilt, broken = [], [], []
     for spec in load_demos(ws.ove_dir):
         board, rtos, app = spec.split(".")
         name = f"{rtos}/{app}"
@@ -194,15 +178,9 @@ def _cmd_docs_demos(args):
         serve_dir = os.path.join(workspace, "serve")
         linux = "CONFIG_OVE_LINUX=y" in (apps.get(app, {}).get("defconfig")
                                          or [])
-        if linux and rootfs is None:
-            no_rootfs.append(name)
-            write_tbd(demos_dir, name)
-            continue
         print(f"\n{'=' * 60}\nBuilding {spec}\n{'=' * 60}")
         setup = [ove_bin, "defconfig-fragments", spec, "--no-activate"]
-        env = {LINUX_ROOTFS_ENV: rootfs} if linux and rootfs else None
-        ok, _elapsed = _run_pipeline(ws.ove_dir, ove_bin, setup, workspace,
-                                     env)
+        ok, _elapsed = _run_pipeline(ws.ove_dir, ove_bin, setup, workspace)
         if not ok or not os.path.isfile(os.path.join(serve_dir, "web.json")):
             unbuilt.append(name)
             write_tbd(demos_dir, name)
@@ -227,9 +205,6 @@ def _cmd_docs_demos(args):
     print(f"Deployed ({len(deployed)}): {' '.join(deployed) or 'none'}")
     print(f"TBD, build failed: {' '.join(unbuilt) or 'none'}")
     print(f"TBD, failed the smoke run: {' '.join(broken) or 'none'}")
-    if no_rootfs:
-        print("TBD, no Buildroot rootfs and manifest.yaml pins none "
-              f"(tools.linux-rootfs): {' '.join(no_rootfs)}")
     if not deployed:
         logger.error("no browser demo could be assembled")
         sys.exit(1)

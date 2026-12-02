@@ -2,7 +2,8 @@ name: Buildroot rootfs
 
 # Builds the Linux personality rootfs from the pinned Buildroot fork, for
 # the browser demos' an500 workspace. The image is cached under ove's
-# cache key, so only a change to its inputs rebuilds it.
+# cache key, so only a change to its inputs rebuilds it.  docs.yml calls
+# it on pushes to main, so its own push trigger covers devel only.
 on:
   push:
     branches: [devel]

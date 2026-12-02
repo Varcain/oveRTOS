@@ -44,8 +44,8 @@ def _discover_apps(ove_dir):
     the browser variant, which has no network peer).
 
     `skip_reason` is the app's `allconfigs_skip` string, or None. It keeps
-    an app out of every matrix, for apps that need inputs built outside
-    this tree (e.g. a Buildroot rootfs).
+    an app out of every matrix, for apps too costly to build there (e.g.
+    one that can start a Buildroot build of the guest rootfs).
     """
     import yaml
     apps_dir = os.path.join(ove_dir, "apps")

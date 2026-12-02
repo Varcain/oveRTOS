@@ -1,7 +1,7 @@
 lang: c
 config_name: linux_interop_diagnostic
 description: "Linux personality interop demo — Diagnostic profile"
-allconfigs_skip: "embeds the Buildroot rootfs at CONFIG_OVE_BUILDROOT, built outside this tree"
+allconfigs_skip: "building it can start a Buildroot build of the guest rootfs (about 15 min and 9 GB)"
 sources:
   - ../linux_interop/src/app.c
   - ../linux_interop/src/network_smoke.c

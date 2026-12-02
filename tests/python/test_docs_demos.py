@@ -7,7 +7,6 @@
 """Tests for laying the browser demos out in the documentation site."""
 
 import contextlib
-import hashlib
 import importlib.util
 import io
 import json
@@ -19,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import allconfigs, build, docs_demos, download, kconfig
+from ove import allconfigs, build, docs_demos, kconfig
 from ove.workspace import WORKSPACE_DIR_ENV
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -90,14 +89,14 @@ class DocsDemosTest(unittest.TestCase):
         self.assertEqual(config["wasm"], "../../qemu/qemu-system-arm.wasm")
         self.assertEqual(config["firmware"], "firmware.elf")
 
-    def _run_command(self, specs, failing=(), unstarted=(),
-                     rootfs="/rootfs.cpio"):
+    def _run_command(self, specs, failing=(), unstarted=(), rootfs=None):
         """Run 'ove docs-demos' over *specs* with every build stage faked.
 
         *failing* specs fail to build and *unstarted* <rtos>/<app> names
         fail the smoke run; Linux bundles start only under the terminal
-        smoke run.  Returns the specs configured and the rootfs each was
-        built with, and keeps the printed summary in self.output.
+        smoke run.  *rootfs* is the OVE_LINUX_ROOTFS the command runs
+        with.  Returns the specs configured and the OVE_LINUX_ROOTFS each
+        build saw, and keeps the printed summary in self.output.
         """
         self._write(os.path.join(self.root, "docs-site", "demos.yml"),
                     "".join(f"- {spec}\n" for spec in specs))
@@ -134,10 +133,10 @@ class DocsDemosTest(unittest.TestCase):
                 mock.patch.object(docs_demos, "_smoke", smoke(False)), \
                 mock.patch.object(docs_demos, "_smoke_terminal",
                                   smoke(True)), \
-                mock.patch.object(docs_demos, "personality_rootfs",
-                                  return_value=rootfs), \
                 mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
             os.environ.pop(build.LINUX_ROOTFS_ENV, None)
+            if rootfs:
+                os.environ[build.LINUX_ROOTFS_ENV] = rootfs
             try:
                 docs_demos._cmd_docs_demos(SimpleNamespace(site=None))
             finally:
@@ -150,10 +149,9 @@ class DocsDemosTest(unittest.TestCase):
         # A demo left from an earlier run is not published again.
         self._write(os.path.join(self.site, "demos", "stale", "index.html"),
                     "stale")
-        self.assertEqual(self._run_command(specs), {
-            "web.freertos.example_c_heap": None,
-            "web.nuttx.example_c_zh": None,
-            "web-an521.zephyr.linux_interop": "/rootfs.cpio"})
+        # OVE_LINUX_ROOTFS reaches every build through the environment.
+        self.assertEqual(self._run_command(specs, rootfs="/rootfs.cpio"),
+                         dict.fromkeys(specs, "/rootfs.cpio"))
         demos = os.path.join(self.site, "demos")
         for name in ("freertos/example_c_heap", "nuttx/example_c_zh",
                      "zephyr/linux_interop"):
@@ -168,13 +166,17 @@ class DocsDemosTest(unittest.TestCase):
             ["web.freertos.example_c_heap", "web.nuttx.example_c_heap",
              "web.zephyr.example_c_heap", "web-an521.zephyr.linux_interop"],
             failing=("web.nuttx.example_c_heap",),
-            unstarted=("zephyr/example_c_heap",), rootfs=None)
-        # Without a rootfs the Linux demo is not even configured.
-        self.assertEqual(sorted(built), ["web.freertos.example_c_heap",
-                                         "web.nuttx.example_c_heap",
-                                         "web.zephyr.example_c_heap"])
-        for name in ("nuttx/example_c_heap", "zephyr/example_c_heap",
-                     "zephyr/linux_interop"):
+            unstarted=("zephyr/example_c_heap",))
+        # Without OVE_LINUX_ROOTFS a Linux demo builds like any other, with
+        # the rootfs 'ove build' stages.
+        self.assertEqual(built, {
+            "web.freertos.example_c_heap": None,
+            "web.nuttx.example_c_heap": None,
+            "web.zephyr.example_c_heap": None,
+            "web-an521.zephyr.linux_interop": None})
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.site, "demos", "zephyr", "linux_interop", "web.json")))
+        for name in ("nuttx/example_c_heap", "zephyr/example_c_heap"):
             dest = os.path.join(self.site, "demos", name)
             self.assertEqual(os.listdir(dest), ["index.html"])
             with open(os.path.join(dest, "index.html")) as f:
@@ -183,8 +185,6 @@ class DocsDemosTest(unittest.TestCase):
                       self.output)
         self.assertIn("TBD, failed the smoke run: zephyr/example_c_heap\n",
                       self.output)
-        self.assertRegex(self.output, r"TBD, no Buildroot rootfs.*: "
-                         r"zephyr/linux_interop\n")
 
     def test_command_fails_when_nothing_can_be_published(self):
         with self.assertLogs("ove", level="ERROR"), \
@@ -217,39 +217,6 @@ class DocsDemosTest(unittest.TestCase):
         self.assertEqual(out, '<a href="../../demos/nuttx/example_c_zh/" '
                          'target="_blank">C</a> '
                          '<span class="demo-tbd">G (TBD)</span>')
-
-    def test_linux_rootfs_download_is_checked(self):
-        image = os.path.join(self.root, "published.cpio")
-        self._write(image, "070701rootfs")
-        with open(image, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
-        dl_dir = os.path.join(self.root, "dl")
-
-        def manifest(sha256):
-            return {"tools": {"linux-rootfs": {
-                "url": "file://" + image, "sha256": sha256}}}
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            path = download.download_linux_rootfs(manifest(digest), dl_dir)
-            self.assertEqual(path, os.path.join(
-                dl_dir, f"linux-rootfs-{digest[:12]}.cpio"))
-            with open(path) as f:
-                self.assertEqual(f.read(), "070701rootfs")
-            # A cached copy that still matches is used as it is.
-            with mock.patch.object(download.urllib.request,
-                                   "urlretrieve") as fetch:
-                self.assertEqual(
-                    download.download_linux_rootfs(manifest(digest), dl_dir),
-                    path)
-            fetch.assert_not_called()
-
-            with self.assertLogs("ove", level="WARNING"):
-                self.assertIsNone(download.download_linux_rootfs(
-                    manifest("0" * 64), dl_dir))
-        self.assertEqual(sorted(os.listdir(dl_dir)), [os.path.basename(path)])
-        self.assertIsNone(download.download_linux_rootfs({}, dl_dir))
-        self.assertIsNone(download.download_linux_rootfs(
-            {"tools": {"linux-rootfs": {"sha256": digest}}}, dl_dir))
 
 
 if __name__ == "__main__":

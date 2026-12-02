@@ -127,7 +127,7 @@ make web.freertos.linux_interop       # FreeRTOS, NuttX or Zephyr, on the an500 
 make web-an521.zephyr.linux_interop   # Zephyr, on the an521 (terminal)
 ```
 
-`make docs-demos` adds the FreeRTOS, NuttX and Zephyr an500 bundles to the site as `demos/<rtos>/linux_interop/`, booting each under the native QEMU first and keeping those that reach the login prompt. With a local `../buildroot/output` image they use the pinned Buildroot fork's profile that `ove build` stages (built on first use); that image only spares the download. Otherwise the docs build downloads the copy `manifest.yaml` pins under `tools.linux-rootfs` (a URL and its SHA-256) and bundles it, and leaves the demos TBD while no URL is set. `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes any personality web build bundle that file instead.
+`make docs-demos` adds the FreeRTOS, NuttX and Zephyr an500 bundles to the site as `demos/<rtos>/linux_interop/`, booting each under the native QEMU first and keeping those that reach the login prompt. They use the rootfs `ove build` stages: the pinned Buildroot fork's profile, built on first use. The docs CI hands them the image the Buildroot rootfs workflow builds or restores from its cache. `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes them, like any Linux personality build, use that file instead.
 
 A variant is declared under `variants:` in `board.yaml`: a name that stands in for the board in `<board>.<rtos>.<app>` and adds Kconfig lines (`CONFIG_OVE_SIM_WEB=y` here).
 

@@ -114,7 +114,7 @@
     "allconfigs_skip": {
       "type": "string",
       "minLength": 1,
-      "description": "Reason this app is left out of every 'ove allconfigs' matrix, for apps that need inputs built outside this tree (e.g. a Buildroot rootfs). The app still builds with 'ove build'."
+      "description": "Reason this app is left out of every 'ove allconfigs' matrix, for apps too costly to build there (e.g. one that can start a Buildroot build of the guest rootfs). The app still builds with 'ove build'."
     }
   },
   "additionalProperties": false,

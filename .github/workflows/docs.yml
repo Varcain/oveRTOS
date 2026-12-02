@@ -15,7 +15,12 @@ permissions:
   id-token: write
 
 jobs:
+  # A failed rootfs build blocks the deploy.
+  rootfs:
+    uses: ./.github/workflows/buildroot.yml
+
   build-docs:
+    needs: rootfs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -50,8 +55,8 @@ jobs:
       # ── Live demos ──────────────────────────────────────────
       # The configurations docs-site/demos.yml lists run in the browser as
       # their real firmware for the QEMU MPS2 boards, inside QEMU compiled
-      # to WebAssembly.  The Linux personality demos run when manifest.yaml
-      # pins a published rootfs (tools.linux-rootfs).
+      # to WebAssembly.  The Linux personality demos boot the rootfs the
+      # rootfs job built or restored from its cache.
       - name: Install demo build dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y \
@@ -96,9 +101,17 @@ jobs:
             echo "Zephyr workspace restored from cache"
           fi
 
+      - name: Download the Linux rootfs
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-rootfs
+          path: output/linux-rootfs
+
       # The configurations docs-site/demos.yml lists whose firmware starts;
       # the same step 'make docs-serve' runs for a local preview.
       - name: Build and deploy the browser demos
+        env:
+          OVE_LINUX_ROOTFS: ${{ github.workspace }}/output/linux-rootfs/rootfs.cpio
         run: make docs-demos
 
       - name: Upload Pages artifact
