@@ -24,8 +24,9 @@
 # it. `ove configure` after each flip is deliberate — it is what regenerates
 # ove_config.h, and skipping it is exactly the bug this guards.
 #
-# Manual/opt-in: three full firmware builds, and the hard leg needs Buildroot's
-# separately generated output-hardfloat rootfs.
+# Manual/opt-in: three full firmware builds, and the hard leg needs the
+# hard-float rootfs (the pinned Buildroot fork, built on first use, or a tree
+# set in CONFIG_OVE_BUILDROOT).
 #
 # Usage: abi_switch_drive.py [logfile]
 import os

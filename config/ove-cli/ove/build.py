@@ -1268,7 +1268,7 @@ def _stage_linux_rootfs(ws, build_rootfs=False):
     from .workspace import get_str
 
     tree = get_str(ws.config, "CONFIG_OVE_BUILDROOT")
-    target = os.environ.get(LINUX_ROOTFS_ENV)
+    env = target = os.environ.get(LINUX_ROOTFS_ENV)
     if not target and not tree:
         target = (buildroot.ensure_rootfs(ws) if build_rootfs
                   else buildroot.rootfs_path(ws))
@@ -1280,9 +1280,18 @@ def _stage_linux_rootfs(ws, build_rootfs=False):
     target = os.path.abspath(target)
     link = os.path.join(ws.build_dir, "rootfs.cpio")
     update_symlink(link, target)
-    if not os.path.isfile(link):
-        logger.warning(f"Linux rootfs {target} not found: build Buildroot "
-                       f"or set {LINUX_ROOTFS_ENV}")
+    if os.path.isfile(link):
+        return
+    if env:
+        logger.warning(f"Linux rootfs {target} from {LINUX_ROOTFS_ENV} "
+                       f"not found")
+    elif not tree:
+        logger.warning(f"Linux rootfs {target} has not been built: run "
+                       f"'ove buildroot' (make buildroot)")
+    else:
+        logger.warning(f"Linux rootfs {target} not found: build the Buildroot "
+                       f"tree {tree}, or set CONFIG_OVE_BUILDROOT empty to use "
+                       f"the pinned fork")
 
 
 def build(ws):

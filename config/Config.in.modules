@@ -44,12 +44,12 @@ config OVE_LINUX_GUEST_QUANTUM_MS
 config OVE_BUILDROOT
     string "Buildroot tree path (Linux-personality rootfs source; empty = build the pinned fork)"
     depends on OVE_LINUX
-    default "../buildroot"
+    default ""
     help
       Where the Linux personality's BusyBox userspace (rootfs.cpio) comes
       from.
 
-      Empty: ove builds the pinned Buildroot fork (manifest.yaml
+      Empty (the default): ove builds the pinned Buildroot fork (manifest.yaml
       tools.buildroot, fetched by 'ove download') into
       output/buildroot/<profile>/ when the workspace is built, and uses its
       images/rootfs.cpio. A workspace with a buildroot.config (BR2_ lines
@@ -62,13 +62,15 @@ config OVE_BUILDROOT
       workspace's private output) first when lines were removed or affect
       packages already built.
 
-      A path (relative to the oveRTOS root) names a Buildroot tree whose
-      <output>/images/rootfs.cpio is used as is.
+      A path (relative to the oveRTOS root) names a Buildroot tree you build
+      yourself; its output/images/rootfs.cpio (output-hardfloat for a
+      hard-float guest) is used as is. ove does not build it, and
+      'ove buildroot' and 'make buildroot-<target>' refuse to run.
 
       The OVE_LINUX_ROOTFS environment variable overrides both.
 
-      'ove buildroot' and 'make buildroot-<target>' act on the pinned fork
-      and need this to be empty.
+      Saved workspaces keep their value: set it empty, or regenerate the
+      workspace, to switch.
 
 choice OVE_LINUX_GUEST_FLOAT_ABI
     prompt "Linux guest floating-point calling convention"
@@ -85,7 +87,8 @@ choice OVE_LINUX_GUEST_FLOAT_ABI
 config OVE_LINUX_GUEST_FLOAT_ABI_SOFT
     bool "Soft-float guest ABI (core argument registers)"
     help
-      Use the maintained soft-float FDPIC Buildroot userspace from "output".
+      Use the maintained soft-float FDPIC Buildroot userspace: the pinned
+      fork's overtos_fdpic profile, or a tree's "output".
       Guest floating-point operations are provided by software helpers and do
       not require VFP state to survive a parked syscall.
 
@@ -94,8 +97,9 @@ config OVE_LINUX_GUEST_FLOAT_ABI_HARD
     depends on OVE_BOARD_STM32F746G_DISCO || OVE_BOARD_QEMU_MPS2_AN500
     depends on !OVE_RTOS_ZEPHYR || ZEPHYR_FPU
     help
-      Use the Cortex-M7 FPv5-SP hard-float FDPIC Buildroot userspace from
-      "output-hardfloat" and preserve s0-s31 plus FPSCR across every deferred
+      Use the Cortex-M7 FPv5-SP hard-float FDPIC Buildroot userspace (the
+      pinned fork's overtos_fdpic_hardfloat profile, or a tree's
+      "output-hardfloat") and preserve s0-s31 plus FPSCR across every deferred
       syscall, signal and parked guest task resume. Supported by the FreeRTOS port
       (STM32F746G-DISCO, MPS2-AN500), the LXP NuttX port (STM32F746G-DISCO, via
       CONFIG_ARCH_FPU + regs[] VFP capture) and the Zephyr seam (STM32F746G-DISCO,
@@ -156,6 +160,8 @@ config OVE_LINUX_ROOTFS_OUTPUT_OVERRIDE
       Leave empty to select "output" for a soft-float guest and
       "output-hardfloat" for a hard-float guest. Set this only for an
       out-of-tree Buildroot O= directory whose ABI matches the guest choice.
+      Used only with a Buildroot tree in OVE_BUILDROOT; the pinned fork
+      ignores it.
 
 config OVE_LINUX_ROOTFS_OUTPUT
     string
@@ -164,10 +170,11 @@ config OVE_LINUX_ROOTFS_OUTPUT
     default "output-hardfloat" if OVE_LINUX_GUEST_FLOAT_ABI_HARD
     default "output"
     help
-      Derived Buildroot output subdir used for rootfs.cpio. Keeping this symbol
-      hidden prevents a saved soft-float default from pinning the wrong rootfs
-      after the guest ABI is changed. Use OVE_LINUX_ROOTFS_OUTPUT_OVERRIDE for
-      an explicit out-of-tree directory.
+      Derived Buildroot output subdir used for rootfs.cpio, only with a
+      Buildroot tree in OVE_BUILDROOT; the pinned fork ignores it. Keeping
+      this symbol hidden prevents a saved soft-float default from pinning the
+      wrong rootfs after the guest ABI is changed. Use
+      OVE_LINUX_ROOTFS_OUTPUT_OVERRIDE for an explicit out-of-tree directory.
 
 config OVE_LINUX_ROOTFS_EXTERNAL
     bool

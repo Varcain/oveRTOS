@@ -100,10 +100,25 @@ class LinuxRootfsTest(unittest.TestCase):
                 self.assertEqual(ensure.call_count, calls)
 
     def test_missing_rootfs_only_warns(self):
-        with self.assertLogs("ove", "WARNING"):
-            build._stage_linux_rootfs(self.ws)
-        self.assertTrue(self.link.is_symlink())
-        self.assertFalse(self.link.exists())
+        for tree, env, hint in (("", None, "'ove buildroot'"),
+                                ("../br", None, "CONFIG_OVE_BUILDROOT empty"),
+                                ("", "gone.cpio", build.LINUX_ROOTFS_ENV)):
+            with self.subTest(tree=tree, env=env):
+                self.ws.config["CONFIG_OVE_BUILDROOT"] = tree
+                if env:
+                    os.environ[build.LINUX_ROOTFS_ENV] = str(self.root / env)
+                with self.assertLogs("ove", "WARNING") as logs:
+                    build._stage_linux_rootfs(self.ws)
+                self.assertIn(hint, logs.output[0])
+                self.assertTrue(self.link.is_symlink())
+                self.assertFalse(self.link.exists())
+
+    def test_abi_conflict_is_checked_only_for_a_tree(self):
+        self.ws.linux_guest_float_abi = "hard"  # with the stale "output"
+        self.ws.config["CONFIG_OVE_BUILDROOT"] = ""
+        self.assertIsNone(image_id.rootfs_abi_conflict(self.ws))
+        self.ws.config["CONFIG_OVE_BUILDROOT"] = "../br"
+        self.assertIn("output-hardfloat", image_id.rootfs_abi_conflict(self.ws))
 
     def test_qemu_run_loads_the_staged_rootfs(self):
         target = self._file("rootfs.cpio")

@@ -3725,8 +3725,9 @@ def test_qemu_freertos_linux_hardfloat(ove_dir, output_dir):
 
     fpcheck verifies all s0-s31 registers and FPSCR across repeated deferred and
     blocking syscalls, while normal completion proves the host remains live.
-    Manual/opt-in because it needs Buildroot's separately generated
-    output-hardfloat rootfs and the uClinux QEMU execution environment.
+    Manual/opt-in because it needs the hard-float rootfs (the pinned
+    Buildroot fork, built on first use, or a tree set in CONFIG_OVE_BUILDROOT)
+    and the uClinux QEMU execution environment.
     """
     import kconfiglib
 
@@ -3802,7 +3803,8 @@ def test_linux_abi_switch(ove_dir, output_dir):
     that the two ABIs' images coexist.
 
     Builds only — no QEMU — but manual/opt-in: three full firmware builds, and
-    the hard leg needs Buildroot's separately generated output-hardfloat rootfs.
+    the hard leg needs the hard-float rootfs (the pinned Buildroot fork, built
+    on first use, or a tree set in CONFIG_OVE_BUILDROOT).
     """
     drive = os.path.join(ove_dir, "tests", "sim", "freertos-linux",
                          "abi_switch_drive.py")

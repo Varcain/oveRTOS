@@ -125,9 +125,11 @@ def rootfs_abi_conflict(ws):
     if guest is None:
         return None
     from .workspace import get_str
-    # An explicit override names an out-of-tree O= dir whose ABI the user
-    # asserts; only the derived default is checkable.
-    if get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT_OVERRIDE"):
+    # The pinned fork (an empty tree) picks its profile from the ABI choice
+    # itself.  An explicit override names an out-of-tree O= dir whose ABI the
+    # user asserts.  Only a tree's derived default is checkable.
+    if (not get_str(ws.config, "CONFIG_OVE_BUILDROOT")
+            or get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT_OVERRIDE")):
         return None
     actual = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT")
     expected = "output-hardfloat" if guest == "hard" else "output"

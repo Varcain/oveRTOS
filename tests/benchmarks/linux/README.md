@@ -39,10 +39,15 @@ The personality firmware runs with caches on (normal operation), so build the
     # capture the USART1 console (/dev/ttyACM0 @115200) to native-<engine>.txt
 
 ### 2. personality numbers
-    # rebuild the rootfs so /usr/bin/lbench is current:
-    ( cd ../../../.. ; make -C <buildroot> O=output )   # repacks rootfs.cpio
     ove defconfig-fragments stm32f746.<engine>.linux_interop
-    ove configure && ove build && ove flash
+    ove configure
+    # rebuild the rootfs so /usr/bin/lbench is current (with a tree set in
+    # CONFIG_OVE_BUILDROOT, build that tree natively instead):
+    ove buildroot   # or: make buildroot
+    ove build && ove flash
+    # the rootfs lives in QSPI, which `ove flash` does not program:
+    ../../../boards/stm32f746g-discovery/freertos/flash-qspi.sh \
+        ../../../output/stm32f746/<engine>/linux_interop/build/rootfs.cpio
     # at the login: root -> run `lbench` -> capture to linux-<engine>.txt
 
 ### 3. the tax table

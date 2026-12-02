@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BUILDROOT = ROOT.parent / "buildroot"
+BUILDROOT = ROOT / "dl" / "buildroot"  # the pinned fork, kept by ove download
 ASKPASS = os.environ.get("OVE_SSH_ASKPASS")
 PI_HOST = os.environ.get("OVE_PI_HOST", "pi")
 TARGET = "root@172.1.1.2"

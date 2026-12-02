@@ -107,9 +107,15 @@ put on a static host. Set `OVE_LINUX_ROOTFS=<rootfs.cpio>` to bundle another
 image than the Buildroot output. See
 [Board Configurations](../build-system/boards.md).
 
-The guest userspace is stock Buildroot (`../buildroot`, `output`). Add your
-own guest programs as FDPIC binaries under `board/overtos/progs/` (see
-`post-build.sh`) — that is how the test programs (`dbgdemo`, `lbench`) are built.
+The guest userspace comes from the pinned Buildroot fork (`manifest.yaml`
+`tools.buildroot`), which `ove build` builds on first use (about 15 minutes and
+9 GB per profile). `CONFIG_OVE_BUILDROOT` can name a local tree to use instead;
+see [Configure](../getting-started/configure.md) for the Buildroot layers and
+`make buildroot-menuconfig`. Add your own guest programs as FDPIC binaries
+under the fork's `board/overtos/progs/` (see `post-build.sh`), as the test
+programs (`dbgdemo`, `lbench`) are, in a local clone named in
+`CONFIG_OVE_BUILDROOT` or committed to the fork with a pin bump, never in the
+shared read-only `dl/buildroot` checkout.
 
 ## More
 

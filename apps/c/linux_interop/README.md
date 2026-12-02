@@ -644,21 +644,17 @@ ove configure
 ove build
 ```
 
-FreeRTOS has an independent Linux guest ABI choice under `ove menuconfig`:
-`Linux guest floating-point calling convention`. The default soft-float guest
-uses Buildroot `output`; the Cortex-M7 hard-float guest uses
-`output-hardfloat` and enables full `s0-s31`/`FPSCR` preservation across parked
-syscalls. This does not change the host firmware choice under
-`ARM floating-point calling convention`, so hard and softfp host images can use
-the same hard-float guest rootfs. Set `Buildroot output subdir override` only
+All three engines have an independent Linux guest ABI choice under
+`ove menuconfig`: `Linux guest floating-point calling convention`. The
+soft-float guest uses the pinned Buildroot fork's `overtos_fdpic` profile; the
+Cortex-M7 hard-float guest uses its `overtos_fdpic_hardfloat` profile and
+enables full `s0-s31`/`FPSCR` preservation across parked syscalls. `ove build`
+builds the profile on first use, and `make buildroot` rebuilds it. This does
+not change the host firmware choice under `ARM floating-point calling
+convention`, so hard and softfp host images can use the same hard-float guest
+rootfs. With a local Buildroot tree in `CONFIG_OVE_BUILDROOT`, the guest uses
+its `output` or `output-hardfloat`; set `Buildroot output subdir override` only
 when an ABI-compatible out-of-tree Buildroot directory is required.
-
-Build and audit that rootfs first with:
-
-```sh
-make -C ../buildroot O=output-hardfloat overtos_fdpic_hardfloat_defconfig
-make -C ../buildroot O=output-hardfloat
-```
 
 The opt-in QEMU regression configures the hard guest, builds the firmware, and
 selects the rootfs entrypoint's `fpcheck` mode after the normal interop phase:

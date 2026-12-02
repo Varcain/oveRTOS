@@ -97,6 +97,10 @@ Not needed for hardware-flash workflows.
 
 Required only for the `web` variant of the QEMU board (`make web.<rtos>.<app>`), which packages the firmware with QEMU compiled to WebAssembly. The emulator is built once, inside upstream QEMU's own build container, so either Docker or Podman must be installed and usable by your user. Nothing else in the tree needs a container runtime. See [Board Configurations](../build-system/boards.md).
 
+### Buildroot host packages (for the Linux personality)
+
+Linux personality builds (`CONFIG_OVE_LINUX`) build their guest rootfs with the pinned Buildroot fork, so the host needs Buildroot's [mandatory packages](https://buildroot.org/downloads/manual/manual.html#requirement-mandatory). Buildroot's own dependency check names any that are missing. The first build of each rootfs profile takes about 15 minutes and about 9 GB of disk. See [Configure](configure.md) for the Buildroot layers and `make buildroot-menuconfig`.
+
 ### OpenOCD (for hardware flashing)
 
 Required only to flash the STM32F746G-Discovery (`make flash`):
