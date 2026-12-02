@@ -92,6 +92,9 @@ def main():
     p.add_argument("targets", nargs="*",
                    help="Buildroot targets to run in this workspace's output "
                         "(default: build the rootfs)")
+    p.add_argument("--cache-key", action="store_true",
+                   help="Print <profile>-<pin>-<inputs digest>, a key for "
+                        "caching the rootfs, and exit")
 
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs

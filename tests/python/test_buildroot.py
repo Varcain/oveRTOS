@@ -359,11 +359,54 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual((hard / "ove_defconfig").read_text(), "BR2_HARD=y\nBR2_E=1\n")
         self.assertTrue(os.path.isfile(soft))
 
-    def _cmd(self, *targets, **config):
+    def _cmd(self, *targets, key=False, **config):
         self.ws.config = {"CONFIG_OVE_LINUX": True, **config}
         self.ws.require_config = lambda: None
         with mock.patch.object(buildroot, "Workspace", lambda: self.ws):
-            buildroot.cmd_buildroot(SimpleNamespace(targets=list(targets)))
+            buildroot.cmd_buildroot(SimpleNamespace(targets=list(targets),
+                                                    cache_key=key))
+
+    def _key(self, *targets, **config):
+        """What 'ove buildroot --cache-key' prints."""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self._cmd(*targets, key=True, **config)
+        return out.getvalue()
+
+    def test_cache_key_matches_the_build_stamps(self):
+        self._yaml("app/app.yaml", "BR2_C=1")
+        header = self.root / "modules/lxp/include/uapi/a.h"
+        header.write_text("1")
+        self._cmd()
+        self._calls()
+        out = self.root / "output/buildroot/overtos_fdpic-app"
+        key = self._key()
+        self.assertEqual(key, f"overtos_fdpic-app-{(out / '.ove-build').read_text()}-"
+                              f"{(out / '.ove-inputs').read_text()}\n")
+        for name, change in (
+                ("app line", lambda: self._yaml("app/app.yaml", "BR2_C=2")),
+                ("uapi", lambda: header.write_text("2"))):
+            with self.subTest(name):
+                change()
+                self.assertNotEqual(self._key(), key)
+                key = self._key()
+        self.assertEqual(self._calls(), [])
+
+    def test_cache_key_runs_no_make_and_writes_nothing(self):
+        before = sorted(self.root.rglob("*"))
+        self.assertRegex(self._key(), rf"^overtos_fdpic-{self.sha}-[0-9a-f]{{64}}\n$")
+        self.assertEqual(sorted(self.root.rglob("*")), before)
+        self.assertFalse((self.root / "output").exists())
+
+    def test_cache_key_refuses_targets_and_a_local_tree(self):
+        for targets, config, why in (
+                (("printvars",), {}, "takes no targets"),
+                ((), {"CONFIG_OVE_BUILDROOT": "../buildroot"}, "CONFIG_OVE_BUILDROOT")):
+            with self.subTest(why), self.assertLogs("ove", "ERROR") as logs, \
+                    self.assertRaises(SystemExit) as exit_:
+                self._key(*targets, **config)
+            self.assertEqual(exit_.exception.code, 1)
+            self.assertIn(why, "\n".join(logs.output))
+            self.assertEqual(self._calls(), [])
 
     def _args(self):
         return (f"O={self.out} BR2_DL_DIR={self.root}/dl/br2-downloads "

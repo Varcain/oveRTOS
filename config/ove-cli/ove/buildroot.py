@@ -373,6 +373,14 @@ def cmd_buildroot(args):
                      "CONFIG_OVE_BUILDROOT to empty to build and use the "
                      "pinned fork")
         sys.exit(1)
+    if args.cache_key:
+        if args.targets:
+            logger.error("ove buildroot --cache-key takes no targets")
+            sys.exit(1)
+        out = _output(ws)
+        sha, _, digest, _, _ = _setup(ws, out)
+        print(f"{os.path.basename(out)}-{sha}-{digest}")
+        return
     staged = os.environ.get("OVE_LINUX_ROOTFS")
     if staged:
         logger.warning(f"OVE_LINUX_ROOTFS is set: this workspace stages "
