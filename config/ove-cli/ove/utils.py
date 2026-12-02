@@ -283,12 +283,14 @@ def unlanded_assignments(requested: dict[str, str], config_path: str,
     return missed
 
 
-def diff_configs(reference_path: str, current_path: str) -> str:
+def diff_configs(reference_path: str, current_path: str,
+                 prefix: str = "CONFIG_", header: str | None = None) -> str:
     """Compute the delta between two Kconfig .config files.
 
-    Operates on raw text lines to preserve '# CONFIG_X is not set' syntax.
-    Returns a defconfig/Kconfig fragment string with only the lines that
-    differ between reference and current.
+    Operates on raw text lines to preserve '# <prefix>X is not set' syntax.
+    Returns a defconfig/Kconfig fragment string with only the <prefix> lines
+    that differ between reference and current, after header (by default
+    the RTOS menuconfig one).
     """
     import re
 
@@ -298,11 +300,11 @@ def diff_configs(reference_path: str, current_path: str) -> str:
         with open(path) as f:
             for line in f:
                 line = line.rstrip("\n")
-                m = re.match(r'^(CONFIG_\w+)=', line)
+                m = re.match(rf'^({prefix}\w+)=', line)
                 if m:
                     entries[m.group(1)] = line
                     continue
-                m = re.match(r'^# (CONFIG_\w+) is not set', line)
+                m = re.match(rf'^# ({prefix}\w+) is not set', line)
                 if m:
                     entries[m.group(1)] = line
         return entries
@@ -321,8 +323,9 @@ def diff_configs(reference_path: str, current_path: str) -> str:
     if not delta_lines:
         return ""
 
-    header = (
-        "# User RTOS customizations (from native menuconfig)\n"
-        "# Regenerate with: make <rtos>-menuconfig\n"
-    )
+    if header is None:
+        header = (
+            "# User RTOS customizations (from native menuconfig)\n"
+            "# Regenerate with: make <rtos>-menuconfig\n"
+        )
     return header + "\n".join(delta_lines) + "\n"

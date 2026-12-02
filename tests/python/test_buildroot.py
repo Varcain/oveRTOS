@@ -6,6 +6,8 @@
 
 """Check how ove drives Buildroot to build the Linux personality rootfs."""
 
+import contextlib
+import io
 import itertools
 import os
 import shutil
@@ -24,15 +26,21 @@ from ove.utils import rev_hash
 ROOT = Path(__file__).resolve().parents[2]
 
 # Logs "cwd|outer make variables seen, B if bytecode may be written|argv".
-# defconfig writes .config as BR2_DEFCONFIG without the FAKE_DROP symbols;
-# the build call makes the image.
+# defconfig writes .config as BR2_DEFCONFIG without the FAKE_DROP symbols,
+# with BR2_P defaulting to "usr" when BR2_M=y and to "bin" otherwise;
+# menuconfig applies the sed script FAKE_MENU_EDIT to .config and exits
+# FAKE_MENU_RC; the build call makes the image.
 FAKE_MAKE = """#!/bin/sh
 for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";; esac; done
 mkdir -p "$out"
 [ -n "$PYTHONDONTWRITEBYTECODE" ] || pyc=B
 printf '%s|%s|%s\\n' "$(pwd -P)" "${MAKEFLAGS+F}${MAKELEVEL+L}${MFLAGS+M}$pyc" "$*" >> "$FAKE_MAKE_LOG"
 drop=$(echo ${FAKE_DROP:-NONE} | tr ' ' '|')
-case "$*" in *" defconfig") grep -vE "^($drop)=" "$defc" > "$out/.config"; exit 0;; esac
+case "$*" in *" defconfig") grep -vE "^($drop)=" "$defc" > "$out/.config"
+    grep -q ^BR2_P= "$defc" || { grep -q ^BR2_M=y "$defc" && echo BR2_P=usr || echo BR2_P=bin; } >> "$out/.config"
+    exit 0;; esac
+case "$*" in *" menuconfig "*) [ -z "$FAKE_MENU_EDIT" ] || sed -i "$FAKE_MENU_EDIT" "$out/.config"
+    exit "${FAKE_MENU_RC:-0}";; esac
 [ "${FAKE_MAKE_RC:-0}" = 0 ] || exit "$FAKE_MAKE_RC"
 mkdir -p "$out/images" && : > "$out/images/rootfs.cpio"
 """
@@ -390,13 +398,16 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertTrue((self.out / ".ove-inputs").exists())
 
     def test_refused_targets_run_no_make(self):
+        menu = "buildroot-menuconfig' (it saves buildroot.config)"
         for why, words in (
-                ("regenerates", ("savedefconfig", "update-defconfig")),
-                ("shared pinned", ("busybox-update-config", "linux-update-defconfig",
-                                   "release", ".checkpackageignore")),
-                ("next configure", (
-                    "menuconfig", "nconfig", "xconfig", "gconfig", "config",
-                    "oldconfig", "defconfig", "qemu_defconfig", "randconfig",
+                (f"regenerates the defconfig from the layers; use 'make {menu}",
+                 ("savedefconfig", "update-defconfig")),
+                ("shared pinned Buildroot tree; point the package's config file",
+                 ("busybox-update-config", "linux-update-defconfig")),
+                ("shared pinned Buildroot tree\n", ("release", ".checkpackageignore")),
+                ("runs alone", ("menuconfig", "nconfig", "xconfig", "gconfig")),
+                (f"lost at the next configure; use 'make {menu}", (
+                    "config", "oldconfig", "defconfig", "qemu_defconfig", "randconfig",
                     "allyesconfig", "allnoconfig", "alldefconfig", "randpackageconfig",
                     "allyespackageconfig", "allnopackageconfig"))):
             for word in words:
@@ -405,7 +416,7 @@ class EnsureRootfsTest(unittest.TestCase):
                             self.assertRaises(SystemExit) as exit_:
                         self._cmd("printvars", word)
                     self.assertNotEqual(exit_.exception.code, 0)
-                    self.assertIn(why, "\n".join(logs.output))
+                    self.assertIn(why, "\n".join(logs.output) + "\n")
                     self.assertEqual(self._calls(), [])
         with mock.patch.dict(os.environ, {"OVE_LINUX_ROOTFS": "/r.cpio"}), \
                 self.assertLogs("ove", "WARNING") as logs, self.assertRaises(SystemExit):
@@ -415,7 +426,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual(len(self._calls()), 2)
 
     def test_local_tree_refuses_every_form(self):
-        for targets in ((), ("busybox-menuconfig",)):
+        for targets in ((), ("busybox-menuconfig",), ("menuconfig",)):
             with self.subTest(targets):
                 with self.assertLogs("ove", "ERROR") as logs, \
                         self.assertRaises(SystemExit) as exit_:
@@ -423,6 +434,79 @@ class EnsureRootfsTest(unittest.TestCase):
                 self.assertEqual(exit_.exception.code, 1)
                 self.assertIn("CONFIG_OVE_BUILDROOT", "\n".join(logs.output))
                 self.assertEqual(self._calls(), [])
+
+    def _edit(self, sed, rc=0):
+        """Run 'ove buildroot menuconfig V=1' with the given edit; its output."""
+        with mock.patch.dict(os.environ, {"FAKE_MENU_EDIT": sed, "FAKE_MENU_RC": str(rc)}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self._cmd("menuconfig", "V=1")
+        return out.getvalue()
+
+    def _gone(self):
+        self.assertFalse(self.private.parent.exists())
+        self.assertFalse(Path(f"{self.private}.lock").exists())
+        self.assertFalse((self.root / "ws/buildroot.config").exists())
+
+    def test_editor_saves_the_delta_in_the_private_output(self):
+        self._yaml("app/app.yaml", "BR2_D=1")
+        self.assertIn("1 options changed", self._edit("$a BR2_C=1"))
+        self.assertEqual((self.root / "ws/buildroot.config").read_text(),
+                         "# Workspace Buildroot customizations (from menuconfig)\n"
+                         "# Regenerate with: make buildroot-menuconfig\nBR2_C=1\n")
+        self.assertEqual(buildroot._workspace_lines(self.ws), ["BR2_C=1"])
+        args = self._args().replace(str(self.out), str(self.private))
+        defconfig = f"-C {self.src} {args} BR2_DEFCONFIG={self.private}/ove_defconfig defconfig"
+        self.assertEqual([c[2] for c in self._calls()],
+                         [defconfig, f"-C {self.src} menuconfig V=1 {args}", defconfig])
+        self.assertFalse((self.root / "output/buildroot").exists())
+
+    def test_editor_without_changes_leaves_nothing(self):
+        self.assertIn("No changes made.", self._edit(""))
+        self.assertEqual(len(self._calls()), 2)
+        self._gone()
+
+    def test_editor_keeps_lines_and_a_full_revert_removes_them(self):
+        self._ws_config("BR2_D=1")
+        self._edit("s/^BR2_B=y/BR2_B=2/")
+        self.assertEqual(buildroot._workspace_lines(self.ws), ["BR2_B=2", "BR2_D=1"])
+        self.assertEqual(len(self._calls()), 4)
+        out = self._edit("s/^BR2_B=2/BR2_B=y/; /^BR2_D=/d")
+        self.assertIn("All changes reverted", out)
+        self._gone()
+
+    def test_editor_saves_a_default_the_next_configure_would_change(self):
+        out = self._edit("$a BR2_M=y")
+        self.assertEqual(buildroot._workspace_lines(self.ws), ["BR2_M=y", "BR2_P=bin"])
+        self.assertIn("2 options changed", out)
+        self.assertIn("The first build", out)
+        self.assertEqual(len(self._calls()), 4)
+        self.assertEqual((self.private / ".ove-build").read_text(), self.sha)
+
+    def test_editor_keeps_a_built_private_output(self):
+        self._ws_config("BR2_D=1")
+        buildroot.ensure_rootfs(self.ws)
+        (self.private / "marker").touch()
+        text = (self.root / "ws/buildroot.config").read_text()
+        self.assertIn("No changes made.", self._edit(""))
+        with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
+            self._edit("$a BR2_C=1", rc=3)
+        self.assertEqual((self.root / "ws/buildroot.config").read_text(), text)
+        self.assertTrue((self.private / "marker").exists())
+        self.assertNotIn("The first build", self._edit("$a BR2_C=1"))
+
+    def test_editor_warns_about_a_value_it_cannot_reproduce(self):
+        with self.assertNoLogs("ove", "WARNING"):
+            self._edit("$a BR2_M=y")
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_C"}), \
+                self.assertLogs("ove", "WARNING") as logs:
+            self._edit("$a BR2_C=1")
+        self.assertIn("BR2_C", "\n".join(logs.output))
+
+    def test_editor_failure_writes_nothing(self):
+        with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit) as exit_:
+            self._edit("$a BR2_C=1", rc=3)
+        self.assertEqual(exit_.exception.code, 3)
+        self._gone()
 
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)

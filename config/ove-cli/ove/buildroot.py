@@ -7,6 +7,7 @@
 """Build the Linux personality rootfs from the pinned Buildroot fork."""
 
 import collections
+import contextlib
 import fcntl
 import fnmatch
 import hashlib
@@ -20,7 +21,8 @@ import sys
 import yaml
 
 from .manifest import get_component, load_manifest
-from .utils import apply_defconfig_overlay, hashed_dir
+from .utils import (apply_defconfig_overlay, config_assignments, diff_configs,
+                    hashed_dir)
 from .workspace import Workspace, get_bool, get_str
 
 logger = logging.getLogger("ove")
@@ -92,10 +94,14 @@ def profile(ws):
     return name
 
 
+def _private(ws):
+    return os.path.abspath(os.path.join(ws.build_dir, "buildroot", base(ws)))
+
+
 def _output(ws):
     """A workspace with buildroot.config builds in its own output, per ABI."""
     if os.path.isfile(_workspace_config(ws)):
-        return os.path.abspath(os.path.join(ws.build_dir, "buildroot", base(ws)))
+        return _private(ws)
     return os.path.abspath(os.path.join(ws.output_dir, "buildroot", profile(ws)))
 
 
@@ -131,18 +137,87 @@ def _inputs_digest(ws, src, lvgl_tag, uapi):
     return digest.hexdigest()
 
 
-# Targets 'ove buildroot' refuses, and why; buildroot_defconfig replaces them.
+_EDIT_HINT = ("; use 'make buildroot-menuconfig' (it saves buildroot.config) "
+              "or buildroot_defconfig in board.yaml or app.yaml")
+# Targets 'ove buildroot' refuses, and why.
 _REFUSED = (
     (("savedefconfig", "update-defconfig"),
-     "ove regenerates the defconfig from the buildroot_defconfig layers"),
-    (("*-update-config", "*-update-defconfig", "release", ".checkpackageignore"),
+     "ove regenerates the defconfig from the layers" + _EDIT_HINT),
+    (("*-update-config", "*-update-defconfig"),
+     "it would write into the shared pinned Buildroot tree; point the "
+     "package's config file option (such as BR2_PACKAGE_BUSYBOX_CONFIG) at "
+     "an absolute path of your own in buildroot.config or buildroot_defconfig"),
+    (("release", ".checkpackageignore"),
      "it would write into the shared pinned Buildroot tree"),
-    (("menuconfig", "nconfig", "xconfig", "gconfig", "config", "oldconfig",
-      "defconfig", "*_defconfig", "randconfig", "allyesconfig", "allnoconfig",
-      "alldefconfig", "randpackageconfig", "allyespackageconfig",
-      "allnopackageconfig"),
-     "its changes would be lost at the next configure"),
+    (("config", "oldconfig", "defconfig", "*_defconfig", "randconfig",
+      "allyesconfig", "allnoconfig", "alldefconfig", "randpackageconfig",
+      "allyespackageconfig", "allnopackageconfig"),
+     "its changes would be lost at the next configure" + _EDIT_HINT),
 )
+# Editors whose saved changes become the workspace's buildroot.config.
+_EDITORS = ("menuconfig", "nconfig", "xconfig", "gconfig")
+
+
+def _setup(ws, out):
+    """The pin, source tree, inputs digest, make variables and env for out."""
+    manifest = load_manifest(ws.ove_dir)
+    sha = get_component(manifest, "tools", "buildroot", "version") or ""
+    lvgl_tag = get_component(manifest, "libraries", "lvgl", "version") or ""
+    src = hashed_dir(ws.dl_dir, "buildroot", sha)[0]
+    lvgl = hashed_dir(ws.dl_dir, "lvgl", lvgl_tag)[0]
+    uapi = os.path.join(ws.ove_dir, "modules", "lxp", "include", "uapi")
+    for path, hint in ((src, "run 'ove download'"),
+                       (lvgl, "run 'ove download'"),
+                       (uapi, "run 'git submodule update --init modules/lxp'")):
+        if not os.path.isdir(path):
+            logger.error(f"{path} not found: {hint}")
+            sys.exit(1)
+    args = [f"O={out}",
+            f"BR2_DL_DIR={os.path.join(ws.dl_dir, 'br2-downloads')}",
+            f"OVERTOS_LVBENCH_SITE={lvgl}", f"OVERTOS_LVBENCH_LXP_UAPI={uapi}"]
+    # An outer make's jobserver flags would cap Buildroot's own parallelism.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS")}
+    # Python helpers such as graph-depends must not write into the source.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return sha, src, _inputs_digest(ws, src, lvgl_tag, uapi), args, env
+
+
+@contextlib.contextmanager
+def _locked(out, sha):
+    """Hold out's lock; an output of another pin or unfinished is wiped."""
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out + ".lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info(f"Waiting for another build of {out}...")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        built = _read(os.path.join(out, ".ove-build"))
+        if os.path.isdir(out) and built != sha:
+            why = (f"Buildroot pin changed ({built[:8]} -> {sha[:8]})" if built
+                   else "no finished configuration")
+            logger.info(f"{why}: removing {out}")
+            shutil.rmtree(out)
+        os.makedirs(out, exist_ok=True)
+        yield
+
+
+def _configure(ws, src, out, args, env, layers):
+    """Merge layers over a copy of the base defconfig and run defconfig."""
+    merged = os.path.join(out, "ove_defconfig")
+    shutil.copyfile(os.path.join(src, "configs", f"{base(ws)}_defconfig"), merged)
+    files = []
+    for layer, lines in layers.items():
+        files.append(os.path.join(out, f"ove_{layer}_defconfig"))
+        with open(files[-1], "w") as f:
+            f.writelines(f"{line}\n" for line in lines)
+        apply_defconfig_overlay(merged, files[-1], prefix="BR2_")
+    if subprocess.run(["make", "-C", src, *args, f"BR2_DEFCONFIG={merged}",
+                       "defconfig"], env=env).returncode:
+        logger.error(f"Buildroot defconfig failed for {out}")
+        sys.exit(1)
+    return files
 
 
 def ensure_rootfs(ws, force=False, words=()):
@@ -160,48 +235,14 @@ def ensure_rootfs(ws, force=False, words=()):
     make's status; with variables only, they are passed to the build.
     """
     goals = [w for w in words if "=" not in w]
-    manifest = load_manifest(ws.ove_dir)
-    sha = get_component(manifest, "tools", "buildroot", "version") or ""
-    lvgl_tag = get_component(manifest, "libraries", "lvgl", "version") or ""
-    src = hashed_dir(ws.dl_dir, "buildroot", sha)[0]
-    lvgl = hashed_dir(ws.dl_dir, "lvgl", lvgl_tag)[0]
-    uapi = os.path.join(ws.ove_dir, "modules", "lxp", "include", "uapi")
-    for path, hint in ((src, "run 'ove download'"),
-                       (lvgl, "run 'ove download'"),
-                       (uapi, "run 'git submodule update --init modules/lxp'")):
-        if not os.path.isdir(path):
-            logger.error(f"{path} not found: {hint}")
-            sys.exit(1)
-
     out = _output(ws)
+    sha, src, digest, args, env = _setup(ws, out)
     image = os.path.join(out, "images", "rootfs.cpio")
     stamp, inputs = os.path.join(out, ".ove-build"), os.path.join(out, ".ove-inputs")
-    digest = _inputs_digest(ws, src, lvgl_tag, uapi)
     log = os.path.join(out, "br.log")
-    args = [f"O={out}",
-            f"BR2_DL_DIR={os.path.join(ws.dl_dir, 'br2-downloads')}",
-            f"OVERTOS_LVBENCH_SITE={lvgl}", f"OVERTOS_LVBENCH_LXP_UAPI={uapi}"]
-    # An outer make's jobserver flags would cap Buildroot's own parallelism.
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS")}
-    # Python helpers such as graph-depends must not write into the source.
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    with open(out + ".lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            logger.info(f"Waiting for another build of {out}...")
-            fcntl.flock(lock, fcntl.LOCK_EX)
-
-        built = _read(stamp)
-        if os.path.isdir(out) and built != sha:
-            why = (f"Buildroot pin changed ({built[:8]} -> {sha[:8]})" if built
-                   else "no finished configuration")
-            logger.info(f"{why}: removing {out}")
-            shutil.rmtree(out)
-        elif built == sha and os.path.isfile(image) and not (force or goals):
+    with _locked(out, sha):
+        if _read(stamp) == sha and os.path.isfile(image) and not (force or goals):
             if _read(inputs) != digest:
                 logger.warning(
                     f"{image} may be out of date: its buildroot_defconfig "
@@ -212,20 +253,7 @@ def ensure_rootfs(ws, force=False, words=()):
                     f"they can use) or removes packages, delete {out} first.")
             return image
 
-        os.makedirs(out, exist_ok=True)
-        merged = os.path.join(out, "ove_defconfig")
-        shutil.copyfile(os.path.join(src, "configs", f"{base(ws)}_defconfig"),
-                        merged)
-        layers = []
-        for layer, lines in _layers(ws).items():
-            layers.append(os.path.join(out, f"ove_{layer}_defconfig"))
-            with open(layers[-1], "w") as f:
-                f.writelines(f"{line}\n" for line in lines)
-            apply_defconfig_overlay(merged, layers[-1], prefix="BR2_")
-        if subprocess.run(["make", "-C", src, *args, f"BR2_DEFCONFIG={merged}",
-                           "defconfig"], env=env).returncode:
-            logger.error(f"Buildroot defconfig failed for {out}")
-            sys.exit(1)
+        layers = _configure(ws, src, out, args, env, _layers(ws))
         from .build import _check_config_landed
         _check_config_landed("Buildroot", layers,
                              os.path.join(out, ".config"), prefix="BR2_")
@@ -261,6 +289,76 @@ def ensure_rootfs(ws, force=False, words=()):
     return image
 
 
+def edit_config(ws, editor, variables):
+    """Run a Buildroot configuration editor and keep its changes.
+
+    It runs in the workspace's private output. The board and app layers give
+    the reference .config, buildroot.config is applied over it, and a save
+    replaces buildroot.config with the difference from the reference. The
+    private output is removed when no buildroot.config remains.
+    """
+    path, priv = _workspace_config(ws), _private(ws)
+    sha, src, _, args, env = _setup(ws, priv)
+    config, ref = os.path.join(priv, ".config"), os.path.join(priv, ".config.ove-ref")
+    saved = os.path.join(priv, ".config.ove-saved")
+    header = (f"# Workspace Buildroot customizations (from {editor})\n"
+              f"# Regenerate with: make buildroot-{editor}\n")
+    with _locked(priv, sha):
+        try:
+            layers = _layers(ws)
+            workspace = {"workspace": layers.pop("workspace")}
+            _configure(ws, src, priv, args, env, layers)
+            shutil.copyfile(config, ref)
+            # Not checked for landing, so a stale line can be fixed here.
+            if os.path.isfile(path):
+                _configure(ws, src, priv, args, env, {**layers, **workspace})
+            with open(os.path.join(priv, ".ove-build"), "w") as f:
+                f.write(sha)
+            before = _read(config)
+            rc = subprocess.run(["make", "-C", src, editor, *variables, *args],
+                                env=env).returncode
+            if rc:
+                logger.error(f"Buildroot {editor} exited with code {rc}")
+                sys.exit(rc)
+            if _read(config) == before:
+                print("No changes made.")
+                return
+            lines = diff_configs(ref, config, prefix="BR2_", header="").splitlines()
+            if not lines:
+                if os.path.isfile(path):
+                    os.unlink(path)
+                print("All changes reverted to the shared configuration. "
+                      "buildroot.config removed.")
+                return
+            shutil.copyfile(config, saved)
+            # The editor keeps values that defconfig would re-derive from the
+            # edited options; save those lines too, so the build matches it.
+            for again in (True, False):
+                with open(path, "w") as f:
+                    f.write(header + "".join(f"{x}\n" for x in lines))
+                _configure(ws, src, priv, args, env, {**layers, "workspace": lines})
+                extra = diff_configs(config, saved, prefix="BR2_", header="")
+                if not (extra and again):
+                    break
+                lines = sorted(set(lines + extra.splitlines()), key=lambda x: x.lstrip("# "))
+            want, got = (config_assignments(p, prefix="BR2_") for p in (saved, config))
+            left = sorted(k for k in want.keys() | got.keys() if want.get(k) != got.get(k))
+            if left:
+                logger.warning(f"{path} does not reproduce the saved "
+                               f"configuration for {', '.join(left)}")
+            built = os.path.isfile(os.path.join(priv, "images", "rootfs.cpio"))
+            print(f"{len(lines)} options changed, saved to {path}; run 'ove "
+                  "buildroot' (make buildroot) to rebuild the rootfs."
+                  + ("" if built else " The first build of a customised "
+                     "workspace is a full build."))
+        finally:
+            if not os.path.isfile(path):
+                shutil.rmtree(priv, ignore_errors=True)
+                with contextlib.suppress(OSError):
+                    os.unlink(priv + ".lock")
+                    os.rmdir(os.path.dirname(priv))  # only if no other ABI's output
+
+
 def cmd_buildroot(args):
     """CLI entry point for 'ove buildroot'."""
     ws = Workspace()
@@ -283,8 +381,13 @@ def cmd_buildroot(args):
     for word in goals:
         for patterns, why in _REFUSED:
             if any(fnmatch.fnmatchcase(word, p) for p in patterns):
-                logger.error(f"ove buildroot refuses '{word}': {why}; set "
-                             "buildroot_defconfig in board.yaml or app.yaml "
-                             "instead")
+                logger.error(f"ove buildroot refuses '{word}': {why}")
                 sys.exit(1)
+    if set(goals) & set(_EDITORS):
+        if len(goals) > 1:
+            logger.error(f"ove buildroot {' '.join(goals)}: a configuration "
+                         "editor runs alone, without other targets")
+            sys.exit(1)
+        edit_config(ws, goals[0], [t for t in args.targets if "=" in t])
+        return
     ensure_rootfs(ws, force=not goals, words=args.targets)

@@ -11,7 +11,8 @@ import tempfile
 import textwrap
 import unittest
 
-from ove.utils import apply_defconfig_overlay, config_assignments, unlanded_assignments
+from ove.utils import (apply_defconfig_overlay, config_assignments, diff_configs,
+                       unlanded_assignments)
 
 
 class ConfigLandedTest(unittest.TestCase):
@@ -68,6 +69,14 @@ class ConfigLandedTest(unittest.TestCase):
         self.assertEqual(config_assignments(conf, prefix="BR2_"),
                          {"BR2_AB": "1", "BR2_A": "n", "BR2_B": "y"})
         self.assertEqual(unlanded_assignments({"BR2_B": "y"}, conf, prefix="BR2_"), [])
+
+    def test_diff_configs_keeps_the_prefix_lines(self):
+        ref = self._file("ref", "BR2_A=y\nBR2_B=y\nCONFIG_C=y\n")
+        cur = self._file("cur", "BR2_A=y\n# BR2_B is not set\nBR2_D=1\nCONFIG_C=n\n")
+        self.assertEqual(diff_configs(ref, cur, prefix="BR2_", header="# h\n"),
+                         "# h\n# BR2_B is not set\nBR2_D=1\n")
+        self.assertTrue(diff_configs(ref, cur).endswith(
+            "make <rtos>-menuconfig\nCONFIG_C=n\n"))
 
 
 if __name__ == "__main__":
