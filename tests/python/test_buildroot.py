@@ -48,7 +48,9 @@ class EnsureRootfsTest(unittest.TestCase):
                                   output_dir=str(root / "output"), config={},
                                   linux_guest_float_abi=None,
                                   board_dir=str(root / "brd"), board_name="brd",
-                                  app_dir=str(root / "app"), app_name="app")
+                                  app_dir=str(root / "app"), app_name="app",
+                                  workspace_dir=str(root / "ws"),
+                                  build_dir=str(root / "ws/build"))
         self.lvgl = root / "dl" / f"lvgl-{rev_hash('v9')}"
         self.lvgl.mkdir(parents=True)
         (root / "modules/lxp/include/uapi").mkdir(parents=True)
@@ -70,6 +72,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.out = root / "output/buildroot/overtos_fdpic"
         self.stamp, self.marker = self.out / ".ove-build", self.out / "marker"
         self.app_image = str(root / "output/buildroot/overtos_fdpic-app/images/rootfs.cpio")
+        self.private = root / "ws/build/buildroot/overtos_fdpic"
 
     @staticmethod
     def _script(path, text):
@@ -88,6 +91,11 @@ class EnsureRootfsTest(unittest.TestCase):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump({"buildroot_defconfig": list(lines)}))
+
+    def _ws_config(self, *lines):
+        path = self.root / "ws/buildroot.config"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{line}\n" for line in lines))
 
     def _calls(self):
         lines = self.log.read_text().splitlines() if self.log.exists() else []
@@ -262,6 +270,86 @@ class EnsureRootfsTest(unittest.TestCase):
         self._yaml("app/app.yaml", "BR2_C=1")
         with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_B"}):
             self.assertEqual(buildroot.ensure_rootfs(self.ws), self.app_image)
+
+    def test_buildroot_config_builds_in_a_private_output(self):
+        self._yaml("app/app.yaml", "BR2_C=1")
+        self._ws_config("# a comment", "", "BR2_D=1", "# ove:optional", "BR2_OPT=y")
+        image = str(self.private / "images/rootfs.cpio")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-app")
+        self.assertEqual(buildroot.rootfs_path(self.ws), image)
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_OPT"}):
+            self.assertEqual(buildroot.ensure_rootfs(self.ws), image)
+        self.assertEqual((self.private / "ove_workspace_defconfig").read_text(),
+                         "BR2_D=1\n# ove:optional\nBR2_OPT=y\n")
+        self.assertEqual(self._calls()[1][0], str(self.private))
+        self.assertTrue(Path(f"{self.private}.lock").exists())
+        self.assertFalse((self.root / "output/buildroot").exists())
+
+    def test_workspace_layer_is_merged_last(self):
+        self._yaml("brd/board.yaml", "BR2_A=n", "BR2_C=1", "BR2_D=1")
+        self._yaml("app/app.yaml", "BR2_C=2", "BR2_D=2")
+        self._ws_config("BR2_D=3", "# BR2_B is not set")
+        buildroot.ensure_rootfs(self.ws)
+        self.assertEqual(sorted((self.private / "ove_defconfig").read_text().splitlines()),
+                         ["# BR2_B is not set", "BR2_A=n", "BR2_C=2", "BR2_D=3"])
+
+    def test_unlanded_workspace_line_stops_before_the_build(self):
+        self._ws_config("BR2_TYPO=y")
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "BR2_TYPO"}), \
+                self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("BR2_TYPO", "\n".join(logs.output))
+        self.assertEqual(len(self._calls()), 1)
+
+    def test_malformed_workspace_line_is_an_error(self):
+        for line in ("BR2_X = y", "CONFIG_X=y"):
+            with self.subTest(line):
+                self._ws_config("# fine", line)
+                with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+                    buildroot.ensure_rootfs(self.ws)
+                self.assertIn(f"ws/buildroot.config:2: not a BR2_ line: {line}",
+                              "\n".join(logs.output))
+                self.assertEqual(self._calls(), [])
+
+    def test_digest_leaves_out_an_empty_workspace_layer(self):
+        args = (self.ws, str(self.src), "v9", str(self.root / "modules/lxp/include/uapi"))
+        with mock.patch.object(buildroot, "_layers",
+                               return_value={"board": [], "app": []}):
+            without = buildroot._inputs_digest(*args)
+        self.assertEqual(buildroot._inputs_digest(*args), without)
+
+    def test_edited_buildroot_config_warns_without_make(self):
+        self._ws_config("BR2_E=1")
+        image = buildroot.ensure_rootfs(self.ws)
+        self._calls()
+        self._ws_config("BR2_E=2")
+        with self.assertLogs("ove", "WARNING") as logs:
+            self.assertEqual(buildroot.ensure_rootfs(self.ws), image)
+        self.assertIn("buildroot.config", "\n".join(logs.output))
+        self.assertEqual(self._calls(), [])
+
+    def test_pin_change_wipes_the_private_output_only(self):
+        buildroot.ensure_rootfs(self.ws)
+        self.marker.touch()
+        self._ws_config("BR2_E=1")
+        buildroot.ensure_rootfs(self.ws)
+        (self.private / "marker").touch()
+        self.sha = "b" * 40
+        self._source(self.sha)
+        buildroot.ensure_rootfs(self.ws)
+        self.assertFalse((self.private / "marker").exists())
+        self.assertEqual((self.private / ".ove-build").read_text(), self.sha)
+        self.assertTrue(self.marker.exists())
+
+    def test_hard_float_gets_its_own_private_output(self):
+        (self.src / "configs/overtos_fdpic_hardfloat_defconfig").write_text("BR2_HARD=y\n")
+        self._ws_config("BR2_E=1")
+        soft = buildroot.ensure_rootfs(self.ws)
+        self.ws.config = {"CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD": True}
+        hard = self.root / "ws/build/buildroot/overtos_fdpic_hardfloat"
+        self.assertEqual(buildroot.ensure_rootfs(self.ws), str(hard / "images/rootfs.cpio"))
+        self.assertEqual((hard / "ove_defconfig").read_text(), "BR2_HARD=y\nBR2_E=1\n")
+        self.assertTrue(os.path.isfile(soft))
 
     def _cmd(self, *targets, **config):
         self.ws.config = {"CONFIG_OVE_LINUX": True, **config}

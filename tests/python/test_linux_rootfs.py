@@ -27,7 +27,8 @@ class LinuxRootfsTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.ws = SimpleNamespace(
-            ove_dir=str(self.root / "ove"), build_dir=str(self.root / "ws/build"),
+            ove_dir=str(self.root / "ove"), workspace_dir=str(self.root / "ws"),
+            build_dir=str(self.root / "ws/build"),
             output_dir=str(self.root / "ove/output"), linux_guest_float_abi="soft",
             board_dir=None, app_dir=None,
             config={"CONFIG_OVE_BUILDROOT": "../br",
@@ -64,6 +65,14 @@ class LinuxRootfsTest(unittest.TestCase):
         os.environ[build.LINUX_ROOTFS_ENV] = str(self._file("published.cpio"))
         build._stage_linux_rootfs(self.ws)
         self.assertEqual(self.link.resolve(), self.root / "published.cpio")
+
+    def test_buildroot_config_stages_the_private_output(self):
+        self.ws.config["CONFIG_OVE_BUILDROOT"] = ""
+        self._file("ws/buildroot.config", b"BR2_X=y\n")
+        built = self._file("ws/build/buildroot/overtos_fdpic/images/rootfs.cpio")
+        build._stage_linux_rootfs(self.ws)
+        self.assertEqual(self.link.resolve(), built)
+        self.assertFalse((self.root / "ove/output/buildroot").exists())
 
     def test_build_runs_buildroot_only_for_the_pinned_tree(self):
         vars(self.ws).update(require_config=lambda: None,

@@ -12,6 +12,7 @@ import fnmatch
 import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,14 +50,40 @@ def _lines(yaml_dir, name):
     return lines
 
 
+def _workspace_config(ws):
+    return os.path.join(ws.workspace_dir, "buildroot.config")
+
+
+# A buildroot.config line, as the buildroot_defconfig schema allows.
+_LINE = re.compile(r"BR2_\w+=.*|# BR2_\w+ is not set|# ove:optional")
+
+
+def _workspace_lines(ws):
+    """The lines of buildroot.config; exits on one that is not a BR2_ line."""
+    path, lines = _workspace_config(ws), []
+    try:
+        with open(path) as f:
+            text = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    for number, line in enumerate(map(str.strip, text), 1):
+        if _LINE.fullmatch(line):
+            lines.append(line)
+        elif line and not line.startswith("#"):
+            logger.error(f"{path}:{number}: not a BR2_ line: {line}")
+            sys.exit(1)
+    return lines
+
+
 def _layers(ws):
-    """The board, then the app, buildroot_defconfig lines."""
+    """The board, app and workspace (buildroot.config) lines, in that order."""
     return {"board": _lines(ws.board_dir, "board.yaml"),
-            "app": _lines(ws.app_dir, "app.yaml")}
+            "app": _lines(ws.app_dir, "app.yaml"),
+            "workspace": _workspace_lines(ws)}
 
 
 def profile(ws):
-    """The shared output's name: the base, then each contributing layer."""
+    """The shared output's name: the base, then a contributing board and app."""
     layers, name = _layers(ws), base(ws)
     if layers["board"]:
         name += f"-{ws.board_name}"
@@ -65,9 +92,15 @@ def profile(ws):
     return name
 
 
+def _output(ws):
+    """A workspace with buildroot.config builds in its own output, per ABI."""
+    if os.path.isfile(_workspace_config(ws)):
+        return os.path.abspath(os.path.join(ws.build_dir, "buildroot", base(ws)))
+    return os.path.abspath(os.path.join(ws.output_dir, "buildroot", profile(ws)))
+
+
 def rootfs_path(ws):
-    return os.path.join(ws.output_dir, "buildroot", profile(ws), "images",
-                        "rootfs.cpio")
+    return os.path.join(_output(ws), "images", "rootfs.cpio")
 
 
 def _read(path):
@@ -83,7 +116,10 @@ def _inputs_digest(ws, src, lvgl_tag, uapi):
     digest = hashlib.sha256()
     with open(os.path.join(src, "configs", f"{base(ws)}_defconfig"), "rb") as f:
         digest.update(f.read())
-    digest.update(repr((_layers(ws), lvgl_tag)).encode())
+    # An empty workspace layer is left out: uncustomised digests stay as
+    # they were before the layer existed.
+    layers = {k: v for k, v in _layers(ws).items() if v or k != "workspace"}
+    digest.update(repr((layers, lvgl_tag)).encode())
     for root, dirs, files in os.walk(uapi):
         dirs.sort()
         for name in sorted(files):
@@ -110,14 +146,14 @@ _REFUSED = (
 
 
 def ensure_rootfs(ws, force=False, words=()):
-    """Build the profile's rootfs unless it exists for the pinned revision.
+    """Build the workspace's rootfs unless it exists for the pinned revision.
 
-    A different pin wipes the output first. The board and app
-    buildroot_defconfig lines are layered over a copy of the base defconfig
-    and must land in .config. The stamp is written before the long build,
-    so a failed build of an old pin is wiped as well. .ove-inputs records
-    the other inputs after a successful build; when they change later, only
-    a warning is given.
+    A different pin wipes the output first. The board, app and workspace
+    layers are applied over a copy of the base defconfig and must land in
+    .config. The stamp is written before the long build, so a failed build
+    of an old pin is wiped as well. .ove-inputs records the other inputs
+    after a successful build; when they change later, only a warning is
+    given.
 
     words are the user's make goals and VAR=value words. With a goal, the
     output is configured and then make runs the words in it and exits with
@@ -137,8 +173,7 @@ def ensure_rootfs(ws, force=False, words=()):
             logger.error(f"{path} not found: {hint}")
             sys.exit(1)
 
-    name = profile(ws)
-    out = os.path.join(os.path.abspath(ws.output_dir), "buildroot", name)
+    out = _output(ws)
     image = os.path.join(out, "images", "rootfs.cpio")
     stamp, inputs = os.path.join(out, ".ove-build"), os.path.join(out, ".ove-inputs")
     digest = _inputs_digest(ws, src, lvgl_tag, uapi)
@@ -170,11 +205,11 @@ def ensure_rootfs(ws, force=False, words=()):
             if _read(inputs) != digest:
                 logger.warning(
                     f"{image} may be out of date: its buildroot_defconfig "
-                    "lines, LVGL or LXP uapi headers changed or were never "
-                    "recorded.\nove build does not rebuild it; run 'ove "
-                    "buildroot'. If the change affects packages already built "
-                    "(their options, or a library they can use) or removes "
-                    f"packages, delete {out} first.")
+                    "lines, buildroot.config, LVGL or LXP uapi headers "
+                    "changed or were never recorded.\nove build does not "
+                    "rebuild it; run 'ove buildroot'. If the change affects "
+                    "packages already built (their options, or a library "
+                    f"they can use) or removes packages, delete {out} first.")
             return image
 
         os.makedirs(out, exist_ok=True)
@@ -189,7 +224,7 @@ def ensure_rootfs(ws, force=False, words=()):
             apply_defconfig_overlay(merged, layers[-1], prefix="BR2_")
         if subprocess.run(["make", "-C", src, *args, f"BR2_DEFCONFIG={merged}",
                            "defconfig"], env=env).returncode:
-            logger.error(f"Buildroot defconfig failed for {name}")
+            logger.error(f"Buildroot defconfig failed for {out}")
             sys.exit(1)
         from .build import _check_config_landed
         _check_config_landed("Buildroot", layers,
@@ -200,7 +235,7 @@ def ensure_rootfs(ws, force=False, words=()):
             # ove's variables come last, so they win over the user's.
             sys.exit(subprocess.run(["make", "-C", src, *words, *args],
                                     env=env).returncode)
-        logger.info(f"Building Buildroot {name} at {sha[:8]}, this takes a "
+        logger.info(f"Building Buildroot {out} at {sha[:8]}, this takes a "
                     f"while (log: {log})")
         # The local lvbench package is re-synced only from a clean state.
         # Explicit goals turn off Buildroot's package dependency check.

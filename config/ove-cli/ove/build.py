@@ -383,8 +383,9 @@ def discard_unreferenced_source_trees(ove_dir, dl_dir):
             os.path.realpath(output) + os.sep):
         roots.append(current)
     for top, dirs, files in (w for root in roots for w in os.walk(root)):
-        # Buildroot outputs are large and hold no records.
-        if top == output and "buildroot" in dirs:
+        # Buildroot outputs, shared or private, are large and hold no records.
+        if (top == output or os.path.basename(top) == "build") \
+                and "buildroot" in dirs:
             dirs.remove("buildroot")
         if _SOURCE_TREES_RECORD in files:
             with open(os.path.join(top, _SOURCE_TREES_RECORD)) as f:

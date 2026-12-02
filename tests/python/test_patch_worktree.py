@@ -234,10 +234,11 @@ class SharedSourceTreeTest(_GitSourceCase):
         ws = self._workspace("a")
         tree = self._shared(ws)
         os.unlink(os.path.join(ws.build_dir, ".ove-source-trees"))
-        profile = os.path.join(self.root, "output", "buildroot", "p")
-        os.makedirs(os.path.join(profile, "host"))
-        os.symlink(".", os.path.join(profile, "host", "usr"))
-        self._write(os.path.join(profile, ".ove-source-trees"), f"{tree}\n")
+        for profile in (os.path.join(self.root, "output", "buildroot", "p"),
+                        os.path.join(ws.build_dir, "buildroot", "overtos_fdpic")):
+            os.makedirs(os.path.join(profile, "host"))
+            os.symlink(".", os.path.join(profile, "host", "usr"))
+            self._write(os.path.join(profile, ".ove-source-trees"), f"{tree}\n")
 
         self.assertEqual(discard_unreferenced_source_trees(self.root, self.dl_dir), 1)
         self.assertFalse(os.path.exists(tree))
