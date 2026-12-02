@@ -1073,8 +1073,10 @@ def _assemble_web_bundle(ws):
     dash_dir = os.path.join(ws.ove_dir, "sim", "dashboard")
     linux = get_bool(ws.config, "CONFIG_OVE_LINUX")
     if linux and not get_bool(ws.config, "CONFIG_OVE_SIM_DASHBOARD"):
-        shutil.copy2(os.path.join(dash_dir, "terminal.html"),
-                     os.path.join(serve_dir, "index.html"))
+        # A fresh mtime, so a browser that cached another bundle's page
+        # does not get a 304 (see the rootfs copy).
+        shutil.copyfile(os.path.join(dash_dir, "terminal.html"),
+                        os.path.join(serve_dir, "index.html"))
         pages = _TERMINAL_PAGES
     else:
         with open(os.path.join(serve_dir, "index.html"), "w") as f:
@@ -1139,7 +1141,9 @@ def _personality_web_config(ws, machine, serve_dir):
     if fit.returncode != 0:
         logger.error(f"web bundle: {fit.stderr.strip()}")
         sys.exit(1)
-    shutil.copy2(fit.stdout.strip(), os.path.join(serve_dir, "rootfs.cpio"))
+    # Not copy2: the server answers If-Modified-Since by mtime, so a copy
+    # dated like an older rootfs would leave the browser on its cached one.
+    shutil.copyfile(fit.stdout.strip(), os.path.join(serve_dir, "rootfs.cpio"))
 
     args = machine + [
         "-m", "16",

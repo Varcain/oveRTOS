@@ -143,7 +143,9 @@ class LinuxRootfsTest(unittest.TestCase):
 
     def test_web_bundle_serves_the_staged_rootfs(self):
         self._file("br/output/images/rootfs.cpio", b"buildroot")
-        self.link.symlink_to(self._file("staged.cpio", b"staged"))
+        staged = self._file("staged.cpio", b"staged")
+        os.utime(staged, (946684800, 946684800))  # 2000-01-01
+        self.link.symlink_to(staged)
         self.ws.ove_dir = str(ROOT)
         self.ws.config.update({"CONFIG_OVE_BUILDROOT": str(self.root / "br"),
                                "CONFIG_OVE_LINUX_ROOTFS_BASE": "0x60000000",
@@ -151,7 +153,10 @@ class LinuxRootfsTest(unittest.TestCase):
         serve = self.root / "serve"
         serve.mkdir()
         build._personality_web_config(self.ws, [], str(serve))
-        self.assertEqual((serve / "rootfs.cpio").read_bytes(), b"staged")
+        served = serve / "rootfs.cpio"
+        self.assertEqual(served.read_bytes(), b"staged")
+        # A fresh mtime, so a browser that cached a newer rootfs reloads it.
+        self.assertGreater(served.stat().st_mtime, 946684800)
 
     def test_rtos_menuconfig_stages_before_cmake(self):
         for linux in (True, False):

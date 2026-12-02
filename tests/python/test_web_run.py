@@ -52,6 +52,11 @@ class WebRunTest(unittest.TestCase):
                 ws.config["CONFIG_OVE_SIM_DASHBOARD"] = "n"
                 build._assemble_web_bundle(ws)
                 self.assertTrue((serve / "terminal.js").is_file())
+                # Not dated like the checkout's page, or a browser that
+                # cached the dashboard page would get a 304 for this one.
+                self.assertNotEqual(
+                    (serve / "index.html").stat().st_mtime_ns,
+                    (ws.ove_dir / "sim/dashboard/terminal.html").stat().st_mtime_ns)
                 self.assertFalse((serve / "manifest.json").exists())
                 self.assertFalse((serve / "app.js").exists())
 
