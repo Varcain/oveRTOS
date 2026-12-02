@@ -68,13 +68,18 @@ def main(argv):
     if os.path.getsize(src) <= limit:
         print(src)
         return 0
-    newest = max(os.path.getmtime(src), os.path.getmtime(__file__))
-    if not os.path.exists(dst) or os.path.getmtime(dst) < newest:
+    # The output carries its source's mtime, so a switch to another source,
+    # even an older one, rewrites it; its ctime records when it was fitted.
+    src_ns = os.stat(src).st_mtime_ns
+    out = os.stat(dst) if os.path.exists(dst) else None
+    if (out is None or out.st_mtime_ns != src_ns
+            or out.st_ctime_ns < os.stat(__file__).st_mtime_ns):
         with open(src, "rb") as f:
             fitted = filter_newc(f.read(), set(OPTIONAL))
         with open(dst + ".tmp", "wb") as f:
             f.write(fitted)
         os.replace(dst + ".tmp", dst)
+        os.utime(dst, ns=(src_ns, src_ns))
     size = os.path.getsize(dst)
     if size > limit:
         sys.stderr.write("[qemu-run] ERROR: rootfs is %d bytes even without optional "

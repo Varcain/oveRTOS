@@ -7,8 +7,10 @@ import importlib.util
 import io
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[2] / "boards/qemu-mps2/fit-rootfs.py"
 spec = importlib.util.spec_from_file_location("fit_rootfs", SCRIPT)
@@ -53,10 +55,29 @@ class FitRootfsTest(unittest.TestCase):
     def test_rewrites_output_older_than_script(self):
         self.dst.write_bytes(b"stale")
         os.utime(self.src, (100, 100))
-        os.utime(self.dst, (200, 200))
-        self.fit()
+        os.utime(self.dst, (100, 100))
+        script = self.dst.with_name("fit-rootfs.py")
+        script.touch()
+        os.utime(script, (time.time() + 60,) * 2)
+        with mock.patch.object(fit, "__file__", str(script)):
+            self.fit()
         self.assertEqual(self.dst.read_bytes(),
                          fit.filter_newc(self.src.read_bytes(), set(fit.OPTIONAL)))
+
+    def test_rewrites_output_for_an_older_source(self):
+        os.utime(self.src, (300, 300))
+        self.fit()
+        older = self.src.with_name("older.cpio")
+        older.write_bytes(newc({"usr/bin/older": b"o" * 64, "usr/bin/sqlite3": b"s" * 4096}))
+        os.utime(older, (200, 200))
+        self.argv[1] = str(older)
+        self.fit()
+        self.assertIn(b"usr/bin/older\0", self.dst.read_bytes())
+
+        before = self.dst.stat()
+        self.fit()
+        after = self.dst.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
 
 
 if __name__ == "__main__":
