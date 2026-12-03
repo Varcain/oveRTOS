@@ -1,0 +1,55 @@
+lang: c
+config_name: linux_qt
+description: "Linux personality interop demo running Qt 5 (proof of concept)"
+allconfigs_skip: "building it starts a Buildroot build of a C++ toolchain and Qt (about 40 min and 15 GB)"
+sources:
+  - ../linux_interop/src/app.c
+  - ../linux_interop/src/network_smoke.c
+  - ../linux_interop/src/qualification.c
+  - ../linux_interop/src/roundtrip.c
+# FreeRTOS on the QEMU AN500 only: Qt needs more PSRAM than the board has,
+# which ove's patched QEMU provides (CONFIG_OVE_LINUX_QEMU_PSRAM_64M).
+incompatible_boards:
+  - qemu-mps2
+  - qemu-mps2-an521
+  - stm32f746g-discovery
+  - web
+  - web-an521
+defconfig:
+  - CONFIG_OVE_LINUX=y
+  - CONFIG_OVE_LINUX_QEMU_PSRAM_64M=y
+  # Persistent FAT storage and raw block maintenance.
+  - CONFIG_OVE_LINUX_FS=y
+  - CONFIG_OVE_LINUX_BLOCK=y
+  - CONFIG_OVE_LINUX_BLOCK_WRITE=y
+  - CONFIG_OVE_LINUX_FS_SERVER_PERIOD_US=1000
+  - CONFIG_OVE_LINUX_FS_SERVER_BUDGET_US=300
+  # Framebuffer, DMA2D, and touch devices.
+  - CONFIG_OVE_LINUX_DEV=y
+  - CONFIG_OVE_LINUX_DEV_FB=y
+  - CONFIG_OVE_LINUX_DEV_DMA2D=y
+  - CONFIG_OVE_LINUX_DEV_INPUT=y
+  - CONFIG_OVE_LINUX_DEV_INPUT_TESTPAD=y
+  # Sockets and the demo's static network topology.
+  - CONFIG_OVE_LINUX_NET=y
+  - CONFIG_OVE_LINUX_NETIF_DHCP=n
+  - CONFIG_OVE_LINUX_NETIF_IPV4_ADDRESS="172.1.1.2"
+  - CONFIG_OVE_LINUX_NETIF_IPV4_NETMASK="255.255.255.0"
+  - CONFIG_OVE_LINUX_NETIF_IPV4_GATEWAY="172.1.1.1"
+  - CONFIG_OVE_LINUX_NETIF_ADDRESS_WAIT_MS=10000
+  # Read-only 9P filesystem with remote FDPIC execution.
+  - CONFIG_OVE_LINUX_NETFS=y
+  - CONFIG_OVE_LINUX_NETFS_SERVER_IP="172.1.1.1"
+  - CONFIG_OVE_LINUX_NETFS_PORT=564
+  - CONFIG_OVE_LINUX_NETFS_ANAME="/srv/pi9"
+  - CONFIG_OVE_LINUX_NETFS_MOUNTPOINT="/mnt/pi"
+  - CONFIG_OVE_LINUX_NETFS_UNAME="root"
+  - CONFIG_OVE_LINUX_NETFS_EXEC=y
+  # PTYs for interactive network login.
+  - CONFIG_OVE_LINUX_PTY=y
+rtos_defconfig:
+  freertos:
+    # LXP owns guest rotation; do not time-slice unrelated host work.
+    - CONFIG_FREERTOS_USE_TIME_SLICING=n
+    # Wake socket waiters as soon as lwIP has their data.
+    - CONFIG_OVE_NET_RX_READY_NOTIFY=y

@@ -18,6 +18,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OVE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 VENV_PYTHON="${OVE_DIR}/.venv/bin/python"
+QEMU_BIN="${OVE_QEMU_SYSTEM_ARM:-qemu-system-arm}"
 VIEWER="${OVE_DIR}/config/scripts/ove-dashboard-bridge.py"
 
 # Resolve ARM toolchain path for GDB.
@@ -116,8 +117,17 @@ if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_C
     mkdir -p "${ROOTFS_FIT_DIR}"
     ROOTFS_CPIO="$(python3 "${OVE_DIR}/boards/qemu-mps2/fit-rootfs.py" "${ROOTFS_CPIO}" \
         "${ROOTFS_LIMIT}" "${ROOTFS_FIT_DIR}/rootfs-fit.cpio")" || exit 1
+    # 64 MiB of PSRAM needs ove's patched QEMU, which 'ove run' passes in OVE_QEMU_SYSTEM_ARM.
+    PSRAM_MB=16
+    if grep -q '^CONFIG_OVE_LINUX_QEMU_PSRAM_64M=y' "${PERSONALITY_CFG}"; then
+        PSRAM_MB=64
+        if [ -z "${OVE_QEMU_SYSTEM_ARM:-}" ]; then
+            echo "[qemu-run] ERROR: 64 MiB of PSRAM needs ove's QEMU; start it with 'ove run'" >&2
+            exit 1
+        fi
+    fi
     PERS_ARGS=(
-        -machine "${QEMU_MACHINE}" -m 16
+        -machine "${QEMU_MACHINE}" -m "${PSRAM_MB}"
         # Discard engine output. Reserve serial1 (CMSDK UART1) for the guest console.
         -chardev null,id=c0 -serial none -monitor none -display none
         -kernel "${ELF}"
@@ -166,9 +176,9 @@ if [ "${PERS_MODE}" = headless ]; then
     }
     trap pers_restore EXIT INT TERM
     if [ -n "${QEMU_TIMEOUT}" ]; then
-        timeout --foreground "${QEMU_TIMEOUT}" qemu-system-arm "${PERS_ARGS[@]}" "${EXTRA_ARGS[@]}"
+        timeout --foreground "${QEMU_TIMEOUT}" "${QEMU_BIN}" "${PERS_ARGS[@]}" "${EXTRA_ARGS[@]}"
     else
-        qemu-system-arm "${PERS_ARGS[@]}" "${EXTRA_ARGS[@]}"
+        "${QEMU_BIN}" "${PERS_ARGS[@]}" "${EXTRA_ARGS[@]}"
     fi
     exit $?
 fi
@@ -368,10 +378,10 @@ fi
 # Copy QEMU stdout/stderr to the terminal and the bridge log.
 if [ -n "${QEMU_TIMEOUT}" ]; then
     if [ -n "${LOG_FIFO:-}" ]; then
-        timeout --foreground "${QEMU_TIMEOUT}" qemu-system-arm "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}" 2>&1 | tee -p "${LOG_FIFO}"
+        timeout --foreground "${QEMU_TIMEOUT}" "${QEMU_BIN}" "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}" 2>&1 | tee -p "${LOG_FIFO}"
         QEMU_EXIT=${PIPESTATUS[0]}
     else
-        timeout --foreground "${QEMU_TIMEOUT}" qemu-system-arm "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}"
+        timeout --foreground "${QEMU_TIMEOUT}" "${QEMU_BIN}" "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}"
         QEMU_EXIT=$?
     fi
     if [ ${QEMU_EXIT} -eq 124 ]; then
@@ -379,10 +389,10 @@ if [ -n "${QEMU_TIMEOUT}" ]; then
     fi
 else
     if [ -n "${LOG_FIFO:-}" ]; then
-        qemu-system-arm "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}" 2>&1 | tee -p "${LOG_FIFO}"
+        "${QEMU_BIN}" "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}" 2>&1 | tee -p "${LOG_FIFO}"
         QEMU_EXIT=${PIPESTATUS[0]}
     else
-        qemu-system-arm "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}"
+        "${QEMU_BIN}" "${QEMU_ARGS[@]}" "${EXTRA_ARGS[@]}"
         QEMU_EXIT=$?
     fi
 fi

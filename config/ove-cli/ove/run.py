@@ -29,6 +29,20 @@ def _run_web(ws, args):
     os.execv("/bin/bash", ["bash", run_script] + extra)
 
 
+def _use_native_qemu(ws):
+    """Hand qemu-run.sh ove's patched QEMU, building it on first use."""
+    from .download import build_qemu
+    from .manifest import load_manifest
+
+    emulator = build_qemu(ws.ove_dir, ws.dl_dir, os.path.join(ws.output_dir, "tools"),
+                          "native", manifest=load_manifest(ws.ove_dir))
+    if emulator is None:
+        print("Error: 64 MiB of PSRAM needs ove's QEMU, which could not be built; "
+              "see 'ove ensure-toolchain qemu-native'")
+        sys.exit(1)
+    os.environ["OVE_QEMU_SYSTEM_ARM"] = os.path.join(emulator, "qemu-system-arm")
+
+
 def cmd_run(args):
     """CLI entry point for 'ove run'."""
     ws = Workspace()
@@ -59,6 +73,8 @@ def cmd_run(args):
             cmd.append("--headless")
         if hasattr(args, "extra"):
             cmd.extend(args.extra)
+        if _get_config_bool(ws, "CONFIG_OVE_LINUX_QEMU_PSRAM_64M"):
+            _use_native_qemu(ws)
         os.execv(qemu_script, cmd)
     else:
         print(f"Error: no run method for board '{ws.board_name}' "

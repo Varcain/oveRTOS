@@ -80,6 +80,8 @@ The board directory contains subdirectories for `freertos`, `nuttx`, and `zephyr
 
 The board directory includes a `qemu-run.sh` helper that launches the correct QEMU invocation with the MPS2 machine type and memory map; the console UART is on its stdio, and the sim display, audio and input files go over semihosting.
 
+Linux personality builds keep the rootfs and the guest programs in the board's 16 MiB of PSRAM at 0x60000000. With `CONFIG_OVE_LINUX_QEMU_PSRAM_64M` (FreeRTOS only, used by the `linux_qt` app) they run on 64 MiB instead: a 32 MiB rootfs window and a 32 MiB guest pool. Stock QEMU refuses that size, so `ove run` builds and uses a native `qemu-system-arm` from the pinned QEMU release with the patch in `config/qemu-native/patches/` (`ove ensure-toolchain qemu-native`, about 30 seconds, into `output/tools/qemu-native/`). Real AN500 hardware has 16 MiB.
+
 **What the emulated machine provides**
 
 QEMU emulates no AN500 GPIO, storage or STM32 peripherals, so the board supplies its own drivers where the RTOS backend expects that hardware:
