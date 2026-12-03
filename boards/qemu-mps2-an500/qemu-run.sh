@@ -117,12 +117,12 @@ if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_C
     mkdir -p "${ROOTFS_FIT_DIR}"
     ROOTFS_CPIO="$(python3 "${OVE_DIR}/boards/qemu-mps2/fit-rootfs.py" "${ROOTFS_CPIO}" \
         "${ROOTFS_LIMIT}" "${ROOTFS_FIT_DIR}/rootfs-fit.cpio")" || exit 1
-    # 128 MiB of PSRAM needs ove's patched QEMU, which 'ove run' passes in OVE_QEMU_SYSTEM_ARM.
+    # 256 MiB of PSRAM needs ove's patched QEMU, which 'ove run' passes in OVE_QEMU_SYSTEM_ARM.
     PSRAM_MB=16
-    if grep -q '^CONFIG_OVE_LINUX_QEMU_PSRAM_128M=y' "${PERSONALITY_CFG}"; then
-        PSRAM_MB=128
+    if grep -q '^CONFIG_OVE_LINUX_QEMU_PSRAM_256M=y' "${PERSONALITY_CFG}"; then
+        PSRAM_MB=256
         if [ -z "${OVE_QEMU_SYSTEM_ARM:-}" ]; then
-            echo "[qemu-run] ERROR: 128 MiB of PSRAM needs ove's QEMU; start it with 'ove run'" >&2
+            echo "[qemu-run] ERROR: 256 MiB of PSRAM needs ove's QEMU; start it with 'ove run'" >&2
             exit 1
         fi
     fi

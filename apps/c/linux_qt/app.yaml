@@ -8,7 +8,7 @@ sources:
   - ../linux_interop/src/qualification.c
   - ../linux_interop/src/roundtrip.c
 # FreeRTOS on the QEMU AN500 only: Qt needs more PSRAM than the board has,
-# which ove's patched QEMU provides (CONFIG_OVE_LINUX_QEMU_PSRAM_128M).
+# which ove's patched QEMU provides (CONFIG_OVE_LINUX_QEMU_PSRAM_256M).
 incompatible_boards:
   - qemu-mps2
   - qemu-mps2-an521
@@ -17,7 +17,7 @@ incompatible_boards:
   - web-an521
 defconfig:
   - CONFIG_OVE_LINUX=y
-  - CONFIG_OVE_LINUX_QEMU_PSRAM_128M=y
+  - CONFIG_OVE_LINUX_QEMU_PSRAM_256M=y
   # Persistent FAT storage and raw block maintenance.
   - CONFIG_OVE_LINUX_FS=y
   - CONFIG_OVE_LINUX_BLOCK=y
