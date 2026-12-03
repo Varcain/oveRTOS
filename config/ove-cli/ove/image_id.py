@@ -90,56 +90,17 @@ def build_id(ws):
 
 
 def _rootfs(ws):
-    """Identify the staged rootfs.cpio backing a Linux personality build.
-
-    Reports the *configured* output subdir rather than the one the guest ABI
-    implies, so that a contradiction between the two stays visible instead
-    of being normalised away here.  See :func:`rootfs_abi_conflict`.
-    """
+    """Identify the staged rootfs.cpio backing a Linux personality build."""
     if ws.linux_guest_float_abi is None:
         return None
-    from .workspace import get_str
-    out = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT")
     path = os.path.realpath(os.path.join(ws.build_dir, "rootfs.cpio"))
-    info = {"path": path, "output": out}
+    info = {"path": path}
     if os.path.isfile(path):
         info["sha256"] = hash_file(path)
         info["bytes"] = os.path.getsize(path)
     else:
         info["sha256"] = None
     return info
-
-
-def rootfs_abi_conflict(ws):
-    """Return a message if the embedded rootfs contradicts the guest ABI.
-
-    OVE_LINUX_ROOTFS_OUTPUT is a hidden Kconfig symbol *derived* from the guest
-    ABI choice.  Every CLI writer of .config goes through kconfiglib, which
-    re-derives it, but ove configure renders its templates from a flat .config
-    parse and evaluates no dependencies.  So a .config that was edited by hand
-    or by an external tool can select one ABI while the stale derived line
-    still names the other rootfs, and the build silently embeds a userspace of
-    the wrong ABI.  Returns None when consistent.
-    """
-    guest = ws.linux_guest_float_abi
-    if guest is None:
-        return None
-    from .workspace import get_str
-    # The pinned fork (an empty tree) picks its profile from the ABI choice
-    # itself.  An explicit override names an out-of-tree O= dir whose ABI the
-    # user asserts.  Only a tree's derived default is checkable.
-    if (not get_str(ws.config, "CONFIG_OVE_BUILDROOT")
-            or get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT_OVERRIDE")):
-        return None
-    actual = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT")
-    expected = "output-hardfloat" if guest == "hard" else "output"
-    if actual == expected:
-        return None
-    return (f"{guest}-float guest ABI selected but rootfs output is "
-            f"{actual!r} (expected {expected!r}) — the firmware would embed a "
-            f"userspace of the wrong ABI; re-run 'ove configure' after setting "
-            f"the guest ABI through menuconfig/kconfiglib so the derived "
-            f"CONFIG_OVE_LINUX_ROOTFS_OUTPUT follows the choice")
 
 
 def compute(ws, images_dir=None):
@@ -233,10 +194,6 @@ def mismatches(ws, images_dir=None):
         if hash_file(path) != meta.get("sha256"):
             reasons.append(f"{name} has changed since it was built "
                            f"(sha256 differs from {ID_FILE})")
-
-    conflict = rootfs_abi_conflict(ws)
-    if conflict:
-        reasons.append(conflict)
     return reasons
 
 

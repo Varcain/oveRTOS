@@ -13,20 +13,19 @@
 # nothing recorded which was which. This asserts, for each leg:
 #
 #   - the image lands in its own images/<host>-guest-<guest>/ directory
-#   - image-id.json names the ABI and rootfs it was actually built from
+#   - image-id.json names the ABI it was built with, and the workspace
+#     stages the pinned fork's profile for that ABI
 #   - the recorded artifact hash matches the ELF on disk
 #   - switching back does not resurrect the previous leg's image
 #
 # and finally that both ABIs' images coexist rather than clobbering each other.
 #
-# Switching goes through kconfiglib, never a textual edit: OVE_LINUX_ROOTFS_OUTPUT
-# is a hidden symbol derived from the ABI choice, and only kconfiglib re-derives
-# it. `ove configure` after each flip is deliberate — it is what regenerates
-# ove_config.h, and skipping it is exactly the bug this guards.
+# Switching goes through kconfiglib, never a textual edit, so dependent symbols
+# follow the ABI choice. `ove configure` after each flip is deliberate — it is
+# what regenerates ove_config.h, and skipping it is exactly the bug this guards.
 #
 # Manual/opt-in: three full firmware builds, and the hard leg needs the
-# hard-float rootfs (the pinned Buildroot fork, built on first use, or a tree
-# set in CONFIG_OVE_BUILDROOT).
+# hard-float rootfs (the pinned Buildroot fork, built on first use).
 #
 # Usage: abi_switch_drive.py [logfile]
 import os
@@ -34,15 +33,16 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.getcwd(), "config", "ove-cli"))
-from ove import image_id                       # noqa: E402
-from ove.workspace import Workspace, get_str   # noqa: E402
+from ove import buildroot, image_id            # noqa: E402
+from ove.workspace import Workspace            # noqa: E402
 
 log_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/abi_switch_drive.log"
 OVE_DIR = os.getcwd()
 OVE = os.path.join(OVE_DIR, ".venv", "bin", "ove")
 
-# (guest ABI, Buildroot output subdir the hidden symbol must derive to)
-LEGS = [("soft", "output"), ("hard", "output-hardfloat"), ("soft", "output")]
+# (guest ABI, pinned fork profile its rootfs must come from)
+LEGS = [("soft", "overtos_fdpic"), ("hard", "overtos_fdpic_hardfloat"),
+        ("soft", "overtos_fdpic")]
 
 lines = []
 
@@ -63,7 +63,7 @@ def run(*args):
 
 
 def select_guest_abi(abi):
-    """Flip the guest ABI choice through kconfiglib so hidden symbols re-derive."""
+    """Flip the guest ABI choice through kconfiglib so dependent symbols follow."""
     import kconfiglib
 
     os.environ["srctree"] = OVE_DIR
@@ -76,23 +76,22 @@ def select_guest_abi(abi):
     # The self-test replaces init; irrelevant here and not valid for a soft guest.
     kconf.syms["OVE_LINUX_GUEST_FP_SELFTEST"].set_value(0)
     kconf.write_config(cfg)
-    return kconf.syms["OVE_LINUX_ROOTFS_OUTPUT"].str_value
 
 
 def check_leg(abi, want_rootfs):
     """Build one leg and verify the image it produced describes itself."""
     ok = True
-    derived = select_guest_abi(abi)
-    if derived != want_rootfs:
-        say(f"  FAIL: {abi} guest derived rootfs {derived!r}, want {want_rootfs!r}")
-        return False, None
-
+    select_guest_abi(abi)
     if not run("configure") or not run("build"):
         return False, None
 
     ws = Workspace()
     if ws.linux_guest_float_abi != abi:
         say(f"  FAIL: workspace reports guest {ws.linux_guest_float_abi!r}, want {abi!r}")
+        ok = False
+    if buildroot.base(ws) != want_rootfs:
+        say(f"  FAIL: {abi} guest uses profile {buildroot.base(ws)!r}, "
+            f"want {want_rootfs!r}")
         ok = False
 
     elf = os.path.join(ws.images_dir, "firmware.elf")
@@ -109,12 +108,10 @@ def check_leg(abi, want_rootfs):
     if got != abi:
         say(f"  FAIL: image-id.json says guest {got!r}, want {abi!r}")
         ok = False
-    got_rootfs = (ident.get("rootfs") or {}).get("output")
-    if got_rootfs != want_rootfs:
-        say(f"  FAIL: image-id.json rootfs {got_rootfs!r}, want {want_rootfs!r}")
-        ok = False
-    if get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT") != want_rootfs:
-        say("  FAIL: .config rootfs output did not follow the ABI choice")
+    got_rootfs = (ident.get("rootfs") or {}).get("path")
+    pinned = os.path.realpath(buildroot.rootfs_path(ws))
+    if got_rootfs != pinned:
+        say(f"  FAIL: image-id.json rootfs {got_rootfs!r}, want {pinned!r}")
         ok = False
 
     # The identity must describe the bytes actually on disk, not a past build.
@@ -129,6 +126,8 @@ def check_leg(abi, want_rootfs):
 
 
 def main():
+    # Each leg must stage the pinned fork's profile, not a rootfs named here.
+    os.environ.pop("OVE_LINUX_ROOTFS", None)
     say("=== guest ABI switch: soft -> hard -> soft (no clean between) ===")
     if not run("defconfig-fragments", "qemu.freertos.linux_interop"):
         return 1

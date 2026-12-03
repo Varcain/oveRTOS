@@ -23,7 +23,7 @@ import yaml
 from .manifest import get_component, load_manifest
 from .utils import (apply_defconfig_overlay, config_assignments, diff_configs,
                     hashed_dir)
-from .workspace import Workspace, get_bool, get_str
+from .workspace import Workspace, get_bool
 
 logger = logging.getLogger("ove")
 
@@ -579,12 +579,6 @@ def cmd_buildroot(args):
     if not get_bool(ws.config, "CONFIG_OVE_LINUX"):
         logger.error("ove buildroot needs a Linux personality workspace "
                      "(CONFIG_OVE_LINUX)")
-        sys.exit(1)
-    tree = get_str(ws.config, "CONFIG_OVE_BUILDROOT")
-    if tree:
-        logger.error(f"This workspace uses {tree}'s rootfs; set "
-                     "CONFIG_OVE_BUILDROOT to empty to build and use the "
-                     "pinned fork")
         sys.exit(1)
     if args.cache_key:
         if args.targets:

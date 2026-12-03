@@ -3726,8 +3726,8 @@ def test_qemu_freertos_linux_hardfloat(ove_dir, output_dir):
     fpcheck verifies all s0-s31 registers and FPSCR across repeated deferred and
     blocking syscalls, while normal completion proves the host remains live.
     Manual/opt-in because it needs the hard-float rootfs (the pinned
-    Buildroot fork, built on first use, or a tree set in CONFIG_OVE_BUILDROOT)
-    and the uClinux QEMU execution environment.
+    Buildroot fork, built on first use) and the uClinux QEMU execution
+    environment.
     """
     import kconfiglib
 
@@ -3735,17 +3735,16 @@ def test_qemu_freertos_linux_hardfloat(ove_dir, output_dir):
     run([ove, "defconfig-fragments", "qemu.freertos.linux_interop"], cwd=ove_dir)
 
     # The fragment command intentionally defaults to the broadly compatible
-    # soft guest. Select the independent hard guest ABI; the hidden rootfs
-    # output symbol must follow that choice even after loading a saved .config.
+    # soft guest. Select the independent hard guest ABI; the choice must take
+    # even after loading a saved .config.
     config_path = os.path.join(ove_dir, ".config")
     with _kconfig_srctree(ove_dir):
         kconf = kconfiglib.Kconfig(os.path.join(ove_dir, "Config.in"))
         kconf.load_config(config_path)
         kconf.syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].set_value(2)
         kconf.syms["OVE_LINUX_GUEST_FP_SELFTEST"].set_value(2)
-        rootfs_output = kconf.syms["OVE_LINUX_ROOTFS_OUTPUT"].str_value
-        if rootfs_output != "output-hardfloat":
-            raise RuntimeError(f"hard-float guest selected {rootfs_output!r} rootfs")
+        if kconf.syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].str_value != "y":
+            raise RuntimeError("hard-float guest ABI could not be selected")
         kconf.write_config(config_path)
 
     # Regenerate the CMake/header inputs after changing Kconfig. An existing
@@ -3804,7 +3803,7 @@ def test_linux_abi_switch(ove_dir, output_dir):
 
     Builds only — no QEMU — but manual/opt-in: three full firmware builds, and
     the hard leg needs the hard-float rootfs (the pinned Buildroot fork, built
-    on first use, or a tree set in CONFIG_OVE_BUILDROOT).
+    on first use).
     """
     drive = os.path.join(ove_dir, "tests", "sim", "freertos-linux",
                          "abi_switch_drive.py")

@@ -54,13 +54,6 @@ def _preflight_check(ws):
                 f"Run 'ove download' to fetch the toolchain.")
             sys.exit(1)
 
-    # Warn rather than fail: the guest ABI may be mid-change deliberately, and
-    # 'ove flash' refuses the resulting image anyway.
-    from .image_id import rootfs_abi_conflict
-    conflict = rootfs_abi_conflict(ws)
-    if conflict:
-        logger.warning(conflict)
-
     # Validate board directory exists
     if ws.board_dir is None:
         logger.error(
@@ -1264,23 +1257,16 @@ def _check_rtos_config_drift(ws, config_path):
 def _stage_linux_rootfs(ws, build_rootfs=False):
     """Link <build>/rootfs.cpio to the rootfs every Linux consumer reads.
 
-    An empty CONFIG_OVE_BUILDROOT selects the pinned fork's output, which
-    build_rootfs builds first when needed.
+    OVE_LINUX_ROOTFS names it; otherwise it is the pinned fork's output,
+    which build_rootfs builds first when needed.
     """
     from . import buildroot
     from .utils import update_symlink
-    from .workspace import get_str
 
-    tree = get_str(ws.config, "CONFIG_OVE_BUILDROOT")
     env = target = os.environ.get(LINUX_ROOTFS_ENV)
-    if not target and not tree:
+    if not target:
         target = (buildroot.ensure_rootfs(ws) if build_rootfs
                   else buildroot.rootfs_path(ws))
-    elif not target:
-        target = os.path.join(
-            ws.ove_dir, tree,
-            get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_OUTPUT") or "output",
-            "images", "rootfs.cpio")
     target = os.path.abspath(target)
     link = os.path.join(ws.build_dir, "rootfs.cpio")
     update_symlink(link, target)
@@ -1289,13 +1275,9 @@ def _stage_linux_rootfs(ws, build_rootfs=False):
     if env:
         logger.warning(f"Linux rootfs {target} from {LINUX_ROOTFS_ENV} "
                        f"not found")
-    elif not tree:
+    else:
         logger.warning(f"Linux rootfs {target} has not been built: run "
                        f"'ove buildroot' (make buildroot)")
-    else:
-        logger.warning(f"Linux rootfs {target} not found: build the Buildroot "
-                       f"tree {tree}, or set CONFIG_OVE_BUILDROOT empty to use "
-                       f"the pinned fork")
 
 
 def build(ws):

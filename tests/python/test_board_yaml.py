@@ -116,11 +116,6 @@ class BoardKconfigTest(unittest.TestCase):
         self.assertEqual(self._sym("OVE_FLASH_SIZE"), str(4096 * 1024))
         self.assertEqual(self._sym("OVE_RAM_SIZE"), str(4096 * 1024))
 
-    def test_linux_rootfs_defaults_to_the_pinned_fork(self):
-        self.kconf.syms["OVE_LINUX"].set_value(2)
-        self.assertEqual(self.kconf.syms["OVE_BUILDROOT"].visibility, 2)
-        self.assertEqual(self._sym("OVE_BUILDROOT"), "")
-
     def test_board_needs_a_declared_engine(self):
         self.kconf.syms["OVE_RTOS_NUTTX"].set_value(2)
         self.assertEqual(self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN521"].visibility, 0)

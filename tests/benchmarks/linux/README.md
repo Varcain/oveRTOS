@@ -41,8 +41,7 @@ The personality firmware runs with caches on (normal operation), so build the
 ### 2. personality numbers
     ove defconfig-fragments stm32f746.<engine>.linux_interop
     ove configure
-    # rebuild the rootfs so /usr/bin/lbench is current (with a tree set in
-    # CONFIG_OVE_BUILDROOT, build that tree natively instead):
+    # rebuild the rootfs so /usr/bin/lbench is current:
     ove buildroot   # or: make buildroot
     ove build && ove flash
     # the rootfs lives in QSPI, which `ove flash` does not program:

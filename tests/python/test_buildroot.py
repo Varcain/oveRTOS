@@ -427,16 +427,13 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual(sorted(self.root.rglob("*")), before)
         self.assertFalse((self.root / "output").exists())
 
-    def test_cache_key_refuses_targets_and_a_local_tree(self):
-        for targets, config, why in (
-                (("printvars",), {}, "takes no targets"),
-                ((), {"CONFIG_OVE_BUILDROOT": "../buildroot"}, "CONFIG_OVE_BUILDROOT")):
-            with self.subTest(why), self.assertLogs("ove", "ERROR") as logs, \
-                    self.assertRaises(SystemExit) as exit_:
-                self._key(*targets, **config)
-            self.assertEqual(exit_.exception.code, 1)
-            self.assertIn(why, "\n".join(logs.output))
-            self.assertEqual(self._calls(), [])
+    def test_cache_key_refuses_targets(self):
+        with self.assertLogs("ove", "ERROR") as logs, \
+                self.assertRaises(SystemExit) as exit_:
+            self._key("printvars")
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("takes no targets", "\n".join(logs.output))
+        self.assertEqual(self._calls(), [])
 
     def _args(self):
         return (f"O={self.out} BR2_DL_DIR={self.root}/dl/br2-downloads "
@@ -498,15 +495,12 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertIn("/r.cpio", "\n".join(logs.output))
         self.assertEqual(len(self._calls()), 2)
 
-    def test_local_tree_refuses_every_form(self):
-        for targets in ((), ("busybox-menuconfig",), ("menuconfig",)):
-            with self.subTest(targets):
-                with self.assertLogs("ove", "ERROR") as logs, \
-                        self.assertRaises(SystemExit) as exit_:
-                    self._cmd(*targets, CONFIG_OVE_BUILDROOT="../buildroot")
-                self.assertEqual(exit_.exception.code, 1)
-                self.assertIn("CONFIG_OVE_BUILDROOT", "\n".join(logs.output))
-                self.assertEqual(self._calls(), [])
+    def test_a_saved_local_tree_line_is_ignored(self):
+        stale = {"CONFIG_OVE_BUILDROOT": "../buildroot"}
+        self.assertEqual(self._key(**stale), self._key())
+        self._cmd(**stale)
+        self.assertEqual([c[2].split()[-1] for c in self._calls()],
+                         ["defconfig", "all"])
 
     def _edit(self, sed, rc=0, editor="menuconfig"):
         """Run 'ove buildroot <editor> V=1' with the given edit; its output."""

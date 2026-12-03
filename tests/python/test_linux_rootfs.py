@@ -30,9 +30,7 @@ class LinuxRootfsTest(unittest.TestCase):
             ove_dir=str(self.root / "ove"), workspace_dir=str(self.root / "ws"),
             build_dir=str(self.root / "ws/build"),
             output_dir=str(self.root / "ove/output"), linux_guest_float_abi="soft",
-            board_dir=None, app_dir=None,
-            config={"CONFIG_OVE_BUILDROOT": "../br",
-                    "CONFIG_OVE_LINUX_ROOTFS_OUTPUT": "output"})
+            board_dir=None, app_dir=None, config={})
         os.makedirs(self.ws.build_dir)
         self.link = Path(self.ws.build_dir, "rootfs.cpio")
         env = mock.patch.dict(os.environ)
@@ -46,10 +44,14 @@ class LinuxRootfsTest(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def test_stages_buildroot_output_then_env(self):
-        output = self._file("br/output/images/rootfs.cpio")
+    def test_stages_the_pinned_output_then_env(self):
+        # Lines a saved workspace may still hold for a local tree are ignored.
+        self.ws.config.update({"CONFIG_OVE_BUILDROOT": "../br",
+                               "CONFIG_OVE_LINUX_ROOTFS_OUTPUT": "output"})
+        self._file("br/output/images/rootfs.cpio")
+        built = self._file("ove/output/buildroot/overtos_fdpic/images/rootfs.cpio")
         build._stage_linux_rootfs(self.ws)
-        self.assertEqual(self.link.resolve(), output)
+        self.assertEqual(self.link.resolve(), built)
         self.assertFalse(os.path.isabs(os.readlink(self.link)))
 
         other = self._file("published.cpio")
@@ -57,28 +59,18 @@ class LinuxRootfsTest(unittest.TestCase):
         build._stage_linux_rootfs(self.ws)
         self.assertEqual(self.link.resolve(), other)
 
-    def test_empty_buildroot_stages_the_built_profile(self):
-        self.ws.config["CONFIG_OVE_BUILDROOT"] = ""
-        built = self._file("ove/output/buildroot/overtos_fdpic/images/rootfs.cpio")
-        build._stage_linux_rootfs(self.ws)
-        self.assertEqual(self.link.resolve(), built)
-        os.environ[build.LINUX_ROOTFS_ENV] = str(self._file("published.cpio"))
-        build._stage_linux_rootfs(self.ws)
-        self.assertEqual(self.link.resolve(), self.root / "published.cpio")
-
     def test_buildroot_config_stages_the_private_output(self):
-        self.ws.config["CONFIG_OVE_BUILDROOT"] = ""
         self._file("ws/buildroot.config", b"BR2_X=y\n")
         built = self._file("ws/build/buildroot/overtos_fdpic/images/rootfs.cpio")
         build._stage_linux_rootfs(self.ws)
         self.assertEqual(self.link.resolve(), built)
         self.assertFalse((self.root / "ove/output/buildroot").exists())
 
-    def test_build_runs_buildroot_only_for_the_pinned_tree(self):
+    def test_build_runs_buildroot_unless_the_env_names_a_rootfs(self):
         vars(self.ws).update(require_config=lambda: None,
                              ensure_dirs=lambda: None, rtos="freertos")
         cases = [(True, "", None, 1), (True, "", "env.cpio", 0),
-                 (True, "../br", None, 0), (False, "", None, 0)]
+                 (True, "../br", None, 1), (False, "", None, 0)]
         for linux, tree, env, calls in cases:
             with self.subTest(linux=linux, tree=tree, env=env):
                 if env:
@@ -100,11 +92,9 @@ class LinuxRootfsTest(unittest.TestCase):
                 self.assertEqual(ensure.call_count, calls)
 
     def test_missing_rootfs_only_warns(self):
-        for tree, env, hint in (("", None, "'ove buildroot'"),
-                                ("../br", None, "CONFIG_OVE_BUILDROOT empty"),
-                                ("", "gone.cpio", build.LINUX_ROOTFS_ENV)):
-            with self.subTest(tree=tree, env=env):
-                self.ws.config["CONFIG_OVE_BUILDROOT"] = tree
+        for env, hint in ((None, "'ove buildroot'"),
+                          ("gone.cpio", build.LINUX_ROOTFS_ENV)):
+            with self.subTest(env=env):
                 if env:
                     os.environ[build.LINUX_ROOTFS_ENV] = str(self.root / env)
                 with self.assertLogs("ove", "WARNING") as logs:
@@ -112,13 +102,6 @@ class LinuxRootfsTest(unittest.TestCase):
                 self.assertIn(hint, logs.output[0])
                 self.assertTrue(self.link.is_symlink())
                 self.assertFalse(self.link.exists())
-
-    def test_abi_conflict_is_checked_only_for_a_tree(self):
-        self.ws.linux_guest_float_abi = "hard"  # with the stale "output"
-        self.ws.config["CONFIG_OVE_BUILDROOT"] = ""
-        self.assertIsNone(image_id.rootfs_abi_conflict(self.ws))
-        self.ws.config["CONFIG_OVE_BUILDROOT"] = "../br"
-        self.assertIn("output-hardfloat", image_id.rootfs_abi_conflict(self.ws))
 
     def test_qemu_run_loads_the_staged_rootfs(self):
         target = self._file("rootfs.cpio")
@@ -128,7 +111,6 @@ class LinuxRootfsTest(unittest.TestCase):
             with self.subTest(board=board):
                 ws = self.root / board
                 self._file(f"{board}/.config", b"CONFIG_OVE_LINUX=y\n"
-                           b'CONFIG_OVE_BUILDROOT="/nonexistent"\n'
                            b"CONFIG_OVE_LINUX_ROOTFS_BASE=0x60000000\n"
                            b"CONFIG_OVE_LINUX_ROOTFS_SIZE=0x00800000\n")
                 elf = self._file(f"{board}/images/firmware.elf", b"")
@@ -142,13 +124,13 @@ class LinuxRootfsTest(unittest.TestCase):
                 self.assertIn(f"loader,file={ws}/build/rootfs.cpio,", run.stdout)
 
     def test_web_bundle_serves_the_staged_rootfs(self):
-        self._file("br/output/images/rootfs.cpio", b"buildroot")
+        self._file("ove/output/buildroot/overtos_fdpic/images/rootfs.cpio",
+                   b"buildroot")
         staged = self._file("staged.cpio", b"staged")
         os.utime(staged, (946684800, 946684800))  # 2000-01-01
         self.link.symlink_to(staged)
         self.ws.ove_dir = str(ROOT)
-        self.ws.config.update({"CONFIG_OVE_BUILDROOT": str(self.root / "br"),
-                               "CONFIG_OVE_LINUX_ROOTFS_BASE": "0x60000000",
+        self.ws.config.update({"CONFIG_OVE_LINUX_ROOTFS_BASE": "0x60000000",
                                "CONFIG_OVE_LINUX_ROOTFS_SIZE": "0x00800000"})
         serve = self.root / "serve"
         serve.mkdir()
@@ -178,13 +160,12 @@ class LinuxRootfsTest(unittest.TestCase):
                     calls.stage.assert_called_once_with(ws)
 
     def test_image_id_hashes_the_staged_rootfs(self):
-        self.ws.config["CONFIG_OVE_BUILDROOT"] = "/nonexistent"
         target = self._file("rootfs.cpio")
         self.link.symlink_to(target)
         info = image_id._rootfs(self.ws)
         self.assertEqual(info["path"], os.path.realpath(target))
         self.assertEqual(info["sha256"], hash_file(str(target)))
-        self.assertEqual(info["output"], "output")
+        self.assertNotIn("output", info)
 
 
 if __name__ == "__main__":

@@ -652,9 +652,7 @@ enables full `s0-s31`/`FPSCR` preservation across parked syscalls. `ove build`
 builds the profile on first use, and `make buildroot` rebuilds it. This does
 not change the host firmware choice under `ARM floating-point calling
 convention`, so hard and softfp host images can use the same hard-float guest
-rootfs. With a local Buildroot tree in `CONFIG_OVE_BUILDROOT`, the guest uses
-its `output` or `output-hardfloat`; set `Buildroot output subdir override` only
-when an ABI-compatible out-of-tree Buildroot directory is required.
+rootfs.
 
 The opt-in QEMU regression configures the hard guest, builds the firmware, and
 selects the rootfs entrypoint's `fpcheck` mode after the normal interop phase:
