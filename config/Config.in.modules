@@ -172,7 +172,7 @@ config OVE_LINUX_ROOTFS_SIZE
 
 config OVE_LINUX_ROOTFS_FILE_CAPACITY
     int
-    default 1024 if OVE_LINUX_QEMU_PSRAM_128M
+    default 2048 if OVE_LINUX_QEMU_PSRAM_128M
     default 512
     range 1 4096
     depends on OVE_LINUX
