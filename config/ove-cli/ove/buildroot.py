@@ -12,6 +12,7 @@ import contextlib
 import fcntl
 import fnmatch
 import hashlib
+import json
 import logging
 import os
 import re
@@ -199,22 +200,36 @@ def _git(src, *args):
     return run.stdout
 
 
+def _content(path):
+    """A file's bytes or a symlink's target; None when it is gone."""
+    if os.path.islink(path):
+        return os.fsencode(os.readlink(path))
+    if os.path.isfile(path):
+        with open(path, "rb") as f:
+            return f.read()
+    return None
+
+
+def _sha(data):
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
 def _copy_state(src, digest):
-    """Add the dev copy's HEAD, status and changed or untracked files."""
+    """Add the dev copy's HEAD, status and changed or untracked files; return
+    HEAD and each listed file's sha256 (None when deleted)."""
     # No index.lock, so the developer's own git commands never collide.
     status = _git(src, "--no-optional-locks", "status", "-z", "--porcelain",
                   "--no-renames", "--untracked-files=all")
-    digest.update(_git(src, "rev-parse", "HEAD") + status)
+    head = _git(src, "rev-parse", "HEAD")
+    digest.update(head + status)
+    files = {}
     for entry in filter(None, status.split(b"\0")):
-        path = os.path.join(src, os.fsdecode(entry[3:]))
-        if os.path.islink(path):
-            data = os.fsencode(os.readlink(path))
-        elif os.path.isfile(path):
-            with open(path, "rb") as f:
-                data = f.read()
-        else:
-            continue  # deleted
-        digest.update(f"{len(data)}\0".encode() + data)
+        name = os.fsdecode(entry[3:])
+        data = _content(os.path.join(src, name))
+        if data is not None:
+            digest.update(f"{len(data)}\0".encode() + data)
+        files[name] = _sha(data)
+    return head.decode().strip(), files
 
 
 def _inputs_digest(ws, src, lvgl_tag, uapi, dev=False):
@@ -389,7 +404,7 @@ def _configure(ws, src, out, args, env, layers):
 
 def _package_dirs(src, out, args, env, pkgs):
     """The packages' build directories, from one Buildroot printvars."""
-    names = [f"{pkg.upper()}_DIR" for pkg in pkgs]
+    names = [f"{pkg.upper().replace('-', '_').replace('.', '_')}_DIR" for pkg in pkgs]
     run = subprocess.run(["make", "-s", "-C", src, *args, "printvars",
                           f"VARS={' '.join(names)}"],
                          env=env, stdout=subprocess.PIPE, text=True)
@@ -434,6 +449,77 @@ def _check_packages(ws, src, out, args, env):
                                       for layer in layers], config, prefix=p.prefix)
 
 
+def _owner(src, path):
+    """The package a package/ file belongs to: the first directory up from it
+    holding <name>/<name>.mk."""
+    parts = path.split("/")
+    if parts[0] != "package":
+        return None
+    for i in range(len(parts) - 1, 1, -1):
+        if os.path.isfile(os.path.join(src, *parts[:i], f"{parts[i - 1]}.mk")):
+            return parts[i - 1]
+    return None
+
+
+def _record(src, out, state=None):
+    """Write the dev copy's state (now, unless given) to out's .ove-copy."""
+    head, files = state or _copy_state(src, hashlib.sha256())
+    tmp = os.path.join(out, ".ove-copy.tmp")
+    with open(tmp, "w") as f:
+        json.dump({"head": head, "files": files}, f)
+    os.replace(tmp, os.path.join(out, ".ove-copy"))
+
+
+def _dirclean_changed(src, out, args, env):
+    """Dirclean the packages whose files in the dev copy changed since out's
+    record, so they rebuild; warn about other changes Buildroot does not track.
+
+    The record is written before the build: after a failed build and a
+    revert, the package still differs from what its last build used.
+    """
+    changed = set()
+    head, files = state = _copy_state(src, hashlib.sha256())
+    try:
+        with open(os.path.join(out, ".ove-copy")) as f:
+            old = json.load(f)
+        old_head, old_files = re.fullmatch(r"[0-9a-f]+", old["head"])[0], dict(old["files"])
+    except (OSError, ValueError, KeyError, TypeError):
+        old_head = None
+    if old_head:
+        diff = subprocess.run(["git", "-C", src, "diff", "--name-only", "-z",
+                               "--no-renames", old_head, "--"], capture_output=True)
+        if diff.returncode:
+            logger.warning(f"The dev copy's history changed since {out} was "
+                           "built; delete it for a clean rebuild")
+        else:
+            # Files dirty at the record count only when their content changed.
+            changed = {*os.fsdecode(diff.stdout).split("\0"), *files} - {""} - old_files.keys()
+            changed |= {p for p, sha in old_files.items()
+                        if _sha(_content(os.path.join(src, p))) != sha}
+    owner = {p: _owner(src, p) for p in changed}
+    owners = sorted({*owner.values()} - {None})
+    variants = [v for n in owners for v in (n, f"host-{n}")]
+    dirs = _package_dirs(src, out, args, env, variants) if variants else []
+    # A container directory (gcc, ...) or a missing host variant defines no
+    # dir; a package not built here yet has no dir to clean.
+    built = [v for v, d in zip(variants, dirs) if os.path.isdir(d)]
+    defined = {v.removeprefix("host-") for v, d in zip(variants, dirs) if d}
+    other = sorted(p for p, n in owner.items() if n not in defined and not p.startswith(
+        ("board/", "configs/", "fs/", "docs/", "support/testing/"))
+        and p not in ("DEVELOPERS", "package/Config.in", "package/Config.in.host"))
+    if other:
+        more = f" and {len(other) - 5} more" if len(other) > 5 else ""
+        logger.warning("Buildroot infrastructure in the dev copy changed "
+                       f"({', '.join(other[:5])}{more}); delete {out} for a clean rebuild")
+    if built:
+        logger.info(f"Rebuilding changed packages: {' '.join(built)}")
+        if subprocess.run(["make", "-C", src, *(f"{v}-dirclean" for v in built), *args],
+                          env=env).returncode:
+            logger.error(f"Buildroot dirclean failed for {out}")
+            sys.exit(1)
+    _record(src, out, state)
+
+
 def ensure_rootfs(ws, force=False, words=()):
     """Build the workspace's rootfs unless it exists for the pinned revision
     (or, in dev mode, the dev copy).
@@ -444,7 +530,8 @@ def ensure_rootfs(ws, force=False, words=()):
     of an old pin is wiped as well. The package lines must land in their
     packages' .config after the build. .ove-inputs records the other inputs
     after a successful, checked build; when they change later, only a
-    warning is given.
+    warning is given. A dev build first dircleans the packages whose files
+    in the copy changed.
 
     words are the user's make goals and VAR=value words. With a goal, the
     output is configured and then make runs the words in it and exits with
@@ -479,9 +566,14 @@ def ensure_rootfs(ws, force=False, words=()):
         with open(stamp, "w") as f:
             f.write(sha)
         if goals:
+            # A goal may build packages: later changes are compared with now.
+            if sha == "dev" and not os.path.isfile(os.path.join(out, ".ove-copy")):
+                _record(src, out)
             # ove's variables come last, so they win over the user's.
             sys.exit(subprocess.run(["make", "-C", src, *words, *args],
                                     env=env).returncode)
+        if sha == "dev":
+            _dirclean_changed(src, out, [*words, *args], env)
         at = f"from the dev copy {src}" if sha == "dev" else f"at {sha[:8]}"
         logger.info(f"Building Buildroot {out} {at}, this takes a while "
                     f"(log: {log})")
@@ -541,6 +633,9 @@ def edit_config(ws, editor, variables):
     words = [*variables, *args]
     with _locked(priv, sha):
         try:
+            # The package stage extracts the package, as a goal may.
+            if sha == "dev" and not os.path.isfile(os.path.join(priv, ".ove-copy")):
+                _record(src, priv)
             layers = _layers(ws)
             workspace = {"workspace": layers.pop("workspace")}
             if p:

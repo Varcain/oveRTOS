@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import io
 import itertools
+import json
 import os
 import shutil
 import subprocess
@@ -33,12 +34,13 @@ ROOT = Path(__file__).resolve().parents[2]
 # menuconfig applies the sed script FAKE_MENU_EDIT to .config and exits
 # FAKE_MENU_RC, and <pkg>-menuconfig does so to the package's .config after
 # rewriting its first (date) line; printvars prints <O>/build/<pkg>-x for each
-# <PKG>_DIR in VARS; <dir>/.stamp_kconfig_fixup_done writes <dir>/.config as
-# a date line, CONFIG_B set as BR2_B is in <O>/.config and the package's
-# listed fragments without the FAKE_DROP symbols, with CONFIG_P defaulting
-# like BR2_P; the build call makes the image and, unless FAKE_NO_PKG_CONFIG
-# is set, each package's .config there from its listed fragments without the
-# FAKE_DROP symbols. A <PKG>_OVERRIDE_SRCDIR word makes every -x a -custom.
+# <PKG>_DIR in VARS but those in FAKE_UNDEFINED; a dirclean call exits
+# FAKE_DIRCLEAN_RC; <dir>/.stamp_kconfig_fixup_done writes <dir>/.config as a
+# date line, CONFIG_B set as BR2_B is in <O>/.config and the package's listed
+# fragments without the FAKE_DROP symbols, with CONFIG_P defaulting like BR2_P;
+# the build call makes the image and, unless FAKE_NO_PKG_CONFIG is set, each
+# package's .config there from its listed fragments without the FAKE_DROP
+# symbols. A <PKG>_OVERRIDE_SRCDIR word makes every -x a -custom.
 FAKE_MAKE = """#!/bin/sh
 for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";;
     VARS=*) vars="${a#VARS=}";; *_OVERRIDE_SRCDIR=*) ver=custom;;
@@ -57,12 +59,14 @@ case "$*" in *" menuconfig "*) [ -z "$FAKE_MENU_EDIT" ] || sed -i "$FAKE_MENU_ED
 [ -z "$edit" ] || { sed -i "1s/.*/# $(date +%N)/;$FAKE_MENU_EDIT" "$out/build/$edit-x/.config"
     exit "${FAKE_MENU_RC:-0}"; }
 case "$*" in *" printvars "*) for v in $vars; do
+    case " $FAKE_UNDEFINED " in *" $v "*) continue;; esac
     echo "$v=$out/build/$(echo "${v%_DIR}" | tr A-Z a-z)-${ver:-x}"; done; exit 0;; esac
 [ -z "$d" ] || { mkdir -p "$d"
     case "$d" in */uclibc-*) p=UCLIBC;; *) p=PACKAGE_BUSYBOX;; esac
     { date "+# %s%N"; sed -n "s/^BR2_B=/CONFIG_B=/p" "$out/.config"; cat $(frags $p) </dev/null; } | grep -vE "^($drop)=" > "$d/.config"
     grep -q ^CONFIG_P= "$d/.config" || { grep -q ^CONFIG_M=y "$d/.config" && echo CONFIG_P=usr || echo CONFIG_P=bin; } >> "$d/.config"
     exit 0; }
+case "$*" in *" all") ;; *-dirclean*) exit "${FAKE_DIRCLEAN_RC:-0}";; esac
 [ "${FAKE_MAKE_RC:-0}" = 0 ] || exit "$FAKE_MAKE_RC"
 mkdir -p "$out/images" && : > "$out/images/rootfs.cpio"
 for p in PACKAGE_BUSYBOX:busybox UCLIBC:uclibc; do
@@ -940,7 +944,8 @@ class EnsureRootfsTest(unittest.TestCase):
                                 (lambda: self._git(copy, "checkout", "-q", "HEAD~"),
                                  lambda: self._git(copy, "commit", "-qam", "2"))):
             prepare()
-            buildroot.ensure_rootfs(self.ws, force=True)
+            with self.assertLogs("ove", "WARNING"):  # README is no package's
+                buildroot.ensure_rootfs(self.ws, force=True)
             change()
             with self.assertLogs("ove", "WARNING"):
                 buildroot.ensure_rootfs(self.ws)
@@ -978,6 +983,129 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertTrue(all(c[2].startswith(f"-C {copy} O={priv} ") or
                             c[2].startswith(f"-C {copy} menuconfig V=1 O={priv} ")
                             for c in self._calls()))
+
+    def _dev_packages(self, *names, dirs=()):
+        """A recorded dev build of a copy with the given files committed;
+        dirs are the package build dirs that exist."""
+        copy, out = self._dev(), self.root / "output/buildroot-dev/overtos_fdpic"
+        self._touch(copy, *names)
+        self._git(copy, "add", "-A")
+        self._git(copy, "commit", "-qm", "packages")
+        self._dev_build(copy)
+        for name in dirs:
+            (out / "build" / f"{name}-x").mkdir(parents=True)
+        return copy, out
+
+    @staticmethod
+    def _touch(copy, *names):
+        for name in names:
+            path = copy / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as f:
+                f.write("#\n")
+
+    def _dev_build(self, copy, *changes, **env):
+        """Append to the changed files and build: the dirclean goals, the
+        printvars VARS and the warnings."""
+        self._touch(copy, *changes)
+        with mock.patch.dict(os.environ, env), self.assertLogs("ove", "INFO") as logs:
+            buildroot.ensure_rootfs(self.ws, force=True)
+        calls = [c[2] for c in self._calls()]
+        return ([w for c in calls if not c.endswith(" all")
+                 for w in c.split() if w.endswith("-dirclean")],
+                " ".join(c.partition("VARS=")[2] for c in calls if " printvars " in c),
+                [x for x in logs.output if x.startswith("WARNING")])
+
+    def test_dev_build_dircleans_the_changed_packages(self):
+        copy, _ = self._dev_packages(
+            "package/foo/foo.mk", "package/bar/bar.mk", "package/mp/mp.mk",
+            "package/mp/usermod/m/x.c", "package/lua-ove-process/lua-ove-process.mk",
+            "package/hx/hx.mk",
+            dirs=("foo", "host_foo", "bar", "mp", "lua_ove_process", "host_hx"))
+        self.assertEqual(self._dev_build(
+            copy, "package/foo/foo.mk", "package/bar/0001.patch", "package/hx/hx.mk",
+            "package/mp/usermod/m/x.c", "package/lua-ove-process/lua-ove-process.mk",
+            FAKE_UNDEFINED="HX_DIR"),  # a host-only package
+            (["bar-dirclean", "foo-dirclean", "host-foo-dirclean", "host-hx-dirclean",
+              "lua-ove-process-dirclean", "mp-dirclean"],
+             "BAR_DIR HOST_BAR_DIR FOO_DIR HOST_FOO_DIR HX_DIR HOST_HX_DIR "
+             "LUA_OVE_PROCESS_DIR HOST_LUA_OVE_PROCESS_DIR MP_DIR HOST_MP_DIR", []))
+        self.assertEqual(self._dev_build(copy), ([], "", []))
+        # Committed changes count too.
+        self._touch(copy, "package/foo/foo.mk", "package/bar/bar.mk")
+        self._git(copy, "commit", "-qam", "edits")
+        self.assertEqual(self._dev_build(copy)[0],
+                         ["bar-dirclean", "foo-dirclean", "host-foo-dirclean"])
+
+    def test_dev_build_warns_about_other_changes_in_the_copy(self):
+        copy, out = self._dev_packages("package/gcc/gcc.mk", dirs=("gcc", "host_gcc"))
+        for name, warns in (("package/pkg-generic.mk", True), ("Makefile", True),
+                            ("toolchain/x", True), ("package/gcc/x", True),
+                            ("board/x", False), ("configs/x", False), ("fs/x", False),
+                            ("package/Config.in", False), ("package/Config.in.host", False),
+                            ("DEVELOPERS", False), ("support/testing/x", False), ("docs/x", False),
+                            ("package/new/new.mk", False)):
+            with self.subTest(name):
+                goals, _, warnings = self._dev_build(
+                    copy, name, FAKE_UNDEFINED="GCC_DIR HOST_GCC_DIR")
+                self.assertEqual(goals, [])
+                self.assertEqual(warnings, [
+                    "WARNING:ove:Buildroot infrastructure in the dev copy changed "
+                    f"({name}); delete {out} for a clean rebuild"] if warns else [])
+
+    def test_dev_build_compares_with_the_copy_as_last_recorded(self):
+        copy, out = self._dev_packages("package/foo/foo.mk", dirs=("foo",))
+        record = (out / ".ove-copy").read_text()
+        with self.assertRaises(SystemExit):
+            self._dev_build(copy, "package/foo/foo.mk", FAKE_DIRCLEAN_RC="2")
+        self.assertEqual((out / ".ove-copy").read_text(), record)
+        self._calls()
+        # A failed build keeps the dirclean, so reverting it rebuilds again.
+        with self.assertRaises(SystemExit):
+            self._dev_build(copy, "package/foo/foo.mk", FAKE_MAKE_RC="2")
+        self.assertIn("foo-dirclean", "\n".join(c[2] for c in self._calls()))
+        self._git(copy, "checkout", "--", "package/foo/foo.mk")
+        self.assertEqual(self._dev_build(copy)[0], ["foo-dirclean"])
+        for name, change, goals in (
+                ("committed unchanged", lambda: self._git(copy, "commit", "-qam", "x"), []),
+                ("stashed", lambda: self._git(copy, "stash", "-q"), ["foo-dirclean"])):
+            with self.subTest(name):
+                self.assertEqual(self._dev_build(copy, "package/foo/foo.mk")[0],
+                                 ["foo-dirclean"])
+                change()
+                self.assertEqual(self._dev_build(copy)[0], goals)
+
+    def test_dev_record_without_a_comparison(self):
+        buildroot.ensure_rootfs(self.ws)
+        self.assertFalse((self.out / ".ove-copy").exists())
+        copy, out = self._dev(), self.root / "output/buildroot-dev/overtos_fdpic"
+        record, head = out / ".ove-copy", self._git(copy, "rev-parse", "HEAD")
+        mk = "package/foo/foo.mk"
+        self.assertEqual(self._dev_build(copy, mk), ([], "", []))
+        sha = hashlib.sha256((copy / mk).read_bytes()).hexdigest()
+        self.assertEqual(json.loads(record.read_text()), {"head": head, "files": {mk: sha}})
+        record.write_text(json.dumps({"head": "f" * 40, "files": {}}))
+        goals, _, warnings = self._dev_build(copy, mk)
+        self.assertEqual(goals, [])
+        self.assertIn("The dev copy's history changed", warnings[0])
+        self.assertEqual(json.loads(record.read_text())["head"], head)
+
+    def test_a_goal_or_an_editor_records_a_fresh_dev_output(self):
+        copy = self._dev()
+        self._touch(copy, "package/foo/foo.mk")
+        self._git(copy, "add", "-A")
+        self._git(copy, "commit", "-qm", "foo")
+        with self.assertRaises(SystemExit):
+            self._cmd("foo-rebuild")
+        (self.root / "output/buildroot-dev/overtos_fdpic/build/foo-x").mkdir(parents=True)
+        self.assertEqual(self._dev_build(copy, "package/foo/foo.mk")[0], ["foo-dirclean"])
+        # A goal keeps an existing record.
+        self._touch(copy, "package/foo/foo.mk")
+        with self.assertRaises(SystemExit):
+            self._cmd("foo-rebuild")
+        self.assertEqual(self._dev_build(copy)[0], ["foo-dirclean"])
+        self._edit("$a BR2_C=1")
+        self.assertTrue((self.root / "ws/build/buildroot-dev/overtos_fdpic/.ove-copy").is_file())
 
     def test_modify_refuses_a_copy_that_is_not_a_clone(self):
         self._git(self.root, "init", "-q")
