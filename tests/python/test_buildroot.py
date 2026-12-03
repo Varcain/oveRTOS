@@ -7,6 +7,7 @@
 """Check how ove drives Buildroot to build the Linux personality rootfs."""
 
 import contextlib
+import hashlib
 import io
 import itertools
 import os
@@ -95,13 +96,14 @@ class EnsureRootfsTest(unittest.TestCase):
         (src / "configs/overtos_fdpic_defconfig").write_text("BR2_A=y\nBR2_B=y\n")
         return src
 
-    def _yaml(self, name, *lines):
+    def _yaml(self, name, *lines, **kconfig):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(yaml.safe_dump({"buildroot_defconfig": list(lines)}))
+        path.write_text(yaml.safe_dump({"buildroot_defconfig": list(lines),
+                                        "buildroot_kconfig": kconfig}))
 
-    def _ws_config(self, *lines):
-        path = self.root / "ws/buildroot.config"
+    def _ws_config(self, *lines, name="buildroot.config"):
+        path = self.root / "ws" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(f"{line}\n" for line in lines))
 
@@ -254,7 +256,8 @@ class EnsureRootfsTest(unittest.TestCase):
     def test_malformed_layer_is_an_error(self):
         (self.root / "app").mkdir()
         for text in ("buildroot_defconfig: BR2_A=y\n",
-                     "buildroot_defconfig:\n  - # BR2_A is not set\n"):
+                     "buildroot_defconfig:\n  - # BR2_A is not set\n",
+                     "buildroot_defconfig:\n  - FOO=1\n"):
             (self.root / "app/app.yaml").write_text(text)
             with self.subTest(text=text):
                 with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
@@ -445,7 +448,7 @@ class EnsureRootfsTest(unittest.TestCase):
         for why, words in (
                 (f"regenerates the defconfig from the layers; use 'make {menu}",
                  ("savedefconfig", "update-defconfig")),
-                ("shared pinned Buildroot tree; point the package's config file",
+                ("shared pinned Buildroot tree; set BusyBox and uClibc options",
                  ("busybox-update-config", "linux-update-defconfig")),
                 ("shared pinned Buildroot tree\n", ("release", ".checkpackageignore")),
                 ("runs alone", ("menuconfig", "nconfig", "xconfig", "gconfig")),
@@ -496,7 +499,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual((self.root / "ws/buildroot.config").read_text(),
                          "# Workspace Buildroot customizations (from menuconfig)\n"
                          "# Regenerate with: make buildroot-menuconfig\nBR2_C=1\n")
-        self.assertEqual(buildroot._workspace_lines(self.ws), ["BR2_C=1"])
+        self.assertEqual(buildroot._layers(self.ws)["workspace"], ["BR2_C=1"])
         args = self._args().replace(str(self.out), str(self.private))
         defconfig = f"-C {self.src} {args} BR2_DEFCONFIG={self.private}/ove_defconfig defconfig"
         self.assertEqual([c[2] for c in self._calls()],
@@ -511,7 +514,7 @@ class EnsureRootfsTest(unittest.TestCase):
     def test_editor_keeps_lines_and_a_full_revert_removes_them(self):
         self._ws_config("BR2_D=1")
         self._edit("s/^BR2_B=y/BR2_B=2/")
-        self.assertEqual(buildroot._workspace_lines(self.ws), ["BR2_B=2", "BR2_D=1"])
+        self.assertEqual(buildroot._layers(self.ws)["workspace"], ["BR2_B=2", "BR2_D=1"])
         self.assertEqual(len(self._calls()), 4)
         out = self._edit("s/^BR2_B=2/BR2_B=y/; /^BR2_D=/d")
         self.assertIn("All changes reverted", out)
@@ -519,7 +522,7 @@ class EnsureRootfsTest(unittest.TestCase):
 
     def test_editor_saves_a_default_the_next_configure_would_change(self):
         out = self._edit("$a BR2_M=y")
-        self.assertEqual(buildroot._workspace_lines(self.ws), ["BR2_M=y", "BR2_P=bin"])
+        self.assertEqual(buildroot._layers(self.ws)["workspace"], ["BR2_M=y", "BR2_P=bin"])
         self.assertIn("2 options changed", out)
         self.assertIn("The first build", out)
         self.assertEqual(len(self._calls()), 4)
@@ -550,6 +553,114 @@ class EnsureRootfsTest(unittest.TestCase):
             self._edit("$a BR2_C=1", rc=3)
         self.assertEqual(exit_.exception.code, 3)
         self._gone()
+
+    def _fragments(self, out):
+        """The package fragment files in out, and the BR2_ lines listing them."""
+        files = {f.name: f.read_text() for f in out.glob("ove_*.config")}
+        listed = [x for x in (out / "ove_defconfig").read_text().splitlines()
+                  if "_CONFIG_FRAGMENT_FILES=" in x]
+        return files, listed
+
+    def _listed(self, out, pkg):
+        symbol = dict(busybox="BR2_PACKAGE_BUSYBOX", uclibc="BR2_UCLIBC")[pkg]
+        paths = " ".join(f"{out}/ove_{pkg}_{x}.config" for x in ("board", "app", "workspace"))
+        return f'{symbol}_CONFIG_FRAGMENT_FILES="{paths}"'
+
+    def test_package_lines_go_to_one_fragment_per_layer(self):
+        buildroot.ensure_rootfs(self.ws)
+        self.assertEqual((self.out / "ove_defconfig").read_text(), "BR2_A=y\nBR2_B=y\n")
+        self.assertEqual(self._fragments(self.out), ({}, []))
+        self._yaml("brd/board.yaml", busybox=["CONFIG_A=y"])
+        self._yaml("app/app.yaml", "BR2_C=1", busybox=["# CONFIG_A is not set"],
+                   uclibc=["UCLIBC_HAS_IPV6=y"])
+        buildroot.ensure_rootfs(self.ws)
+        out = self.root / "output/buildroot/overtos_fdpic-brd-app"
+        files, listed = self._fragments(out)
+        self.assertEqual(files, {
+            "ove_busybox_board.config": "CONFIG_A=y\n",
+            "ove_busybox_app.config": "# CONFIG_A is not set\n",
+            "ove_busybox_workspace.config": "", "ove_uclibc_board.config": "",
+            "ove_uclibc_app.config": "UCLIBC_HAS_IPV6=y\n", "ove_uclibc_workspace.config": ""})
+        self.assertEqual(listed, [self._listed(out, "busybox"), self._listed(out, "uclibc")])
+        self.assertEqual((out / "ove_defconfig").read_text().splitlines()[-2:], listed)
+
+    def test_fragments_are_written_only_when_they_change(self):
+        self._yaml("app/app.yaml", busybox=["CONFIG_A=y"], uclibc=["UCLIBC_X=y"])
+        buildroot.ensure_rootfs(self.ws)
+        out = Path(self.app_image).parents[1]
+        for f in out.glob("ove_*.config"):
+            os.utime(f, ns=(1, 1))
+        buildroot.ensure_rootfs(self.ws, force=True)
+        self._yaml("app/app.yaml", busybox=["CONFIG_A=y"], uclibc=["UCLIBC_X=n"])
+        buildroot.ensure_rootfs(self.ws, force=True)
+        self.assertEqual({f.name for f in out.glob("ove_*.config")
+                          if f.stat().st_mtime_ns != 1}, {"ove_uclibc_app.config"})
+
+    def test_fragments_stay_listed_once_an_output_had_package_lines(self):
+        self._ws_config("BR2_E=1")
+        self._ws_config("CONFIG_A=y", name="busybox.config")
+        buildroot.ensure_rootfs(self.ws)
+        listed = [self._listed(self.private, "busybox")]
+        for change in (lambda: self._ws_config(name="busybox.config"),
+                       lambda: (self.root / "ws/busybox.config").unlink()):
+            change()
+            buildroot.ensure_rootfs(self.ws, force=True)
+            self.assertEqual(self._fragments(self.private), (dict.fromkeys(
+                (f"ove_busybox_{x}.config" for x in ("board", "app", "workspace")), ""), listed))
+
+    def test_package_lines_choose_the_output(self):
+        self._yaml("app/app.yaml", uclibc=["UCLIBC_X=y"])
+        self.assertEqual(buildroot.rootfs_path(self.ws), self.app_image)
+        for name in ("busybox.config", "uclibc.config"):
+            with self.subTest(name):
+                self._ws_config(name=name)
+                self.assertEqual(buildroot.rootfs_path(self.ws),
+                                 str(self.private / "images/rootfs.cpio"))
+                (self.root / "ws" / name).unlink()
+
+    def test_digest_covers_package_lines_only_when_there_are_some(self):
+        args = (self.ws, str(self.src), "v9", str(self.root / "modules/lxp/include/uapi"))
+        self._yaml("app/app.yaml", "BR2_C=1")
+        self._ws_config(name="busybox.config")
+        old = hashlib.sha256(b"BR2_A=y\nBR2_B=y\n" + repr(
+            ({"board": [], "app": ["BR2_C=1"]}, "v9")).encode()).hexdigest()
+        self.assertEqual(buildroot._inputs_digest(*args), old)
+        self._ws_config("CONFIG_A=y", name="busybox.config")
+        self.assertNotEqual(buildroot._inputs_digest(*args), old)
+
+    def test_malformed_package_lines_are_errors(self):
+        for kconfig, error in (
+                ({"glibc": []}, "app/app.yaml: buildroot_kconfig: unknown package glibc"),
+                ({"busybox": "CONFIG_A=y"}, "buildroot_kconfig.busybox must be a list"),
+                ({"busybox": ["A=y"]}, "buildroot_kconfig.busybox: not a valid line: A=y")):
+            self._yaml("app/app.yaml", **kconfig)
+            with self.subTest(error), self.assertLogs("ove", "ERROR") as logs, \
+                    self.assertRaises(SystemExit):
+                buildroot.profile(self.ws)
+            self.assertIn(error, "\n".join(logs.output))
+        (self.root / "app/app.yaml").unlink()
+        self._ws_config("# fine", "BR2_X=y", name="busybox.config")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("ws/busybox.config:2: not a BusyBox line: BR2_X=y", "\n".join(logs.output))
+
+    def test_a_user_fragment_line_is_overridden_and_fails_the_check(self):
+        self._yaml("app/app.yaml", 'BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="/x"',
+                   busybox=["CONFIG_A=y"])
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES", "\n".join(logs.output))
+        self.assertEqual(len(self._calls()), 1)
+
+    def test_editor_keeps_an_output_a_package_file_needs(self):
+        self._ws_config("CONFIG_A=y", name="busybox.config")
+        buildroot.ensure_rootfs(self.ws)
+        (self.private / "marker").touch()
+        self.assertIn("No changes made.", self._edit(""))
+        self._edit("$a BR2_C=1")
+        self.assertIn("All changes reverted", self._edit("/^BR2_C=/d"))
+        self.assertFalse((self.root / "ws/buildroot.config").exists())
+        self.assertTrue((self.private / "marker").exists())
 
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)

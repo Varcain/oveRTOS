@@ -106,6 +106,21 @@
       "items": { "type": "string", "pattern": "^(BR2_\\w+=.*|# BR2_\\w+ is not set|# ove:optional)$" },
       "description": "Buildroot BR2_ lines layered over the board's lines when this app builds a Linux rootfs."
     },
+    "buildroot_kconfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "busybox": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(CONFIG_\\w+=.*|# CONFIG_\\w+ is not set|# ove:optional)$" }
+        },
+        "uclibc": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(\\w+=.*|# \\w+ is not set|# ove:optional)$" }
+        }
+      },
+      "description": "BusyBox (CONFIG_) and uClibc-ng kconfig lines, layered over the board's lines when this app builds a Linux rootfs."
+    },
     "incompatible_boards": {
       "type": "array",
       "items": { "type": "string" },

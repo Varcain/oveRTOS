@@ -47,6 +47,17 @@ class TreeBoardsTest(unittest.TestCase):
             with self.subTest(schema=name), self.assertRaises(jsonschema.ValidationError):
                 jsonschema.validate(["FOO=1"], item)
 
+    def test_buildroot_kconfig_items_are_package_lines(self):
+        for name in ("board_schema.json", "app_schema.json"):
+            with open(os.path.join(TREE, "config", "schemas", name)) as f:
+                item = json.load(f)["properties"]["buildroot_kconfig"]
+            jsonschema.validate({"busybox": ["CONFIG_A=y", "# CONFIG_B is not set"],
+                                 "uclibc": ["UCLIBC_HAS_IPV6=y", "# ove:optional"]}, item)
+            for bad in ({"busybox": ["A=y"]}, {"uclibc": ["A = y"]}, {"glibc": []}):
+                with self.subTest(schema=name, bad=bad), \
+                        self.assertRaises(jsonschema.ValidationError):
+                    jsonschema.validate(bad, item)
+
     def test_declared_engines_match_board_directories(self):
         for board in _boards():
             for rtos in RTOSES:

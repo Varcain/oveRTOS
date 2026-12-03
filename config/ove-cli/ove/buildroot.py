@@ -35,44 +35,85 @@ def base(ws):
     return "overtos_fdpic"
 
 
-def _lines(yaml_dir, name):
-    """The buildroot_defconfig lines of <yaml_dir>/<name>; exits if malformed."""
+def _load(yaml_dir, name):
+    """<yaml_dir>/<name> and its data; empty when there is none."""
     if not yaml_dir:
-        return []
+        return None, {}
     path = os.path.join(yaml_dir, name)
     try:
         with open(path) as f:
-            lines = (yaml.safe_load(f) or {}).get("buildroot_defconfig", [])
+            return path, yaml.safe_load(f) or {}
     except FileNotFoundError:
-        return []
+        return path, {}
+
+
+def _checked(path, key, lines, pattern):
+    """lines, after checking they are strings that fullmatch pattern."""
     if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
-        logger.error(f"{path}: buildroot_defconfig must be a list of strings "
+        logger.error(f"{path}: {key} must be a list of strings "
                      "(quote the '# ...' items)")
         sys.exit(1)
+    for item in lines:
+        if not pattern.fullmatch(item):
+            logger.error(f"{path}: {key}: not a valid line: {item}")
+            sys.exit(1)
     return lines
-
-
-def _workspace_config(ws):
-    return os.path.join(ws.workspace_dir, "buildroot.config")
 
 
 # A buildroot.config line, as the buildroot_defconfig schema allows.
 _LINE = re.compile(r"BR2_\w+=.*|# BR2_\w+ is not set|# ove:optional")
 
+# The kconfig packages a layer can configure: the BR2_ symbol listing their
+# fragment files, their line pattern and name.
+_Package = collections.namedtuple("_Package", "fragments line name")
+_PACKAGES = {
+    "busybox": _Package("BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES", re.compile(
+        r"CONFIG_\w+=.*|# CONFIG_\w+ is not set|# ove:optional"), "BusyBox"),
+    "uclibc": _Package("BR2_UCLIBC_CONFIG_FRAGMENT_FILES", re.compile(
+        r"\w+=.*|# \w+ is not set|# ove:optional"), "uClibc"),
+}
 
-def _workspace_lines(ws):
-    """The lines of buildroot.config; exits on one that is not a BR2_ line."""
-    path, lines = _workspace_config(ws), []
+
+def _lines(yaml_dir, name):
+    """The buildroot_defconfig lines of <yaml_dir>/<name>; exits if malformed."""
+    path, data = _load(yaml_dir, name)
+    return _checked(path, "buildroot_defconfig",
+                    data.get("buildroot_defconfig", []), _LINE)
+
+
+def _kconfig_lines(yaml_dir, name):
+    """Per package, the buildroot_kconfig lines of <yaml_dir>/<name>."""
+    path, data = _load(yaml_dir, name)
+    packages = data.get("buildroot_kconfig", {})
+    if not isinstance(packages, dict):
+        logger.error(f"{path}: buildroot_kconfig must map packages to lines")
+        sys.exit(1)
+    for key in packages.keys() - _PACKAGES.keys():
+        logger.error(f"{path}: buildroot_kconfig: unknown package {key} "
+                     f"(known: {', '.join(_PACKAGES)})")
+        sys.exit(1)
+    return {pkg: _checked(path, f"buildroot_kconfig.{pkg}",
+                          packages.get(pkg, []), p.line)
+            for pkg, p in _PACKAGES.items()}
+
+
+def _workspace_config(ws, name="buildroot.config"):
+    return os.path.join(ws.workspace_dir, name)
+
+
+def _workspace_lines(path, pattern=_LINE, what="BR2_"):
+    """The lines of a workspace config file; exits on a non-matching one."""
+    lines = []
     try:
         with open(path) as f:
             text = f.read().splitlines()
     except FileNotFoundError:
         return []
     for number, line in enumerate(map(str.strip, text), 1):
-        if _LINE.fullmatch(line):
+        if pattern.fullmatch(line):
             lines.append(line)
         elif line and not line.startswith("#"):
-            logger.error(f"{path}:{number}: not a BR2_ line: {line}")
+            logger.error(f"{path}:{number}: not a {what} line: {line}")
             sys.exit(1)
     return lines
 
@@ -81,17 +122,33 @@ def _layers(ws):
     """The board, app and workspace (buildroot.config) lines, in that order."""
     return {"board": _lines(ws.board_dir, "board.yaml"),
             "app": _lines(ws.app_dir, "app.yaml"),
-            "workspace": _workspace_lines(ws)}
+            "workspace": _workspace_lines(_workspace_config(ws))}
+
+
+def _kconfig_layers(ws):
+    """Per package, its board, app and workspace (<pkg>.config) lines."""
+    board = _kconfig_lines(ws.board_dir, "board.yaml")
+    app = _kconfig_lines(ws.app_dir, "app.yaml")
+    return {pkg: {"board": board[pkg], "app": app[pkg],
+                  "workspace": _workspace_lines(_workspace_config(ws, f"{pkg}.config"),
+                                                p.line, p.name)}
+            for pkg, p in _PACKAGES.items()}
 
 
 def profile(ws):
     """The shared output's name: the base, then a contributing board and app."""
-    layers, name = _layers(ws), base(ws)
-    if layers["board"]:
+    layers, kconfig, name = _layers(ws), _kconfig_layers(ws), base(ws)
+    if layers["board"] or any(k["board"] for k in kconfig.values()):
         name += f"-{ws.board_name}"
-    if layers["app"]:
+    if layers["app"] or any(k["app"] for k in kconfig.values()):
         name += f"-{ws.app_name}"
     return name
+
+
+def _customised(ws):
+    """Whether the workspace has a config file of its own (even an empty one)."""
+    return any(os.path.isfile(_workspace_config(ws, name))
+               for name in ("buildroot.config", *(f"{p}.config" for p in _PACKAGES)))
 
 
 def _private(ws):
@@ -99,8 +156,8 @@ def _private(ws):
 
 
 def _output(ws):
-    """A workspace with buildroot.config builds in its own output, per ABI."""
-    if os.path.isfile(_workspace_config(ws)):
+    """A customised workspace builds in its own output, per ABI."""
+    if _customised(ws):
         return _private(ws)
     return os.path.abspath(os.path.join(ws.output_dir, "buildroot", profile(ws)))
 
@@ -125,6 +182,10 @@ def _inputs_digest(ws, src, lvgl_tag, uapi):
     # An empty workspace layer is left out: uncustomised digests stay as
     # they were before the layer existed.
     layers = {k: v for k, v in _layers(ws).items() if v or k != "workspace"}
+    # Package layers likewise count only once some package has lines.
+    kconfig = _kconfig_layers(ws)
+    if any(any(k.values()) for k in kconfig.values()):
+        layers["kconfig"] = kconfig
     digest.update(repr((layers, lvgl_tag)).encode())
     for root, dirs, files in os.walk(uapi):
         dirs.sort()
@@ -144,9 +205,9 @@ _REFUSED = (
     (("savedefconfig", "update-defconfig"),
      "ove regenerates the defconfig from the layers" + _EDIT_HINT),
     (("*-update-config", "*-update-defconfig"),
-     "it would write into the shared pinned Buildroot tree; point the "
-     "package's config file option (such as BR2_PACKAGE_BUSYBOX_CONFIG) at "
-     "an absolute path of your own in buildroot.config or buildroot_defconfig"),
+     "it would write into the shared pinned Buildroot tree; set BusyBox and "
+     "uClibc options in buildroot_kconfig (board.yaml or app.yaml) or in the "
+     "workspace's busybox.config or uclibc.config"),
     (("release", ".checkpackageignore"),
      "it would write into the shared pinned Buildroot tree"),
     (("config", "oldconfig", "defconfig", "*_defconfig", "randconfig",
@@ -203,8 +264,40 @@ def _locked(out, sha):
         yield
 
 
+def _write_changed(path, text):
+    """Write text to path unless it holds it already, keeping its mtime."""
+    with contextlib.suppress(FileNotFoundError), open(path) as f:
+        if f.read() == text:
+            return
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def _fragments(ws, out):
+    """Write each package's layers to fragment files; the BR2_ lines listing them.
+
+    Buildroot reconfigures and rebuilds a package whose fragment changed, so
+    a file is written only when its content does. Removing a fragment would
+    not revert the package's .config, so once an output has had a package's
+    lines, its files stay listed, empty when the lines are gone.
+    """
+    lines = []
+    for pkg, layers in _kconfig_layers(ws).items():
+        paths = [os.path.join(out, f"ove_{pkg}_{layer}.config") for layer in layers]
+        if not (any(layers.values()) or os.path.isfile(paths[0])):
+            continue
+        for path, layer in zip(paths, layers.values()):
+            _write_changed(path, "".join(f"{x}\n" for x in layer))
+        lines.append(f'{_PACKAGES[pkg].fragments}="{" ".join(paths)}"\n')
+    return lines
+
+
 def _configure(ws, src, out, args, env, layers):
-    """Merge layers over a copy of the base defconfig and run defconfig."""
+    """Merge layers over a copy of the base defconfig and run defconfig.
+
+    The package fragments are listed last, by ove, and not returned among
+    the layer files whose lines must land.
+    """
     merged = os.path.join(out, "ove_defconfig")
     shutil.copyfile(os.path.join(src, "configs", f"{base(ws)}_defconfig"), merged)
     files = []
@@ -213,6 +306,12 @@ def _configure(ws, src, out, args, env, layers):
         with open(files[-1], "w") as f:
             f.writelines(f"{line}\n" for line in lines)
         apply_defconfig_overlay(merged, files[-1], prefix="BR2_")
+    fragments = _fragments(ws, out)
+    if fragments:
+        overlay = os.path.join(out, "ove_fragments_defconfig")
+        with open(overlay, "w") as f:
+            f.writelines(fragments)
+        apply_defconfig_overlay(merged, overlay, prefix="BR2_")
     if subprocess.run(["make", "-C", src, *args, f"BR2_DEFCONFIG={merged}",
                        "defconfig"], env=env).returncode:
         logger.error(f"Buildroot defconfig failed for {out}")
@@ -246,11 +345,13 @@ def ensure_rootfs(ws, force=False, words=()):
             if _read(inputs) != digest:
                 logger.warning(
                     f"{image} may be out of date: its buildroot_defconfig "
-                    "lines, buildroot.config, LVGL or LXP uapi headers "
+                    "or buildroot_kconfig lines, buildroot.config, "
+                    "busybox.config, uclibc.config, LVGL or LXP uapi headers "
                     "changed or were never recorded.\nove build does not "
                     "rebuild it; run 'ove buildroot'. If the change affects "
                     "packages already built (their options, or a library "
-                    f"they can use) or removes packages, delete {out} first.")
+                    "they can use; a uClibc change can affect every package) "
+                    f"or removes packages, delete {out} first.")
             return image
 
         layers = _configure(ws, src, out, args, env, _layers(ws))
@@ -295,7 +396,7 @@ def edit_config(ws, editor, variables):
     It runs in the workspace's private output. The board and app layers give
     the reference .config, buildroot.config is applied over it, and a save
     replaces buildroot.config with the difference from the reference. The
-    private output is removed when no buildroot.config remains.
+    private output is removed when no workspace config file remains.
     """
     path, priv = _workspace_config(ws), _private(ws)
     sha, src, _, args, env = _setup(ws, priv)
@@ -327,8 +428,8 @@ def edit_config(ws, editor, variables):
             if not lines:
                 if os.path.isfile(path):
                     os.unlink(path)
-                print("All changes reverted to the shared configuration. "
-                      "buildroot.config removed.")
+                print("All changes reverted to the board and app "
+                      "configuration. buildroot.config removed.")
                 return
             shutil.copyfile(config, saved)
             # The editor keeps values that defconfig would re-derive from the
@@ -352,7 +453,7 @@ def edit_config(ws, editor, variables):
                   + ("" if built else " The first build of a customised "
                      "workspace is a full build."))
         finally:
-            if not os.path.isfile(path):
+            if not _customised(ws):
                 shutil.rmtree(priv, ignore_errors=True)
                 with contextlib.suppress(OSError):
                     os.unlink(priv + ".lock")
