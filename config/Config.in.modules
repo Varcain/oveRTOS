@@ -134,15 +134,15 @@ config OVE_LINUX_ROOTFS_EXTERNAL
       Derived storage-mode contract for a rootfs staged at the configured
       physical address instead of linked into the firmware as a fixture.
 
-config OVE_LINUX_QEMU_PSRAM_64M
-    bool "64 MiB of PSRAM (ove's patched QEMU)"
+config OVE_LINUX_QEMU_PSRAM_128M
+    bool "128 MiB of PSRAM (ove's patched QEMU)"
     depends on OVE_LINUX && OVE_BOARD_QEMU_MPS2_AN500 && OVE_RTOS_FREERTOS && !OVE_SIM_WEB
     help
-      Run on 64 MiB of AN500 PSRAM instead of the board's 16 MiB: a 32 MiB
-      rootfs window and a 32 MiB guest pool with larger per-process pools,
-      for guests such as Qt. Stock QEMU refuses this size, so 'ove run'
-      builds and uses the native QEMU from 'ove ensure-toolchain
-      qemu-native'. Real AN500 hardware has 16 MiB.
+      Run on 128 MiB of AN500 PSRAM instead of the board's 16 MiB: a 64 MiB
+      rootfs window and a 64 MiB guest pool with 8 MiB per process, for
+      guests such as Qt. Stock QEMU refuses this size, so 'ove run' builds
+      and uses the native QEMU from 'ove ensure-toolchain qemu-native'.
+      Real AN500 hardware has 16 MiB.
 
 config OVE_LINUX_ROOTFS_BASE
     hex
@@ -160,19 +160,19 @@ config OVE_LINUX_ROOTFS_SIZE
     hex
     depends on OVE_LINUX
     default 0x01000000 if OVE_LINUX_ROOTFS_QSPI
-    default 0x02000000 if OVE_LINUX_QEMU_PSRAM_64M
+    default 0x04000000 if OVE_LINUX_QEMU_PSRAM_128M
     default 0x00800000 if OVE_BOARD_QEMU_MPS2_AN500
     default 0x00800000 if OVE_BOARD_QEMU_MPS2_AN521
     default 0
     help
       Generated usable extent of the externally staged rootfs. The AN500 and
       AN521 split their 16 MiB block 8 MiB rootfs / 8 MiB guest pool on every
-      engine (one PMSAv7 region); OVE_LINUX_QEMU_PSRAM_64M splits 64 MiB
-      32 / 32. A larger image is trimmed to fit at run time.
+      engine (one PMSAv7 region); OVE_LINUX_QEMU_PSRAM_128M splits 128 MiB
+      64 / 64. A larger image is trimmed to fit at run time.
 
 config OVE_LINUX_ROOTFS_FILE_CAPACITY
     int
-    default 1024 if OVE_LINUX_QEMU_PSRAM_64M
+    default 1024 if OVE_LINUX_QEMU_PSRAM_128M
     default 512
     range 1 4096
     depends on OVE_LINUX
@@ -183,7 +183,7 @@ config OVE_LINUX_ROOTFS_FILE_CAPACITY
 config OVE_LINUX_ROOTFS_NAME_CAPACITY
     int
     default 12288 if OVE_BOARD_STM32F746G_DISCO && OVE_RTOS_NUTTX
-    default 65536 if OVE_LINUX_QEMU_PSRAM_64M
+    default 65536 if OVE_LINUX_QEMU_PSRAM_128M
     default 15360
     range 1024 1048576
     depends on OVE_LINUX
@@ -198,7 +198,7 @@ config OVE_LINUX_GUEST_POOL_BASE
     hex
     depends on OVE_LINUX
     default 0xc0100000 if OVE_BOARD_STM32F746G_DISCO && OVE_RTOS_NUTTX
-    default 0x62000000 if OVE_LINUX_QEMU_PSRAM_64M
+    default 0x64000000 if OVE_LINUX_QEMU_PSRAM_128M
     default 0x60800000 if OVE_BOARD_QEMU_MPS2_AN500
     default 0x80800000 if OVE_BOARD_QEMU_MPS2_AN521
     default 0
@@ -210,7 +210,7 @@ config OVE_LINUX_GUEST_POOL_SIZE
     hex
     depends on OVE_LINUX
     default 0x00700000 if OVE_BOARD_STM32F746G_DISCO && OVE_RTOS_NUTTX
-    default 0x02000000 if OVE_LINUX_QEMU_PSRAM_64M
+    default 0x04000000 if OVE_LINUX_QEMU_PSRAM_128M
     default 0x00800000 if OVE_BOARD_QEMU_MPS2_AN500
     default 0x00800000 if OVE_BOARD_QEMU_MPS2_AN521
     default 0

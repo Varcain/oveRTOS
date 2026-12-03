@@ -16,8 +16,8 @@ MEMORY
 {
     FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 4M
     RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 4M
-    /* 16 MiB on the board; CONFIG_OVE_LINUX_QEMU_PSRAM_64M runs on 64 MiB. */
-    PSRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 64M
+    /* 16 MiB on the board; CONFIG_OVE_LINUX_QEMU_PSRAM_128M runs on 128 MiB. */
+    PSRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 128M
 }
 
 ENTRY(Reset_Handler)
@@ -177,7 +177,7 @@ SECTIONS
      * deliberately NOT reserved as an ELF section: a NOLOAD reservation still emits a PT_LOAD
      * program header spanning 0x60000000, which QEMU then flags as a ROM region overlapping the
      * -device-loader cpio. Instead the FDPIC program pools are placed at
-     * CONFIG_OVE_LINUX_GUEST_POOL_BASE (0x60800000, the top 8 MiB, or 0x62000000 with 64 MiB of
+     * CONFIG_OVE_LINUX_GUEST_POOL_BASE (0x60800000, the top 8 MiB, or 0x64000000 with 128 MiB of
      * PSRAM; the build passes it as __ove_lxp_pool_base), leaving the rootfs window below it as
      * unclaimed ELF address space that QEMU fills. The guest gets an unprivileged-RX MPU window
      * over that rootfs window. */
