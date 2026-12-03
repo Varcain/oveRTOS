@@ -91,7 +91,7 @@ menuconfig: $(VENV_STAMP)
 	@$(OVE) menuconfig
 
 # Linux personality rootfs: make buildroot, or any Buildroot target in the
-# workspace's output (make buildroot-busybox-menuconfig); VAR=value passes on.
+# workspace's output (make buildroot-busybox-rebuild); VAR=value passes on.
 # The shell re-reads the values, so pass plain ones only; use
 # 'ove buildroot <target> VAR=...' for values with shell characters.
 # Defined before %_defconfig so that buildroot-<x>_defconfig reaches ove.

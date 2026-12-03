@@ -64,14 +64,15 @@ def _checked(path, key, lines, pattern):
 _LINE = re.compile(r"BR2_\w+=.*|# BR2_\w+ is not set|# ove:optional")
 
 # The kconfig packages a layer can configure: the BR2_ symbol listing their
-# fragment files, their line pattern, name and symbol prefix.
-_Package = collections.namedtuple("_Package", "fragments line name prefix")
+# fragment files, their line pattern, name, symbol prefix and editors.
+_Package = collections.namedtuple("_Package", "fragments line name prefix editors")
 _PACKAGES = {
     "busybox": _Package("BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES", re.compile(
         r"CONFIG_\w+=.*|# CONFIG_\w+ is not set|# ove:optional"), "BusyBox",
-        "CONFIG_"),
+        "CONFIG_", ("menuconfig", "xconfig", "gconfig")),
     "uclibc": _Package("BR2_UCLIBC_CONFIG_FRAGMENT_FILES", re.compile(
-        r"\w+=.*|# \w+ is not set|# ove:optional"), "uClibc", ""),
+        r"\w+=.*|# \w+ is not set|# ove:optional"), "uClibc", "",
+        ("menuconfig", "nconfig")),
 }
 
 
@@ -208,7 +209,9 @@ _REFUSED = (
     (("*-update-config", "*-update-defconfig"),
      "it would write into the shared pinned Buildroot tree; set BusyBox and "
      "uClibc options in buildroot_kconfig (board.yaml or app.yaml) or in the "
-     "workspace's busybox.config or uclibc.config"),
+     "workspace's busybox.config or uclibc.config, which 'make "
+     "buildroot-busybox-menuconfig' and 'make buildroot-uclibc-menuconfig' "
+     "save"),
     (("release", ".checkpackageignore"),
      "it would write into the shared pinned Buildroot tree"),
     (("config", "oldconfig", "defconfig", "*_defconfig", "randconfig",
@@ -216,8 +219,11 @@ _REFUSED = (
       "allyespackageconfig", "allnopackageconfig"),
      "its changes would be lost at the next configure" + _EDIT_HINT),
 )
-# Editors whose saved changes become the workspace's buildroot.config.
+# Editors whose saved changes become the workspace's buildroot.config, and
+# package editors (busybox-menuconfig, ...) whose changes become <pkg>.config.
 _EDITORS = ("menuconfig", "nconfig", "xconfig", "gconfig")
+_PACKAGE_EDITORS = tuple(f"{pkg}-{editor}" for pkg, p in _PACKAGES.items()
+                         for editor in p.editors)
 
 
 def _setup(ws, out):
@@ -326,13 +332,8 @@ def _configure(ws, src, out, args, env, layers):
     return files
 
 
-def _check_packages(ws, src, out, args, env):
-    """Fail when a package's .config did not take its requested lines."""
-    from .build import _check_config_landed
-    pkgs = {pkg: layers for pkg, layers in _kconfig_layers(ws).items()
-            if any(layers.values())}
-    if not pkgs:
-        return
+def _package_dirs(src, out, args, env, pkgs):
+    """The packages' build directories, from one Buildroot printvars."""
     names = [f"{pkg.upper()}_DIR" for pkg in pkgs]
     run = subprocess.run(["make", "-s", "-C", src, *args, "printvars",
                           f"VARS={' '.join(names)}"],
@@ -341,12 +342,38 @@ def _check_packages(ws, src, out, args, env):
         logger.error(f"Buildroot printvars failed for {out}")
         sys.exit(1)
     dirs = dict(line.partition("=")[::2] for line in run.stdout.splitlines())
-    for (pkg, layers), name in zip(pkgs.items(), names):
-        p, pkg_dir = _PACKAGES[pkg], dirs.get(name, "")
-        config = os.path.join(pkg_dir, ".config")
+    return [dirs.get(name, "") for name in names]
+
+
+def _stage(src, pkg_dir, args, env):
+    """Run a package's kconfig stage: merge its fragments, then the fixups.
+
+    Its merge stamp is removed first, so the merge always runs, as
+    defconfig does for buildroot.config.
+    """
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(pkg_dir, ".stamp_dotconfig"))
+    target = os.path.join(pkg_dir, ".stamp_kconfig_fixup_done")
+    run = subprocess.run(["make", "-C", src, *args, target], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if run.returncode:
+        tail = "".join(collections.deque(run.stdout.splitlines(True), 20))
+        logger.error(f"Buildroot {target} failed:\n{tail}")
+        sys.exit(1)
+
+
+def _check_packages(ws, src, out, args, env):
+    """Fail when a package's .config did not take its requested lines."""
+    from .build import _check_config_landed
+    pkgs = {pkg: layers for pkg, layers in _kconfig_layers(ws).items()
+            if any(layers.values())}
+    if not pkgs:
+        return
+    for (pkg, layers), pkg_dir in zip(pkgs.items(), _package_dirs(src, out, args, env, pkgs)):
+        p, config = _PACKAGES[pkg], os.path.join(pkg_dir, ".config")
         if not (pkg_dir and os.path.isfile(config)):
             logger.error(f"{p.name} has config lines but no .config in "
-                         f"{pkg_dir or name}; is the package enabled?")
+                         f"{pkg_dir or pkg.upper() + '_DIR'}; is the package enabled?")
             sys.exit(1)
         _check_config_landed(p.name, [os.path.join(out, f"ove_{pkg}_{layer}.config")
                                       for layer in layers], config, prefix=p.prefix)
@@ -428,59 +455,106 @@ def ensure_rootfs(ws, force=False, words=()):
     return image
 
 
-def edit_config(ws, editor, variables):
-    """Run a Buildroot configuration editor and keep its changes.
+def _write_lines(path, lines):
+    with open(path, "w") as f:
+        f.writelines(f"{x}\n" for x in lines)
 
-    It runs in the workspace's private output. The board and app layers give
-    the reference .config, buildroot.config is applied over it, and a save
-    replaces buildroot.config with the difference from the reference. The
-    private output is removed when no workspace config file remains.
+
+def edit_config(ws, editor, variables):
+    """Run a configuration editor and keep its changes in a workspace file.
+
+    It runs in the workspace's private output. For Buildroot's own editors
+    the board and app layers give the reference .config, buildroot.config is
+    applied over it, and a save replaces buildroot.config with the
+    difference from the reference. A package editor (busybox-menuconfig,
+    ...) does the same with the package's .config, which Buildroot's kconfig
+    stage makes, and <pkg>.config. The private output is removed when no
+    workspace config file remains.
     """
-    path, priv = _workspace_config(ws), _private(ws)
+    pkg = editor.rpartition("-")[0]
+    p = _PACKAGES.get(pkg)
+    name, prefix = (f"{pkg}.config", p.prefix) if p else ("buildroot.config", "BR2_")
+    path, priv = _workspace_config(ws, name), _private(ws)
     sha, src, _, args, env = _setup(ws, priv)
-    config, ref = os.path.join(priv, ".config"), os.path.join(priv, ".config.ove-ref")
-    saved = os.path.join(priv, ".config.ove-saved")
-    header = (f"# Workspace Buildroot customizations (from {editor})\n"
-              f"# Regenerate with: make buildroot-{editor}\n")
+    ref, before, saved = (os.path.join(priv, f".{name}.ove-{x}")
+                          for x in ("ref", "before", "saved"))
+    header = (f"# Workspace {p.name if p else 'Buildroot'} customizations "
+              f"(from {editor})\n# Regenerate with: make buildroot-{editor}\n")
+    words = [*variables, *args]
     with _locked(priv, sha):
         try:
             layers = _layers(ws)
             workspace = {"workspace": layers.pop("workspace")}
-            _configure(ws, src, priv, args, env, layers)
-            shutil.copyfile(config, ref)
-            # Not checked for landing, so a stale line can be fixed here.
-            if os.path.isfile(path):
+            if p:
                 _configure(ws, src, priv, args, env, {**layers, **workspace})
+                pkg_dir = _package_dirs(src, priv, words, env, [pkg])[0]
+                if not pkg_dir:
+                    logger.error(f"Buildroot printvars gave no {pkg.upper()}_DIR")
+                    sys.exit(1)
+                config = os.path.join(pkg_dir, ".config")
+                # The stage without the workspace's lines gives the reference,
+                # with them the editor's start. The fragment is written
+                # directly and ends as it was, so it gives no uClibc warning.
+                fragment = os.path.join(priv, f"ove_{pkg}_workspace.config")
+                current = _kconfig_layers(ws)[pkg]["workspace"]
+                if current:
+                    _write_lines(fragment, [])
+                try:
+                    _stage(src, pkg_dir, words, env)
+                    shutil.copyfile(config, ref)
+                finally:
+                    if current:
+                        _write_lines(fragment, current)
+                        with contextlib.suppress(FileNotFoundError):
+                            os.unlink(os.path.join(pkg_dir, ".stamp_dotconfig"))
+                if current:
+                    _stage(src, pkg_dir, words, env)
+            else:
+                config = os.path.join(priv, ".config")
+                _configure(ws, src, priv, args, env, layers)
+                shutil.copyfile(config, ref)
+                # Not checked for landing, so a stale line can be fixed here.
+                if os.path.isfile(path):
+                    _configure(ws, src, priv, args, env, {**layers, **workspace})
             with open(os.path.join(priv, ".ove-build"), "w") as f:
                 f.write(sha)
-            before = _read(config)
+            shutil.copyfile(config, before)
             rc = subprocess.run(["make", "-C", src, editor, *variables, *args],
                                 env=env).returncode
             if rc:
                 logger.error(f"Buildroot {editor} exited with code {rc}")
                 sys.exit(rc)
-            if _read(config) == before:
+            # Values, not text: BusyBox's .config has a date line.
+            if config_assignments(before, prefix=prefix) == config_assignments(
+                    config, prefix=prefix):
                 print("No changes made.")
                 return
-            lines = diff_configs(ref, config, prefix="BR2_", header="").splitlines()
+            lines = diff_configs(ref, config, prefix=prefix, header="").splitlines()
             if not lines:
                 if os.path.isfile(path):
                     os.unlink(path)
                 print("All changes reverted to the board and app "
-                      "configuration. buildroot.config removed.")
+                      f"configuration. {name} removed.")
                 return
             shutil.copyfile(config, saved)
-            # The editor keeps values that defconfig would re-derive from the
-            # edited options; save those lines too, so the build matches it.
+            # The editor keeps values that the next configure would re-derive
+            # from the edited options; save those lines too, so the build
+            # matches it.
             for again in (True, False):
                 with open(path, "w") as f:
                     f.write(header + "".join(f"{x}\n" for x in lines))
-                _configure(ws, src, priv, args, env, {**layers, "workspace": lines})
-                extra = diff_configs(config, saved, prefix="BR2_", header="")
+                if not p:
+                    _configure(ws, src, priv, args, env, {**layers, "workspace": lines})
+                else:
+                    if again:  # lists the fragments; any uClibc warning, once
+                        _configure(ws, src, priv, args, env, {**layers, **workspace})
+                    _write_lines(fragment, lines)
+                    _stage(src, pkg_dir, words, env)
+                extra = diff_configs(config, saved, prefix=prefix, header="")
                 if not (extra and again):
                     break
                 lines = sorted(set(lines + extra.splitlines()), key=lambda x: x.lstrip("# "))
-            want, got = (config_assignments(p, prefix="BR2_") for p in (saved, config))
+            want, got = (config_assignments(f, prefix=prefix) for f in (saved, config))
             left = sorted(k for k in want.keys() | got.keys() if want.get(k) != got.get(k))
             if left:
                 logger.warning(f"{path} does not reproduce the saved "
@@ -530,7 +604,7 @@ def cmd_buildroot(args):
             if any(fnmatch.fnmatchcase(word, p) for p in patterns):
                 logger.error(f"ove buildroot refuses '{word}': {why}")
                 sys.exit(1)
-    if set(goals) & set(_EDITORS):
+    if set(goals) & {*_EDITORS, *_PACKAGE_EDITORS}:
         if len(goals) > 1:
             logger.error(f"ove buildroot {' '.join(goals)}: a configuration "
                          "editor runs alone, without other targets")

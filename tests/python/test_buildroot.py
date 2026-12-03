@@ -30,13 +30,20 @@ ROOT = Path(__file__).resolve().parents[2]
 # defconfig writes .config as BR2_DEFCONFIG without the FAKE_DROP symbols,
 # with BR2_P defaulting to "usr" when BR2_M=y and to "bin" otherwise;
 # menuconfig applies the sed script FAKE_MENU_EDIT to .config and exits
-# FAKE_MENU_RC; printvars prints <O>/build/<pkg>-x for each <PKG>_DIR in VARS;
-# the build call makes the image and, unless FAKE_NO_PKG_CONFIG is set, each
-# package's .config there from its listed fragments without the FAKE_DROP
-# symbols. A <PKG>_OVERRIDE_SRCDIR word makes every -x a -custom.
+# FAKE_MENU_RC, and <pkg>-menuconfig does so to the package's .config after
+# rewriting its first (date) line; printvars prints <O>/build/<pkg>-x for each
+# <PKG>_DIR in VARS; <dir>/.stamp_kconfig_fixup_done writes <dir>/.config as
+# a date line, CONFIG_B set as BR2_B is in <O>/.config and the package's
+# listed fragments without the FAKE_DROP symbols, with CONFIG_P defaulting
+# like BR2_P; the build call makes the image and, unless FAKE_NO_PKG_CONFIG
+# is set, each package's .config there from its listed fragments without the
+# FAKE_DROP symbols. A <PKG>_OVERRIDE_SRCDIR word makes every -x a -custom.
 FAKE_MAKE = """#!/bin/sh
 for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";;
-    VARS=*) vars="${a#VARS=}";; *_OVERRIDE_SRCDIR=*) ver=custom;; esac; done
+    VARS=*) vars="${a#VARS=}";; *_OVERRIDE_SRCDIR=*) ver=custom;;
+    busybox-menuconfig|uclibc-menuconfig) edit="${a%-*}";;
+    */.stamp_kconfig_fixup_done) d="${a%/*}";; esac; done
+frags() { sed -n "s/^BR2_$1_CONFIG_FRAGMENT_FILES=\\"\\(.*\\)\\"$/\\1/p" "$out/.config"; }
 mkdir -p "$out"
 [ -n "$PYTHONDONTWRITEBYTECODE" ] || pyc=B
 printf '%s|%s|%s\\n' "$(pwd -P)" "${MAKEFLAGS+F}${MAKELEVEL+L}${MFLAGS+M}$pyc" "$*" >> "$FAKE_MAKE_LOG"
@@ -46,12 +53,19 @@ case "$*" in *" defconfig") grep -vE "^($drop)=" "$defc" > "$out/.config"
     exit 0;; esac
 case "$*" in *" menuconfig "*) [ -z "$FAKE_MENU_EDIT" ] || sed -i "$FAKE_MENU_EDIT" "$out/.config"
     exit "${FAKE_MENU_RC:-0}";; esac
+[ -z "$edit" ] || { sed -i "1s/.*/# $(date +%N)/;$FAKE_MENU_EDIT" "$out/build/$edit-x/.config"
+    exit "${FAKE_MENU_RC:-0}"; }
 case "$*" in *" printvars "*) for v in $vars; do
     echo "$v=$out/build/$(echo "${v%_DIR}" | tr A-Z a-z)-${ver:-x}"; done; exit 0;; esac
+[ -z "$d" ] || { mkdir -p "$d"
+    case "$d" in */uclibc-*) p=UCLIBC;; *) p=PACKAGE_BUSYBOX;; esac
+    { date "+# %s%N"; sed -n "s/^BR2_B=/CONFIG_B=/p" "$out/.config"; cat $(frags $p) </dev/null; } | grep -vE "^($drop)=" > "$d/.config"
+    grep -q ^CONFIG_P= "$d/.config" || { grep -q ^CONFIG_M=y "$d/.config" && echo CONFIG_P=usr || echo CONFIG_P=bin; } >> "$d/.config"
+    exit 0; }
 [ "${FAKE_MAKE_RC:-0}" = 0 ] || exit "$FAKE_MAKE_RC"
 mkdir -p "$out/images" && : > "$out/images/rootfs.cpio"
 for p in PACKAGE_BUSYBOX:busybox UCLIBC:uclibc; do
-    files=$(sed -n "s/^BR2_${p%:*}_CONFIG_FRAGMENT_FILES=\\"\\(.*\\)\\"$/\\1/p" "$out/.config")
+    files=$(frags ${p%:*})
     [ -n "$files" ] && [ -z "$FAKE_NO_PKG_CONFIG" ] || continue
     d="$out/build/${p#*:}-${ver:-x}"
     mkdir -p "$d" && cat $files | grep -vE "^($drop)=" > "$d/.config"
@@ -494,11 +508,11 @@ class EnsureRootfsTest(unittest.TestCase):
                 self.assertIn("CONFIG_OVE_BUILDROOT", "\n".join(logs.output))
                 self.assertEqual(self._calls(), [])
 
-    def _edit(self, sed, rc=0):
-        """Run 'ove buildroot menuconfig V=1' with the given edit; its output."""
+    def _edit(self, sed, rc=0, editor="menuconfig"):
+        """Run 'ove buildroot <editor> V=1' with the given edit; its output."""
         with mock.patch.dict(os.environ, {"FAKE_MENU_EDIT": sed, "FAKE_MENU_RC": str(rc)}), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            self._cmd("menuconfig", "V=1")
+            self._cmd(editor, "V=1")
         return out.getvalue()
 
     def _gone(self):
@@ -747,6 +761,129 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertIn("All changes reverted", self._edit("/^BR2_C=/d"))
         self.assertFalse((self.root / "ws/buildroot.config").exists())
         self.assertTrue((self.private / "marker").exists())
+
+    def _package_calls(self, pkg, *steps):
+        """The make calls of a package editor session, one per step name."""
+        args = self._args().replace(str(self.out), str(self.private))
+        calls = {
+            "defconfig": f"-C {self.src} {args} BR2_DEFCONFIG={self.private}/ove_defconfig "
+                         "defconfig",
+            "printvars": f"-s -C {self.src} V=1 {args} printvars VARS={pkg.upper()}_DIR",
+            "stage": f"-C {self.src} V=1 {args} "
+                     f"{self.private}/build/{pkg}-x/.stamp_kconfig_fixup_done",
+            "editor": f"-C {self.src} {pkg}-menuconfig V=1 {args}"}
+        return [calls[step] for step in steps]
+
+    def test_package_editor_saves_the_delta_in_a_workspace_file(self):
+        self._yaml("app/app.yaml", busybox=["CONFIG_D=1"])
+        out = self._edit("$a CONFIG_C=1", editor="busybox-menuconfig")
+        self.assertIn(f"1 options changed, saved to {self.root}/ws/busybox.config", out)
+        self.assertEqual((self.root / "ws/busybox.config").read_text(),
+                         "# Workspace BusyBox customizations (from busybox-menuconfig)\n"
+                         "# Regenerate with: make buildroot-busybox-menuconfig\nCONFIG_C=1\n")
+        self.assertEqual([c[2] for c in self._calls()], self._package_calls(
+            "busybox", "defconfig", "printvars", "stage", "editor", "defconfig", "stage"))
+        self.assertFalse((self.root / "ws/buildroot.config").exists())
+        self.assertFalse((self.root / "output/buildroot").exists())
+
+    def test_uclibc_editor_saves_lines_without_a_prefix(self):
+        self._edit("$a UCLIBC_Y=y", editor="uclibc-menuconfig")
+        self.assertEqual(buildroot._kconfig_layers(self.ws)["uclibc"]["workspace"],
+                         ["UCLIBC_Y=y"])
+        self.assertIn("(from uclibc-menuconfig)", (self.root / "ws/uclibc.config").read_text())
+
+    def test_package_editor_without_changes_leaves_nothing(self):
+        # The editor rewrites the date line, as BusyBox's does.
+        self.assertIn("No changes made.", self._edit("", editor="busybox-menuconfig"))
+        self.assertEqual(len(self._calls()), 4)
+        self._gone()
+        self.assertFalse((self.root / "ws/busybox.config").exists())
+
+    def test_package_editor_keeps_lines_and_a_full_revert_removes_them(self):
+        self._ws_config("CONFIG_D=1", name="busybox.config")
+        self._edit("s/^CONFIG_B=y/CONFIG_B=2/", editor="busybox-menuconfig")
+        self.assertEqual(buildroot._kconfig_layers(self.ws)["busybox"]["workspace"],
+                         ["CONFIG_B=2", "CONFIG_D=1"])
+        self.assertEqual([c[2] for c in self._calls()], self._package_calls(
+            "busybox", "defconfig", "printvars", "stage", "stage", "editor", "defconfig",
+            "stage"))
+        out = self._edit("s/^CONFIG_B=2/CONFIG_B=y/; /^CONFIG_D=/d", editor="busybox-menuconfig")
+        self.assertIn("All changes reverted to the board and app configuration. "
+                      "busybox.config removed.", out)
+        self._gone()
+        self.assertFalse((self.root / "ws/busybox.config").exists())
+
+    def test_package_editor_saves_a_default_the_stage_would_change(self):
+        out = self._edit("$a CONFIG_M=y", editor="busybox-menuconfig")
+        self.assertEqual(buildroot._kconfig_layers(self.ws)["busybox"]["workspace"],
+                         ["CONFIG_M=y", "CONFIG_P=bin"])
+        self.assertIn("2 options changed", out)
+        self.assertEqual([c[2] for c in self._calls()][-3:],
+                         self._package_calls("busybox", "defconfig", "stage", "stage"))
+
+    def test_package_editor_applies_buildroot_config_throughout(self):
+        self._ws_config("BR2_B=2")
+        self._edit("$a CONFIG_C=1", editor="busybox-menuconfig")
+        self.assertEqual(buildroot._kconfig_layers(self.ws)["busybox"]["workspace"],
+                         ["CONFIG_C=1"])
+
+    def test_a_failed_reference_stage_restores_the_fragment(self):
+        self._ws_config("UCLIBC_X=y", name="uclibc.config")
+        buildroot.ensure_rootfs(self.ws)
+        fragment = self.private / "ove_uclibc_workspace.config"
+        stamp = self.private / "build/uclibc-x/.stamp_dotconfig"
+        stamp.touch()
+
+        def fail(*_):
+            self.assertEqual(fragment.read_text(), "")
+            raise SystemExit(1)
+        with mock.patch.object(buildroot, "_stage", fail), self.assertRaises(SystemExit):
+            self._edit("", editor="uclibc-menuconfig")
+        self.assertEqual(fragment.read_text(), "UCLIBC_X=y\n")
+        self.assertFalse(stamp.exists())  # so the next merge runs
+        with self.assertNoLogs("ove", "WARNING"):
+            buildroot.ensure_rootfs(self.ws, force=True)
+
+    def test_a_failed_stage_logs_its_output_tail(self):
+        self._script(self.root / "bin/make", "#!/bin/sh\nseq 30; echo bad-merge >&2; exit 2\n")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot._stage(str(self.src), str(self.root / "b"), [], os.environ)
+        out = "\n".join(logs.output)
+        self.assertIn(f"Buildroot {self.root}/b/.stamp_kconfig_fixup_done failed:\n12\n", out)
+        self.assertIn("30\nbad-merge", out)
+        self.assertNotIn("\n11\n", out)
+
+    def test_package_editors_run_alone_and_edit_a_workspace_file(self):
+        for word in ("busybox-menuconfig", "busybox-xconfig", "busybox-gconfig",
+                     "uclibc-menuconfig", "uclibc-nconfig"):
+            with self.subTest(word):
+                with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+                    self._cmd("printvars", word)
+                self.assertIn("runs alone", "\n".join(logs.output))
+                with mock.patch.object(buildroot, "edit_config") as edit:
+                    self._cmd(word, "V=1")
+                edit.assert_called_once_with(self.ws, word, ["V=1"])
+                self.assertEqual(self._calls(), [])
+        with mock.patch.object(buildroot, "edit_config") as edit, \
+                self.assertRaises(SystemExit) as exit_:
+            self._cmd("uclibc-xconfig")
+        self.assertEqual(exit_.exception.code, 0)
+        edit.assert_not_called()
+        self.assertTrue(self._calls()[-1][2].startswith(f"-C {self.src} uclibc-xconfig "))
+
+    def test_uclibc_editor_warns_once_and_only_on_a_save(self):
+        self._ws_config("UCLIBC_X=y", name="uclibc.config")
+        buildroot.ensure_rootfs(self.ws)
+        with self.assertNoLogs("ove", "WARNING"):
+            self.assertIn("No changes made.", self._edit("", editor="uclibc-menuconfig"))
+        # The add-back pass runs too, and the warning is still given once.
+        with self.assertLogs("ove", "WARNING") as logs:
+            self.assertIn("3 options changed", self._edit("$a CONFIG_M=y",
+                                                          editor="uclibc-menuconfig"))
+        self.assertEqual(logs.output, [
+            f"WARNING:ove:The uClibc configuration changed; packages already built keep "
+            f"the old C library. Delete {self.private} for a clean rebuild "
+            "(about 15-20 minutes)."])
 
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)
