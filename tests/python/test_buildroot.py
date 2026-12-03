@@ -23,6 +23,7 @@ import yaml
 
 from ove import buildroot
 from ove.utils import rev_hash
+from ove.workspace import find_ove_dir
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -86,7 +87,8 @@ class EnsureRootfsTest(unittest.TestCase):
                                   board_dir=str(root / "brd"), board_name="brd",
                                   app_dir=str(root / "app"), app_name="app",
                                   workspace_dir=str(root / "ws"),
-                                  build_dir=str(root / "ws/build"))
+                                  build_dir=str(root / "ws/build"),
+                                  require_config=lambda: None)
         self.lvgl = root / "dl" / f"lvgl-{rev_hash('v9')}"
         self.lvgl.mkdir(parents=True)
         (root / "modules/lxp/include/uapi").mkdir(parents=True)
@@ -100,7 +102,8 @@ class EnsureRootfsTest(unittest.TestCase):
                     "FAKE_MAKE_LOG": str(self.log),
                     "MAKEFLAGS": "j4", "MAKELEVEL": "1", "MFLAGS": "-j4"}),
                 mock.patch.object(buildroot, "load_manifest", lambda _: {
-                    "tools": {"buildroot": {"version": self.sha}},
+                    "tools": {"buildroot": {"version": self.sha, "branch": "lxp",
+                                            "url": "https://github.com/Varcain/buildroot.git"}},
                     "libraries": {"lvgl": {"version": self.lvgl_tag}}})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -109,6 +112,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.stamp, self.marker = self.out / ".ove-build", self.out / "marker"
         self.app_image = str(root / "output/buildroot/overtos_fdpic-app/images/rootfs.cpio")
         self.private = root / "ws/build/buildroot/overtos_fdpic"
+        self.switch = root / "output/buildroot-dev/.ove-dev"
 
     @staticmethod
     def _script(path, text):
@@ -389,12 +393,11 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual((hard / "ove_defconfig").read_text(), "BR2_HARD=y\nBR2_E=1\n")
         self.assertTrue(os.path.isfile(soft))
 
-    def _cmd(self, *targets, key=False, **config):
+    def _cmd(self, *targets, key=False, modify=False, reset=False, **config):
         self.ws.config = {"CONFIG_OVE_LINUX": True, **config}
-        self.ws.require_config = lambda: None
         with mock.patch.object(buildroot, "Workspace", lambda: self.ws):
-            buildroot.cmd_buildroot(SimpleNamespace(targets=list(targets),
-                                                    cache_key=key))
+            buildroot.cmd_buildroot(SimpleNamespace(targets=list(targets), cache_key=key,
+                                                    modify=modify, reset=reset))
 
     def _key(self, *targets, **config):
         """What 'ove buildroot --cache-key' prints."""
@@ -472,9 +475,9 @@ class EnsureRootfsTest(unittest.TestCase):
         for why, words in (
                 (f"regenerates the defconfig from the layers; use 'make {menu}",
                  ("savedefconfig", "update-defconfig")),
-                ("shared pinned Buildroot tree; set BusyBox and uClibc options",
+                ("the Buildroot source tree; set BusyBox and uClibc options",
                  ("busybox-update-config", "linux-update-defconfig")),
-                ("shared pinned Buildroot tree\n", ("release", ".checkpackageignore")),
+                ("the Buildroot source tree\n", ("release", ".checkpackageignore")),
                 ("runs alone", ("menuconfig", "nconfig", "xconfig", "gconfig")),
                 (f"lost at the next configure; use 'make {menu}", (
                     "config", "oldconfig", "defconfig", "qemu_defconfig", "randconfig",
@@ -879,12 +882,177 @@ class EnsureRootfsTest(unittest.TestCase):
             f"the old C library. Delete {self.private} for a clean rebuild "
             "(about 15-20 minutes)."])
 
+    def _git(self, cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "commit.gpgsign=false", "-C", str(cwd), *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def _dev(self):
+        """A committed copy in buildroot-dev, with the dev switch on."""
+        copy = self.root / "buildroot-dev"
+        shutil.copytree(self.src, copy)
+        (copy / ".gitignore").write_text("/output*\n")
+        (copy / "README").write_text("1")
+        self._git(copy, "init", "-q")
+        self._git(copy, "add", "-A")
+        self._git(copy, "commit", "-qm", "base")
+        self.switch.parent.mkdir(parents=True, exist_ok=True)
+        self.switch.touch()
+        return copy
+
+    def test_dev_mode_builds_the_copy_into_its_own_output(self):
+        buildroot.ensure_rootfs(self.ws)
+        self.marker.touch()
+        copy = self._dev()
+        shutil.rmtree(self.src)
+        self._calls()
+        dev = self.root / "output/buildroot-dev/overtos_fdpic"
+        with self.assertLogs("ove", "INFO") as logs:
+            self.assertEqual(buildroot.ensure_rootfs(self.ws), str(dev / "images/rootfs.cpio"))
+        self.assertIn(f"from the dev copy {copy}", "\n".join(logs.output))
+        self.assertEqual([c[2].split()[:3] for c in self._calls()],
+                         [["-C", str(copy), f"O={dev}"]] * 2)
+        self.assertEqual((dev / ".ove-build").read_text(), "dev")
+        self.assertTrue(self.marker.exists())
+
+    def test_changes_to_the_dev_copy_warn(self):
+        copy = self._dev()
+        buildroot.ensure_rootfs(self.ws)
+        readme = copy / "README"
+        for name, change, warns in (
+                ("tracked edit", lambda: readme.write_text("2"), True),
+                ("untracked file", lambda: (copy / "new").touch(), True),
+                ("deletion", readme.unlink, True),
+                ("staged change", lambda: (readme.write_text("2"),
+                                           self._git(copy, "add", "README")), True),
+                ("ignored file", lambda: (copy / "output-x").touch(), False)):
+            with self.subTest(name):
+                change()
+                with (self.assertLogs if warns else self.assertNoLogs)("ove", "WARNING"):
+                    buildroot.ensure_rootfs(self.ws)
+                self._git(copy, "reset", "-q", "--hard")
+                self._git(copy, "clean", "-qfdx")
+                with self.assertNoLogs("ove", "WARNING"):
+                    buildroot.ensure_rootfs(self.ws)
+        self.assertEqual(len(self._calls()), 2)
+        # The same status with other content, then a clean tree at another HEAD.
+        for change, prepare in ((lambda: readme.write_text("3"), lambda: readme.write_text("2")),
+                                (lambda: self._git(copy, "checkout", "-q", "HEAD~"),
+                                 lambda: self._git(copy, "commit", "-qam", "2"))):
+            prepare()
+            buildroot.ensure_rootfs(self.ws, force=True)
+            change()
+            with self.assertLogs("ove", "WARNING"):
+                buildroot.ensure_rootfs(self.ws)
+
+    def test_the_output_path_not_the_switch_picks_the_source(self):
+        out = buildroot._output(self.ws)
+        copy = self._dev()
+        dev = buildroot._output(self.ws)
+        self.assertEqual(buildroot._setup(self.ws, out)[:2], (self.sha, str(self.src)))
+        self.switch.unlink()
+        self.assertEqual(buildroot._setup(self.ws, dev)[:2], ("dev", str(copy)))
+
+    def test_reset_gives_the_pinned_image_back_and_dev_mode_has_no_key(self):
+        key = self._key()
+        image = buildroot.ensure_rootfs(self.ws)
+        self._dev()
+        buildroot.ensure_rootfs(self.ws)
+        self._calls()
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as exit_:
+            self._key()
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("run 'ove buildroot --reset' first", "\n".join(logs.output))
+        self.switch.unlink()
+        self.assertEqual(buildroot.ensure_rootfs(self.ws), image)
+        self.assertEqual(self._key(), key)
+        self.assertEqual(self._calls(), [])
+
+    def test_dev_mode_private_output(self):
+        self._ws_config("BR2_E=1")
+        copy = self._dev()
+        priv = self.root / "ws/build/buildroot-dev/overtos_fdpic"
+        self.assertEqual(buildroot.ensure_rootfs(self.ws), str(priv / "images/rootfs.cpio"))
+        self.assertEqual((priv / ".ove-build").read_text(), "dev")
+        self._edit("$a BR2_C=1")
+        self.assertTrue(all(c[2].startswith(f"-C {copy} O={priv} ") or
+                            c[2].startswith(f"-C {copy} menuconfig V=1 O={priv} ")
+                            for c in self._calls()))
+
+    def test_modify_refuses_a_copy_that_is_not_a_clone(self):
+        self._git(self.root, "init", "-q")
+        self._git(self.root, "remote", "add", "origin", "x")
+        (self.root / "buildroot-dev").mkdir()
+        with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit) as exit_:
+            self._cmd(modify=True)
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertFalse(self.switch.exists())
+
+    def test_modify_clones_the_pin_once_and_reset_keeps_it(self):
+        url, work, bare = ("https://github.com/Varcain/buildroot.git",
+                           self.root / "fork", self.root / "fork.git")
+        self._git(self.root, "init", "-q", "-b", "lxp", str(work))
+        for text in ("1", "2"):
+            (work / "a").write_text(text)
+            self._git(work, "add", "a")
+            self._git(work, "commit", "-qm", text)
+        self.sha = self._git(work, "rev-parse", "HEAD~")
+        self._git(self.root, "clone", "-q", "--bare", str(work), str(bare))
+        copy, kept = self.root / "buildroot-dev", self.root / "output/buildroot-dev/p"
+        self.ws.require_config = mock.Mock(side_effect=AssertionError)
+
+        def run(src=bare, **flag):
+            with mock.patch.dict(os.environ, {
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{src}.insteadOf",
+                    "GIT_CONFIG_VALUE_0": url, "GIT_ALLOW_PROTOCOL": "file"}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self._cmd(**flag)
+            return out.getvalue()
+        self.assertIn("run 'ove build'", run(modify=True))
+        self.assertEqual(self._git(copy, "rev-parse", "HEAD"), self.sha)
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "lxp")
+        self.assertEqual(self._git(copy, "config", "remote.origin.url"), url)
+        self.assertEqual(self._git(copy, "config", "remote.origin.pushurl"),
+                         "git@github.com:Varcain/buildroot.git")
+        self.assertTrue(self.switch.exists())
+        self._git(copy, "checkout", "-q", "--orphan", "other")
+        self._git(copy, "commit", "-qm", "no pin")
+        with self.assertLogs("ove", "WARNING") as logs:
+            run(modify=True)
+        self.assertIn(f"HEAD does not contain the pin {self.sha[:8]}", logs.output[0])
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "other")
+        kept.mkdir()
+        self.assertIn(str(copy), run(reset=True))
+        self.assertFalse(self.switch.exists())
+        self.assertTrue(kept.is_dir())
+        self.assertIn("dev mode is off", run(reset=True))
+        shutil.rmtree(copy)
+        with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
+            run(src=self.root / "missing", modify=True)
+        self.assertFalse(self.switch.exists())
+        self.assertEqual(sorted(p.name for p in self.root.glob("buildroot-dev*")), [])
+
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)
         with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
             buildroot.ensure_rootfs(self.ws)
         self.assertIn("ove download", "\n".join(logs.output))
         self.assertEqual(self._calls(), [])
+
+
+class FindOveDirTest(unittest.TestCase):
+    def test_a_buildroot_tree_inside_the_repo_is_not_its_root(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        nested = root / "buildroot-dev/package/x"
+        nested.mkdir(parents=True)
+        for path in (root / "Config.in", root / "manifest.yaml",
+                     root / "buildroot-dev/Config.in", nested / "Config.in"):
+            path.touch()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(nested)
+        self.assertEqual(find_ove_dir(), str(root))
 
 
 @unittest.skipUnless(shutil.which("make"), "make is not available")

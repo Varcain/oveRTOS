@@ -49,6 +49,10 @@ target/
 .config.old
 dl/
 output/
+# The editable Buildroot fork copy (ove buildroot --modify); ignored so
+# lint and format never walk into it
+/buildroot-dev/
+/buildroot-dev.part/
 defconfig
 .venv/
 .venv-docs/

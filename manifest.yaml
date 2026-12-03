@@ -43,7 +43,8 @@ tools:
 
   # The Buildroot fork that builds the Linux personality rootfs; `ove download`
   # fetches this commit shallow into dl/buildroot-<hash> for CONFIG_OVE_LINUX
-  # workspaces.  Code ignores `branch`; it records where pins come from.
+  # workspaces.  `branch` records where pins come from; `ove buildroot --modify`
+  # clones it into buildroot-dev/ for working on the fork.
   buildroot:
     url: "https://github.com/Varcain/buildroot.git"
     branch: "lxp"

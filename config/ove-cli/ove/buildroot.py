@@ -4,7 +4,8 @@
 #
 # This file is part of oveRTOS.
 
-"""Build the Linux personality rootfs from the pinned Buildroot fork."""
+"""Build the Linux personality rootfs from the pinned Buildroot fork,
+or from its editable copy in buildroot-dev/ (dev mode)."""
 
 import collections
 import contextlib
@@ -153,15 +154,28 @@ def _customised(ws):
                for name in ("buildroot.config", *(f"{p}.config" for p in _PACKAGES)))
 
 
+def _switch(ws):
+    """The file that turns dev mode on: builds use the buildroot-dev/ copy."""
+    return os.path.join(ws.output_dir, "buildroot-dev", ".ove-dev")
+
+
+def _tree(ws):
+    return "buildroot-dev" if os.path.isfile(_switch(ws)) else "buildroot"
+
+
+def _is_dev(out):
+    return os.path.basename(os.path.dirname(out)) == "buildroot-dev"
+
+
 def _private(ws):
-    return os.path.abspath(os.path.join(ws.build_dir, "buildroot", base(ws)))
+    return os.path.abspath(os.path.join(ws.build_dir, _tree(ws), base(ws)))
 
 
 def _output(ws):
     """A customised workspace builds in its own output, per ABI."""
     if _customised(ws):
         return _private(ws)
-    return os.path.abspath(os.path.join(ws.output_dir, "buildroot", profile(ws)))
+    return os.path.abspath(os.path.join(ws.output_dir, _tree(ws), profile(ws)))
 
 
 def rootfs_path(ws):
@@ -176,8 +190,36 @@ def _read(path):
         return ""
 
 
-def _inputs_digest(ws, src, lvgl_tag, uapi):
-    """A sha256 over the base defconfig, the layers, LVGL pin and uapi files."""
+def _git(src, *args):
+    run = subprocess.run(["git", "-C", src, *args], capture_output=True)
+    if run.returncode:
+        logger.error(f"git {' '.join(args)} failed in {src}:\n"
+                     f"{run.stderr.decode(errors='replace')}")
+        sys.exit(1)
+    return run.stdout
+
+
+def _copy_state(src, digest):
+    """Add the dev copy's HEAD, status and changed or untracked files."""
+    # No index.lock, so the developer's own git commands never collide.
+    status = _git(src, "--no-optional-locks", "status", "-z", "--porcelain",
+                  "--no-renames", "--untracked-files=all")
+    digest.update(_git(src, "rev-parse", "HEAD") + status)
+    for entry in filter(None, status.split(b"\0")):
+        path = os.path.join(src, os.fsdecode(entry[3:]))
+        if os.path.islink(path):
+            data = os.fsencode(os.readlink(path))
+        elif os.path.isfile(path):
+            with open(path, "rb") as f:
+                data = f.read()
+        else:
+            continue  # deleted
+        digest.update(f"{len(data)}\0".encode() + data)
+
+
+def _inputs_digest(ws, src, lvgl_tag, uapi, dev=False):
+    """A sha256 over the base defconfig, the layers, LVGL pin and uapi files,
+    and in dev mode the copy's state."""
     digest = hashlib.sha256()
     with open(os.path.join(src, "configs", f"{base(ws)}_defconfig"), "rb") as f:
         digest.update(f.read())
@@ -197,6 +239,8 @@ def _inputs_digest(ws, src, lvgl_tag, uapi):
                 data = f.read()
             digest.update(f"{os.path.relpath(path, uapi)}\0{len(data)}\0".encode())
             digest.update(data)
+    if dev:
+        _copy_state(src, digest)
     return digest.hexdigest()
 
 
@@ -207,13 +251,13 @@ _REFUSED = (
     (("savedefconfig", "update-defconfig"),
      "ove regenerates the defconfig from the layers" + _EDIT_HINT),
     (("*-update-config", "*-update-defconfig"),
-     "it would write into the shared pinned Buildroot tree; set BusyBox and "
+     "it would write into the Buildroot source tree; set BusyBox and "
      "uClibc options in buildroot_kconfig (board.yaml or app.yaml) or in the "
      "workspace's busybox.config or uclibc.config, which 'make "
      "buildroot-busybox-menuconfig' and 'make buildroot-uclibc-menuconfig' "
      "save"),
     (("release", ".checkpackageignore"),
-     "it would write into the shared pinned Buildroot tree"),
+     "it would write into the Buildroot source tree"),
     (("config", "oldconfig", "defconfig", "*_defconfig", "randconfig",
       "allyesconfig", "allnoconfig", "alldefconfig", "randpackageconfig",
       "allyespackageconfig", "allnopackageconfig"),
@@ -227,19 +271,30 @@ _PACKAGE_EDITORS = tuple(f"{pkg}-{editor}" for pkg, p in _PACKAGES.items()
 
 
 def _setup(ws, out):
-    """The pin, source tree, inputs digest, make variables and env for out."""
+    """The pin, source tree, inputs digest, make variables and env for out.
+
+    A dev output (under buildroot-dev) builds from the dev copy and is
+    stamped "dev"; the path decides, so a toggled switch cannot mix them.
+    """
     manifest = load_manifest(ws.ove_dir)
-    sha = get_component(manifest, "tools", "buildroot", "version") or ""
     lvgl_tag = get_component(manifest, "libraries", "lvgl", "version") or ""
-    src = hashed_dir(ws.dl_dir, "buildroot", sha)[0]
+    dev = _is_dev(out)
+    if dev:
+        sha, src = "dev", os.path.join(ws.ove_dir, "buildroot-dev")
+        hint = "run 'ove buildroot --modify' (or --reset)"
+    else:
+        sha = get_component(manifest, "tools", "buildroot", "version") or ""
+        src, hint = hashed_dir(ws.dl_dir, "buildroot", sha)[0], "run 'ove download'"
     lvgl = hashed_dir(ws.dl_dir, "lvgl", lvgl_tag)[0]
     uapi = os.path.join(ws.ove_dir, "modules", "lxp", "include", "uapi")
-    for path, hint in ((src, "run 'ove download'"),
+    for path, hint in ((src, hint),
                        (lvgl, "run 'ove download'"),
                        (uapi, "run 'git submodule update --init modules/lxp'")):
         if not os.path.isdir(path):
             logger.error(f"{path} not found: {hint}")
             sys.exit(1)
+    if dev:
+        logger.info(f"Buildroot dev mode: building from {src}")
     args = [f"O={out}",
             f"BR2_DL_DIR={os.path.join(ws.dl_dir, 'br2-downloads')}",
             f"OVERTOS_LVBENCH_SITE={lvgl}", f"OVERTOS_LVBENCH_LXP_UAPI={uapi}"]
@@ -248,7 +303,7 @@ def _setup(ws, out):
            if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS")}
     # Python helpers such as graph-depends must not write into the source.
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return sha, src, _inputs_digest(ws, src, lvgl_tag, uapi), args, env
+    return sha, src, _inputs_digest(ws, src, lvgl_tag, uapi, dev), args, env
 
 
 @contextlib.contextmanager
@@ -380,7 +435,8 @@ def _check_packages(ws, src, out, args, env):
 
 
 def ensure_rootfs(ws, force=False, words=()):
-    """Build the workspace's rootfs unless it exists for the pinned revision.
+    """Build the workspace's rootfs unless it exists for the pinned revision
+    (or, in dev mode, the dev copy).
 
     A different pin wipes the output first. The board, app and workspace
     layers are applied over a copy of the base defconfig and must land in
@@ -407,7 +463,8 @@ def ensure_rootfs(ws, force=False, words=()):
                 logger.warning(
                     f"{image} may be out of date: its buildroot_defconfig "
                     "or buildroot_kconfig lines, buildroot.config, "
-                    "busybox.config, uclibc.config, LVGL or LXP uapi headers "
+                    "busybox.config, uclibc.config, LVGL or LXP uapi headers"
+                    f"{' or the dev copy ' + src if sha == 'dev' else ''} "
                     "changed or were never recorded.\nove build does not "
                     "rebuild it; run 'ove buildroot'. If the change affects "
                     "packages already built (their options, or a library "
@@ -425,8 +482,9 @@ def ensure_rootfs(ws, force=False, words=()):
             # ove's variables come last, so they win over the user's.
             sys.exit(subprocess.run(["make", "-C", src, *words, *args],
                                     env=env).returncode)
-        logger.info(f"Building Buildroot {out} at {sha[:8]}, this takes a "
-                    f"while (log: {log})")
+        at = f"from the dev copy {src}" if sha == "dev" else f"at {sha[:8]}"
+        logger.info(f"Building Buildroot {out} {at}, this takes a while "
+                    f"(log: {log})")
         # Until this build passes its checks, the image is out of date.
         with contextlib.suppress(FileNotFoundError):
             os.unlink(inputs)
@@ -572,9 +630,70 @@ def edit_config(ws, editor, variables):
                     os.rmdir(os.path.dirname(priv))  # only if no other ABI's output
 
 
+def modify(ws):
+    """Clone the fork at the pin into buildroot-dev/ (once); dev mode on."""
+    manifest = load_manifest(ws.ove_dir)
+    url, branch, pin = (get_component(manifest, "tools", "buildroot", key)
+                        for key in ("url", "branch", "version"))
+    copy = os.path.join(ws.ove_dir, "buildroot-dev")
+    if os.path.isdir(copy):
+        top = subprocess.run(["git", "-C", copy, "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True).stdout.strip()
+        if top != os.path.realpath(copy):
+            logger.error(f"{copy} is not a git clone; move it away and rerun")
+            sys.exit(1)
+        if subprocess.run(["git", "-C", copy, "merge-base", "--is-ancestor", pin,
+                           "HEAD"], capture_output=True).returncode:
+            logger.warning(f"{copy}: HEAD does not contain the pin {pin[:8]}")
+    else:
+        part, ssh = copy + ".part", re.sub(r"^https://([^/]+)/", r"git@\1:", url)
+        shutil.rmtree(part, ignore_errors=True)
+        steps = [["clone", "--no-checkout", "--branch", branch, url, part],
+                 ["-C", part, "fetch", "-q", "origin", pin],
+                 ["-C", part, "checkout", "-q", "-B", branch, pin]]
+        if ssh != url:
+            steps.append(["-C", part, "remote", "set-url", "--push", "origin", ssh])
+        for step in steps:
+            # The clone's progress and errors go straight to the terminal.
+            run = subprocess.run(["git", *step], text=True, stderr=None
+                                 if step[0] == "clone" else subprocess.PIPE)
+            if run.returncode:
+                shutil.rmtree(part, ignore_errors=True)
+                logger.error(f"git {' '.join(step)} failed\n{run.stderr or ''}")
+                sys.exit(1)
+        os.rename(part, copy)
+    push = _git(copy, "remote", "get-url", "--push", "origin").decode().strip()
+    os.makedirs(os.path.dirname(_switch(ws)), exist_ok=True)
+    open(_switch(ws), "w").close()
+    print(f"Buildroot dev copy: {copy} (push URL {push}).\nEvery Linux "
+          "workspace now builds its rootfs from it into output/buildroot-dev/ "
+          "(or its build/buildroot-dev/ with its own config files; the first "
+          "build of each profile is a full one, about 15 minutes and 9 GB); "
+          "run 'ove build'.")
+
+
+def reset(ws):
+    """Switch dev mode off; the copy and the dev outputs stay."""
+    try:
+        os.unlink(_switch(ws))
+    except FileNotFoundError:
+        print("Buildroot dev mode is off.")
+    kept = [d for d in (os.path.join(ws.ove_dir, "buildroot-dev"),
+                        os.path.dirname(_switch(ws))) if os.path.isdir(d)]
+    print(f"Building from the pinned Buildroot fork; kept: {', '.join(kept) or 'nothing'} "
+          "(and <workspace>/build/buildroot-dev/ in workspaces with their own "
+          "config files). Run 'ove build' to stage the pinned rootfs.")
+
+
 def cmd_buildroot(args):
     """CLI entry point for 'ove buildroot'."""
     ws = Workspace()
+    if args.modify or args.reset:
+        if args.targets:
+            logger.error("ove buildroot --modify and --reset take no targets")
+            sys.exit(1)
+        (modify if args.modify else reset)(ws)
+        return
     ws.require_config()
     if not get_bool(ws.config, "CONFIG_OVE_LINUX"):
         logger.error("ove buildroot needs a Linux personality workspace "
@@ -585,6 +704,10 @@ def cmd_buildroot(args):
             logger.error("ove buildroot --cache-key takes no targets")
             sys.exit(1)
         out = _output(ws)
+        if _is_dev(out):
+            logger.error("ove buildroot --cache-key describes the pinned build; "
+                         "run 'ove buildroot --reset' first")
+            sys.exit(1)
         sha, _, digest, _, _ = _setup(ws, out)
         print(f"{os.path.basename(out)}-{sha}-{digest}")
         return

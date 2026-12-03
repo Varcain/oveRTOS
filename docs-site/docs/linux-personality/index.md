@@ -113,8 +113,9 @@ The guest userspace comes from the pinned Buildroot fork (`manifest.yaml`
 built elsewhere instead. See [Configure](../getting-started/configure.md) for
 the Buildroot layers and `make buildroot-menuconfig`. Add your own guest
 programs as FDPIC binaries under the fork's `board/overtos/progs/` (see
-`post-build.sh`), as the test programs (`dbgdemo`, `lbench`) are, committed to
-the fork with a pin bump, never in the shared read-only `dl/buildroot` checkout.
+`post-build.sh`), as the test programs (`dbgdemo`, `lbench`) are, never in the
+shared read-only `dl/buildroot` checkout; `ove buildroot --modify` gives an
+editable copy of the fork to work in (see Configure).
 
 ## More
 

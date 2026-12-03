@@ -377,9 +377,8 @@ def discard_unreferenced_source_trees(ove_dir, dl_dir):
         roots.append(current)
     for top, dirs, files in (w for root in roots for w in os.walk(root)):
         # Buildroot outputs, shared or private, are large and hold no records.
-        if (top == output or os.path.basename(top) == "build") \
-                and "buildroot" in dirs:
-            dirs.remove("buildroot")
+        if top == output or os.path.basename(top) == "build":
+            dirs[:] = [d for d in dirs if d not in ("buildroot", "buildroot-dev")]
         if _SOURCE_TREES_RECORD in files:
             with open(os.path.join(top, _SOURCE_TREES_RECORD)) as f:
                 referenced.update(line.strip() for line in f if line.strip())
@@ -1257,8 +1256,9 @@ def _check_rtos_config_drift(ws, config_path):
 def _stage_linux_rootfs(ws, build_rootfs=False):
     """Link <build>/rootfs.cpio to the rootfs every Linux consumer reads.
 
-    OVE_LINUX_ROOTFS names it; otherwise it is the pinned fork's output,
-    which build_rootfs builds first when needed.
+    OVE_LINUX_ROOTFS names it; otherwise it is the output of the pinned fork
+    (or, in dev mode, the dev copy), which build_rootfs builds first when
+    needed.
     """
     from . import buildroot
     from .utils import update_symlink

@@ -14,8 +14,8 @@ TBD page in its place.  The Pages workflow and 'make docs-serve' both go
 through here, so a local preview holds what gets published.
 
 The Linux personality demos boot the rootfs 'ove build' stages, as any
-Linux build does: OVE_LINUX_ROOTFS when set, else the pinned Buildroot
-fork's profile, built on first use.
+Linux build does: OVE_LINUX_ROOTFS when set, else the Buildroot profile
+of the pinned fork (or, in dev mode, the dev copy), built on first use.
 """
 
 import html

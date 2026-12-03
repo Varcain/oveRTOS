@@ -235,7 +235,9 @@ class SharedSourceTreeTest(_GitSourceCase):
         tree = self._shared(ws)
         os.unlink(os.path.join(ws.build_dir, ".ove-source-trees"))
         for profile in (os.path.join(self.root, "output", "buildroot", "p"),
-                        os.path.join(ws.build_dir, "buildroot", "overtos_fdpic")):
+                        os.path.join(self.root, "output", "buildroot-dev", "p"),
+                        os.path.join(ws.build_dir, "buildroot", "overtos_fdpic"),
+                        os.path.join(ws.build_dir, "buildroot-dev", "overtos_fdpic")):
             os.makedirs(os.path.join(profile, "host"))
             os.symlink(".", os.path.join(profile, "host", "usr"))
             self._write(os.path.join(profile, ".ove-source-trees"), f"{tree}\n")

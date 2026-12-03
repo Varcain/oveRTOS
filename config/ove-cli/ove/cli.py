@@ -88,13 +88,21 @@ def main():
     # ── buildroot ──────────────────────────────────────────────────────
     p = sub.add_parser("buildroot",
                        help="Rebuild the Linux personality rootfs from the "
-                            "pinned Buildroot fork")
+                            "pinned Buildroot fork, or from its editable copy "
+                            "in buildroot-dev/ (--modify)")
     p.add_argument("targets", nargs="*",
                    help="Buildroot targets to run in this workspace's output "
                         "(default: build the rootfs)")
-    p.add_argument("--cache-key", action="store_true",
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--cache-key", action="store_true",
                    help="Print <profile>-<pin>-<inputs digest>, a key for "
                         "caching the rootfs, and exit")
+    g.add_argument("--modify", action="store_true",
+                   help="Clone the Buildroot fork into buildroot-dev/ (once) "
+                        "and build every Linux workspace's rootfs from it")
+    g.add_argument("--reset", action="store_true",
+                   help="Build from the pinned fork again (keeps "
+                        "buildroot-dev/ and its outputs)")
 
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs

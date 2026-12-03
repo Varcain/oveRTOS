@@ -30,13 +30,14 @@ def write_app_path(workspace_dir, app_dir):
 def find_ove_dir():
     """Find the oveRTOS root directory.
 
-    Walks up from the current working directory looking for Config.in.
-    Falls back to the directory three levels above this file.
+    Walks up from the current working directory looking for Config.in and
+    manifest.yaml (a Buildroot tree has Config.in files too). Falls back to
+    the directory three levels above this file.
     """
     # Try from cwd upwards
     d = os.getcwd()
     for _ in range(10):
-        if os.path.isfile(os.path.join(d, "Config.in")):
+        if all(os.path.isfile(os.path.join(d, f)) for f in ("Config.in", "manifest.yaml")):
             return d
         parent = os.path.dirname(d)
         if parent == d:
