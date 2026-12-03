@@ -921,76 +921,88 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
-def _qemu_wasm_recipe(ove_dir):
-    """Paths of the files that define how the WebAssembly QEMU is built.
+# What each QEMU kind builds: its script, patch directory and output files.
+_QEMU_KINDS = {
+    "wasm": ("build-qemu-wasm.sh", "qemu-wasm",
+             ("qemu-system-arm.js", "qemu-system-arm.wasm")),
+    "native": ("build-qemu-native.sh", "qemu-native", ("qemu-system-arm",)),
+}
+
+
+def _qemu_recipe(ove_dir, kind):
+    """Paths of the files that define how a QEMU of *kind* is built.
 
     The build script comes first; the device list and the patches follow,
     so a changed patch set builds a new emulator too.
     """
-    recipe_dir = os.path.join(ove_dir, "config", "qemu-wasm")
-    patches = sorted(glob.glob(os.path.join(recipe_dir, "patches", "*.patch")))
-    return (os.path.join(ove_dir, "config", "scripts", "build-qemu-wasm.sh"),
-            os.path.join(recipe_dir, "mps2.mak"), *patches)
+    script, recipe, _ = _QEMU_KINDS[kind]
+    patches = sorted(glob.glob(os.path.join(ove_dir, "config", recipe, "patches",
+                                            "*.patch")))
+    return (os.path.join(ove_dir, "config", "scripts", script),
+            os.path.join(ove_dir, "config", "qemu-wasm", "mps2.mak"), *patches)
 
 
-def qemu_wasm_dir(ove_dir, tools_dir, manifest=None):
-    """Return where the WebAssembly QEMU for this tree lives (built or not).
+def qemu_dir(ove_dir, tools_dir, kind, manifest=None):
+    """Return where the QEMU of *kind* for this tree lives (built or not).
 
     The directory name carries the QEMU version and a short hash of the
     build recipe, so changing either one builds a new emulator instead of
-    reusing a stale binary.  Returns None without a tools.qemu-wasm entry.
+    reusing a stale binary.  Both kinds build the tools.qemu-wasm release;
+    returns None without that entry.
     """
     version = get_component(manifest, "tools", "qemu-wasm", "version")
     if not version:
         return None
     digest = hashlib.sha256()
-    for path in _qemu_wasm_recipe(ove_dir):
+    for path in _qemu_recipe(ove_dir, kind):
         with open(path, "rb") as f:
             digest.update(f.read())
-    return os.path.join(tools_dir, "qemu-wasm",
+    return os.path.join(tools_dir, _QEMU_KINDS[kind][1],
                         f"qemu-{version}-{digest.hexdigest()[:8]}")
 
 
-def qemu_wasm_ready(emulator_dir):
-    """True when *emulator_dir* holds a complete WebAssembly QEMU."""
+def qemu_ready(emulator_dir, kind):
+    """True when *emulator_dir* holds a complete QEMU of *kind*."""
     return bool(emulator_dir) and all(
         os.path.isfile(os.path.join(emulator_dir, name))
-        for name in ("qemu-system-arm.js", "qemu-system-arm.wasm"))
+        for name in _QEMU_KINDS[kind][2])
 
 
-def build_qemu_wasm(ove_dir, dl_dir, tools_dir, manifest=None):
-    """Build the WebAssembly QEMU that runs qemu-mps2 firmware in a browser.
+def build_qemu(ove_dir, dl_dir, tools_dir, kind, manifest=None):
+    """Build a QEMU of *kind*: "wasm" runs qemu-mps2 firmware in a browser,
+    "native" is a qemu-system-arm whose AN500 takes more than 16 MiB of PSRAM.
 
     Layout:
-        <dl_dir>/qemu-<version>.tar.xz                  — cached tarball
-        <tools_dir>/qemu-wasm/qemu-<version>-<recipe>/  — the emulator:
-            qemu-system-arm.js, qemu-system-arm.wasm, SOURCE.txt
-        <tools_dir>/qemu-wasm/work/                     — source and build
-                                                          tree, removed
-                                                          after a good build
+        <dl_dir>/qemu-<version>.tar.xz                    — cached tarball
+        <tools_dir>/qemu-<kind>/qemu-<version>-<recipe>/  — the emulator
+            (wasm: qemu-system-arm.js, .wasm, SOURCE.txt; native:
+            qemu-system-arm)
+        <tools_dir>/qemu-<kind>/work/                     — source and build
+                                                            tree, removed
+                                                            after a good build
 
     Returns the emulator directory on success.  Returns None when the
     manifest has no tools.qemu-wasm entry, the download or its checksum
-    fails, or the build fails — it needs Docker or Podman and several
-    minutes (see config/scripts/build-qemu-wasm.sh).
+    fails, or the build fails (see config/scripts/build-qemu-<kind>.sh; the
+    wasm build needs Docker or Podman and several minutes).
     """
     version = get_component(manifest, "tools", "qemu-wasm", "version")
     url = get_component(manifest, "tools", "qemu-wasm", "url")
     sha256 = get_component(manifest, "tools", "qemu-wasm", "sha256")
     if not version or not url:
-        logger.warning("QEMU-wasm: not in manifest (tools.qemu-wasm) — "
+        logger.warning(f"QEMU-{kind}: not in manifest (tools.qemu-wasm) — "
                        "skipping")
         return None
 
-    out_dir = qemu_wasm_dir(ove_dir, tools_dir, manifest)
-    if qemu_wasm_ready(out_dir):
-        logger.info(f"QEMU-wasm {version}: up to date")
+    out_dir = qemu_dir(ove_dir, tools_dir, kind, manifest)
+    if qemu_ready(out_dir, kind):
+        logger.info(f"QEMU-{kind} {version}: up to date")
         return out_dir
 
     os.makedirs(dl_dir, exist_ok=True)
     tarball = os.path.join(dl_dir, url.rsplit("/", 1)[-1])
     if not os.path.isfile(tarball):
-        logger.info(f"QEMU-wasm {version}: downloading from {url}")
+        logger.info(f"QEMU-{kind} {version}: downloading from {url}")
         try:
             _retry(
                 lambda: urllib.request.urlretrieve(url, tarball,
@@ -1005,21 +1017,24 @@ def build_qemu_wasm(ove_dir, dl_dir, tools_dir, manifest=None):
             return None
 
     if sha256 and _sha256_file(tarball) != sha256:
-        logger.error(f"QEMU-wasm: {tarball} does not match the manifest "
+        logger.error(f"QEMU-{kind}: {tarball} does not match the manifest "
                      "sha256 — delete it to download again")
         return None
 
-    script = _qemu_wasm_recipe(ove_dir)[0]
-    work_dir = os.path.join(tools_dir, "qemu-wasm", "work")
-    logger.info(f"QEMU-wasm {version}: building (this takes several "
-                "minutes; the container image is cached afterwards)")
+    script = _qemu_recipe(ove_dir, kind)[0]
+    work_dir = os.path.join(tools_dir, _QEMU_KINDS[kind][1], "work")
+    hint = (" (this takes several minutes; the container image is cached "
+            "afterwards)" if kind == "wasm" else "")
+    logger.info(f"QEMU-{kind} {version}: building{hint}")
     ret = subprocess.run([script, tarball, work_dir, out_dir])
-    if ret.returncode != 0 or not qemu_wasm_ready(out_dir):
-        logger.warning("QEMU-wasm build failed")
+    if ret.returncode != 0 or not qemu_ready(out_dir, kind):
+        logger.warning(f"QEMU-{kind} build failed")
+        # Leave nothing that a later qemu_ready() could take for a build.
+        shutil.rmtree(out_dir, ignore_errors=True)
         return None
 
     shutil.rmtree(work_dir, ignore_errors=True)
-    logger.info(f"QEMU-wasm {version}: ready at {out_dir}")
+    logger.info(f"QEMU-{kind} {version}: ready at {out_dir}")
     return out_dir
 
 
@@ -1215,8 +1230,10 @@ def cmd_ensure_toolchain(args):
     Workspace-independent — used by `make docs` to fetch a host Zig
     before .config exists, by Zephyr build/test paths to fetch the
     Zephyr SDK, by `make test-renode-*` to grab the Renode emulator on
-    demand, and to build the WebAssembly QEMU for the browser demos.
-    Supported names: `zig`, `zephyr-sdk`, `renode`, `qemu-wasm`.
+    demand, and to build the WebAssembly QEMU for the browser demos or
+    the native QEMU whose AN500 takes more than 16 MiB of PSRAM.
+    Supported names: `zig`, `zephyr-sdk`, `renode`, `qemu-wasm`,
+    `qemu-native`.
     """
     ws = Workspace()
     manifest = load_manifest(ws.ove_dir)
@@ -1236,13 +1253,13 @@ def cmd_ensure_toolchain(args):
         os.makedirs(tools_dir, exist_ok=True)
         if download_renode(ws.dl_dir, tools_dir, manifest=manifest) is None:
             sys.exit(1)
-    elif args.name == "qemu-wasm":
+    elif args.name in ("qemu-wasm", "qemu-native"):
         tools_dir = os.path.join(ws.ove_dir, "output", "tools")
         os.makedirs(tools_dir, exist_ok=True)
-        if build_qemu_wasm(ws.ove_dir, ws.dl_dir, tools_dir,
-                           manifest=manifest) is None:
+        if build_qemu(ws.ove_dir, ws.dl_dir, tools_dir, args.name.removeprefix("qemu-"),
+                      manifest=manifest) is None:
             sys.exit(1)
     else:
         logger.error(f"unknown toolchain: {args.name} "
-                     "(supported: zig, zephyr-sdk, renode, qemu-wasm)")
+                     "(supported: zig, zephyr-sdk, renode, qemu-wasm, qemu-native)")
         sys.exit(2)

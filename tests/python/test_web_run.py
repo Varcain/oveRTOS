@@ -38,12 +38,13 @@ class WebRunTest(unittest.TestCase):
                     "CONFIG_OVE_SIM_DASHBOARD": "y"})
             web = {"firmware": "firmware.elf", "emulator": "qemu/",
                    "args": ["-serial", "stdio"], "files": {"rootfs.cpio": "/rootfs.cpio"}}
-            with mock.patch.object(download, "build_qemu_wasm", return_value=root / "qemu"), \
+            with mock.patch.object(download, "build_qemu", return_value=root / "qemu") as emulator, \
                     mock.patch.object(build, "_strip_firmware"), \
                     mock.patch.object(build, "_personality_web_config", return_value=web), \
                     mock.patch.object(build, "_write_web_manifest",
                                       side_effect=lambda _, path: Path(path).write_text("{}")):
                 build._assemble_web_bundle(ws)
+                self.assertEqual(emulator.call_args.args[3], "wasm")
                 self.assertIn('src="qemu-wasm.js"', (serve / "index.html").read_text(encoding="utf-8"))
                 self.assertEqual((serve / "manifest.json").read_text(), "{}")
                 self.assertFalse((serve / "terminal.js").exists())

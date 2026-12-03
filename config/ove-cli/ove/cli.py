@@ -68,9 +68,10 @@ def main():
                        help="Download a single toolchain / tool "
                             "(workspace-independent)")
     p.add_argument("name",
-                   choices=["zig", "zephyr-sdk", "renode", "qemu-wasm"],
+                   choices=["zig", "zephyr-sdk", "renode", "qemu-wasm",
+                            "qemu-native"],
                    help="Toolchain/tool to ensure "
-                        "(zig, zephyr-sdk, renode, qemu-wasm)")
+                        "(zig, zephyr-sdk, renode, qemu-wasm, qemu-native)")
 
     # ── configure ──────────────────────────────────────────────────────
     p = sub.add_parser("configure", help="Generate config files from .config")

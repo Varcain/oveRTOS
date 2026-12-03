@@ -1037,7 +1037,7 @@ def _assemble_web_bundle(ws):
     Linux personality bundles carry the rootfs and open the dashboard
     when enabled, or a terminal on the guest console otherwise.
     """
-    from .download import build_qemu_wasm
+    from .download import build_qemu
     from .manifest import load_manifest
 
     firmware = os.path.join(ws.images_dir, "firmware.elf")
@@ -1049,9 +1049,9 @@ def _assemble_web_bundle(ws):
         logger.error(f"web bundle: no QEMU machine known for {ws.board_name}")
         sys.exit(1)
 
-    emulator = build_qemu_wasm(ws.ove_dir, ws.dl_dir,
-                               os.path.join(ws.output_dir, "tools"),
-                               manifest=load_manifest(ws.ove_dir))
+    emulator = build_qemu(ws.ove_dir, ws.dl_dir,
+                          os.path.join(ws.output_dir, "tools"), "wasm",
+                          manifest=load_manifest(ws.ove_dir))
     if emulator is None:
         logger.error("web bundle: the WebAssembly QEMU could not be built; "
                      "see 'ove ensure-toolchain qemu-wasm'")

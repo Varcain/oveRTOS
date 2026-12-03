@@ -22,6 +22,7 @@ import subprocess
 import sys
 
 from . import venv
+from .download import qemu_dir
 from .manifest import get_component, load_manifest
 from .workspace import Workspace, find_ove_dir
 
@@ -237,6 +238,14 @@ def _checks():
                      "qemu-system-arm.wasm"),
         hint="run 'ove ensure-toolchain qemu-wasm' to build "
              "(browser demos; needs docker or podman)"))
+    native = qemu_dir(ove_dir, os.path.join(ove_dir, "output", "tools"),
+                      "native", load_manifest(ove_dir))
+    out.append(_check_downloaded_binary(
+        "qemu-native (built)",
+        os.path.join(native or ove_dir, "qemu-system-arm"),
+        version_cmd=["--version"],
+        hint="run 'ove ensure-toolchain qemu-native' to build "
+             "(AN500 with more than 16 MiB of PSRAM)"))
 
     # ── Manifest components (source tarballs / clones under dl/) ─────
     manifest = load_manifest(ove_dir)

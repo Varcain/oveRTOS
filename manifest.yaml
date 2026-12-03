@@ -35,7 +35,9 @@ tools:
   # from this upstream release plus the patches in config/qemu-wasm/patches/,
   # using upstream's own Emscripten container recipe, into
   # `output/tools/qemu-wasm/`.  Needs Docker or Podman; see
-  # config/scripts/build-qemu-wasm.sh.
+  # config/scripts/build-qemu-wasm.sh.  `ove ensure-toolchain qemu-native`
+  # builds a native qemu-system-arm from the same release into
+  # `output/tools/qemu-native/` (config/scripts/build-qemu-native.sh).
   qemu-wasm:
     version: "11.1.1"
     url: "https://download.qemu.org/qemu-11.1.1.tar.xz"

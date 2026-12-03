@@ -4,9 +4,10 @@
 #
 # This file is part of oveRTOS.
 
-"""Tests for fetching and pruning Buildroot fork checkouts."""
+"""Tests for fetching Buildroot fork checkouts and building QEMU."""
 
 import fcntl
+import glob
 import os
 import subprocess
 import tempfile
@@ -152,6 +153,47 @@ class DownloadAllGateTest(unittest.TestCase):
     def test_linux_gates_buildroot_and_lvgl(self):
         self.assertEqual(self._calls({"CONFIG_OVE_LINUX": "y"}), (1, 1))
         self.assertEqual(self._calls({}), (0, 0))
+
+
+class QemuKindTest(unittest.TestCase):
+    OVE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    MANIFEST = {"tools": {"qemu-wasm": {
+        "version": "1.0", "url": "https://example.invalid/qemu-1.0.tar.xz"}}}
+
+    def test_recipes_and_directories(self):
+        config = os.path.join(self.OVE, "config")
+        self.assertEqual(download._qemu_recipe(self.OVE, "native"), (
+            os.path.join(config, "scripts", "build-qemu-native.sh"),
+            os.path.join(config, "qemu-wasm", "mps2.mak"),
+            *sorted(glob.glob(os.path.join(config, "qemu-native", "patches", "*.patch")))))
+        self.assertEqual(download._qemu_recipe(self.OVE, "wasm"), (
+            os.path.join(config, "scripts", "build-qemu-wasm.sh"),
+            os.path.join(config, "qemu-wasm", "mps2.mak"),
+            *sorted(glob.glob(os.path.join(config, "qemu-wasm", "patches", "*.patch")))))
+        for kind in ("wasm", "native"):
+            path = download.qemu_dir(self.OVE, "/tools", kind, self.MANIFEST)
+            self.assertEqual(os.path.dirname(path), f"/tools/qemu-{kind}")
+
+    def test_ready_per_kind(self):
+        with tempfile.TemporaryDirectory() as out:
+            open(os.path.join(out, "qemu-system-arm"), "w").close()
+            self.assertTrue(download.qemu_ready(out, "native"))
+            self.assertFalse(download.qemu_ready(out, "wasm"))
+
+    def test_failed_build_leaves_no_binary(self):
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, "qemu-1.0.tar.xz"), "w").close()
+
+            def partial_build(cmd):
+                os.makedirs(cmd[3])
+                open(os.path.join(cmd[3], "qemu-system-arm"), "w").close()
+                return SimpleNamespace(returncode=1)
+
+            with mock.patch.object(download.subprocess, "run", side_effect=partial_build):
+                self.assertIsNone(download.build_qemu(self.OVE, root, root, "native",
+                                                      self.MANIFEST))
+            out = download.qemu_dir(self.OVE, root, "native", self.MANIFEST)
+            self.assertFalse(download.qemu_ready(out, "native"))
 
 
 if __name__ == "__main__":
