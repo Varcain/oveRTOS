@@ -30,9 +30,13 @@ ROOT = Path(__file__).resolve().parents[2]
 # defconfig writes .config as BR2_DEFCONFIG without the FAKE_DROP symbols,
 # with BR2_P defaulting to "usr" when BR2_M=y and to "bin" otherwise;
 # menuconfig applies the sed script FAKE_MENU_EDIT to .config and exits
-# FAKE_MENU_RC; the build call makes the image.
+# FAKE_MENU_RC; printvars prints <O>/build/<pkg>-x for each <PKG>_DIR in VARS;
+# the build call makes the image and, unless FAKE_NO_PKG_CONFIG is set, each
+# package's .config there from its listed fragments without the FAKE_DROP
+# symbols. A <PKG>_OVERRIDE_SRCDIR word makes every -x a -custom.
 FAKE_MAKE = """#!/bin/sh
-for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";; esac; done
+for a; do case "$a" in O=*) out="${a#O=}";; BR2_DEFCONFIG=*) defc="${a#*=}";;
+    VARS=*) vars="${a#VARS=}";; *_OVERRIDE_SRCDIR=*) ver=custom;; esac; done
 mkdir -p "$out"
 [ -n "$PYTHONDONTWRITEBYTECODE" ] || pyc=B
 printf '%s|%s|%s\\n' "$(pwd -P)" "${MAKEFLAGS+F}${MAKELEVEL+L}${MFLAGS+M}$pyc" "$*" >> "$FAKE_MAKE_LOG"
@@ -42,8 +46,17 @@ case "$*" in *" defconfig") grep -vE "^($drop)=" "$defc" > "$out/.config"
     exit 0;; esac
 case "$*" in *" menuconfig "*) [ -z "$FAKE_MENU_EDIT" ] || sed -i "$FAKE_MENU_EDIT" "$out/.config"
     exit "${FAKE_MENU_RC:-0}";; esac
+case "$*" in *" printvars "*) for v in $vars; do
+    echo "$v=$out/build/$(echo "${v%_DIR}" | tr A-Z a-z)-${ver:-x}"; done; exit 0;; esac
 [ "${FAKE_MAKE_RC:-0}" = 0 ] || exit "$FAKE_MAKE_RC"
 mkdir -p "$out/images" && : > "$out/images/rootfs.cpio"
+for p in PACKAGE_BUSYBOX:busybox UCLIBC:uclibc; do
+    files=$(sed -n "s/^BR2_${p%:*}_CONFIG_FRAGMENT_FILES=\\"\\(.*\\)\\"$/\\1/p" "$out/.config")
+    [ -n "$files" ] && [ -z "$FAKE_NO_PKG_CONFIG" ] || continue
+    d="$out/build/${p#*:}-${ver:-x}"
+    mkdir -p "$d" && cat $files | grep -vE "^($drop)=" > "$d/.config"
+done
+exit 0
 """
 
 
@@ -592,7 +605,8 @@ class EnsureRootfsTest(unittest.TestCase):
             os.utime(f, ns=(1, 1))
         buildroot.ensure_rootfs(self.ws, force=True)
         self._yaml("app/app.yaml", busybox=["CONFIG_A=y"], uclibc=["UCLIBC_X=n"])
-        buildroot.ensure_rootfs(self.ws, force=True)
+        with self.assertLogs("ove", "WARNING"):  # the uClibc change
+            buildroot.ensure_rootfs(self.ws, force=True)
         self.assertEqual({f.name for f in out.glob("ove_*.config")
                           if f.stat().st_mtime_ns != 1}, {"ove_uclibc_app.config"})
 
@@ -651,6 +665,78 @@ class EnsureRootfsTest(unittest.TestCase):
             buildroot.ensure_rootfs(self.ws)
         self.assertIn("BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES", "\n".join(logs.output))
         self.assertEqual(len(self._calls()), 1)
+
+    def test_a_package_line_that_did_not_land_fails_after_the_build(self):
+        inputs = self.private / ".ove-inputs"
+        self._ws_config("CONFIG_A=y", name="busybox.config")
+        buildroot.ensure_rootfs(self.ws)
+        self._calls()
+        self._yaml("brd/board.yaml", busybox=["CONFIG_TYPO=y"])
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "CONFIG_TYPO"}), \
+                self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws, force=True)
+        self.assertIn("BusyBox did not take", "\n".join(logs.output))
+        self.assertIn("CONFIG_TYPO: requested y, got absent", "\n".join(logs.output))
+        self.assertFalse(inputs.exists())
+        calls = self._calls()
+        self.assertEqual(len(calls), 3)
+        args = self._args().replace(str(self.out), str(self.private))
+        self.assertEqual(calls[2][1:], ["", f"-s -C {self.src} {args} printvars "
+                                            "VARS=BUSYBOX_DIR"])
+        # Back to the lines last built: the failed image is still out of date.
+        self._yaml("brd/board.yaml")
+        with self.assertLogs("ove", "WARNING"):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertEqual(self._calls(), [])
+        buildroot.ensure_rootfs(self.ws, force=True)
+        self.assertTrue(inputs.exists())
+
+    def test_the_check_sees_the_package_dirs_the_build_used(self):
+        self._yaml("app/app.yaml", busybox=["CONFIG_A=y"])
+        buildroot.ensure_rootfs(self.ws, words=("BUSYBOX_OVERRIDE_SRCDIR=/x",))
+        args = self._args().replace(str(self.out), str(Path(self.app_image).parents[1]))
+        self.assertEqual(self._calls()[-1][1:], [
+            "", f"-s -C {self.src} BUSYBOX_OVERRIDE_SRCDIR=/x {args} printvars VARS=BUSYBOX_DIR"])
+
+    def test_uclibc_lines_are_checked_without_a_prefix(self):
+        self._yaml("app/app.yaml", uclibc=["UCLIBC_TYPO=y"])
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "UCLIBC_TYPO"}), \
+                self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("UCLIBC_TYPO: requested y, got absent", "\n".join(logs.output))
+        self._yaml("app/app.yaml", uclibc=["UCLIBC_X=y", "# UCLIBC_Y is not set"])
+        with self.assertLogs("ove", "WARNING"):  # the image was built
+            self.assertEqual(buildroot.ensure_rootfs(self.ws, force=True), self.app_image)
+
+    def test_an_optional_package_line_may_be_dropped(self):
+        self._yaml("app/app.yaml", busybox=["# ove:optional", "CONFIG_TYPO=y"])
+        with mock.patch.dict(os.environ, {"FAKE_DROP": "CONFIG_TYPO"}):
+            self.assertEqual(buildroot.ensure_rootfs(self.ws), self.app_image)
+        self.assertIn("printvars", self._calls()[-1][2])
+
+    def test_package_lines_without_a_package_config_are_an_error(self):
+        self._yaml("app/app.yaml", busybox=["CONFIG_A=y"])
+        with mock.patch.dict(os.environ, {"FAKE_NO_PKG_CONFIG": "1"}), \
+                self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        out = Path(self.app_image).parents[1]
+        self.assertIn(f"BusyBox has config lines but no .config in {out}/build/busybox-x",
+                      "\n".join(logs.output))
+        self.assertFalse((out / ".ove-inputs").exists())
+
+    def test_a_uclibc_change_in_a_built_output_warns(self):
+        out = Path(self.app_image).parents[1]
+        for name, kconfig, warns in (
+                ("first build", dict(busybox=["CONFIG_A=y"], uclibc=["UCLIBC_X=y"]), False),
+                ("busybox", dict(busybox=["CONFIG_A=n"], uclibc=["UCLIBC_X=y"]), False),
+                ("uclibc", dict(busybox=["CONFIG_A=n"], uclibc=["UCLIBC_X=n"]), True)):
+            self._yaml("app/app.yaml", **kconfig)
+            with self.subTest(name), \
+                    (self.assertLogs if warns else self.assertNoLogs)("ove", "WARNING") as logs:
+                buildroot.ensure_rootfs(self.ws, force=True)
+            if warns:
+                self.assertIn(f"The uClibc configuration changed; packages already built "
+                              f"keep the old C library. Delete {out}", "\n".join(logs.output))
 
     def test_editor_keeps_an_output_a_package_file_needs(self):
         self._ws_config("CONFIG_A=y", name="busybox.config")

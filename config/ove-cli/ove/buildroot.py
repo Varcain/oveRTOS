@@ -64,13 +64,14 @@ def _checked(path, key, lines, pattern):
 _LINE = re.compile(r"BR2_\w+=.*|# BR2_\w+ is not set|# ove:optional")
 
 # The kconfig packages a layer can configure: the BR2_ symbol listing their
-# fragment files, their line pattern and name.
-_Package = collections.namedtuple("_Package", "fragments line name")
+# fragment files, their line pattern, name and symbol prefix.
+_Package = collections.namedtuple("_Package", "fragments line name prefix")
 _PACKAGES = {
     "busybox": _Package("BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES", re.compile(
-        r"CONFIG_\w+=.*|# CONFIG_\w+ is not set|# ove:optional"), "BusyBox"),
+        r"CONFIG_\w+=.*|# CONFIG_\w+ is not set|# ove:optional"), "BusyBox",
+        "CONFIG_"),
     "uclibc": _Package("BR2_UCLIBC_CONFIG_FRAGMENT_FILES", re.compile(
-        r"\w+=.*|# \w+ is not set|# ove:optional"), "uClibc"),
+        r"\w+=.*|# \w+ is not set|# ove:optional"), "uClibc", ""),
 }
 
 
@@ -265,12 +266,13 @@ def _locked(out, sha):
 
 
 def _write_changed(path, text):
-    """Write text to path unless it holds it already, keeping its mtime."""
+    """Write text to path unless it holds it already; whether it wrote."""
     with contextlib.suppress(FileNotFoundError), open(path) as f:
         if f.read() == text:
-            return
+            return False
     with open(path, "w") as f:
         f.write(text)
+    return True
 
 
 def _fragments(ws, out):
@@ -286,8 +288,13 @@ def _fragments(ws, out):
         paths = [os.path.join(out, f"ove_{pkg}_{layer}.config") for layer in layers]
         if not (any(layers.values()) or os.path.isfile(paths[0])):
             continue
-        for path, layer in zip(paths, layers.values()):
-            _write_changed(path, "".join(f"{x}\n" for x in layer))
+        wrote = [_write_changed(path, "".join(f"{x}\n" for x in layer))
+                 for path, layer in zip(paths, layers.values())]
+        if (pkg == "uclibc" and any(wrote)
+                and os.path.isfile(os.path.join(out, "images", "rootfs.cpio"))):
+            logger.warning("The uClibc configuration changed; packages already "
+                           f"built keep the old C library. Delete {out} for a "
+                           "clean rebuild (about 15-20 minutes).")
         lines.append(f'{_PACKAGES[pkg].fragments}="{" ".join(paths)}"\n')
     return lines
 
@@ -319,15 +326,42 @@ def _configure(ws, src, out, args, env, layers):
     return files
 
 
+def _check_packages(ws, src, out, args, env):
+    """Fail when a package's .config did not take its requested lines."""
+    from .build import _check_config_landed
+    pkgs = {pkg: layers for pkg, layers in _kconfig_layers(ws).items()
+            if any(layers.values())}
+    if not pkgs:
+        return
+    names = [f"{pkg.upper()}_DIR" for pkg in pkgs]
+    run = subprocess.run(["make", "-s", "-C", src, *args, "printvars",
+                          f"VARS={' '.join(names)}"],
+                         env=env, stdout=subprocess.PIPE, text=True)
+    if run.returncode:
+        logger.error(f"Buildroot printvars failed for {out}")
+        sys.exit(1)
+    dirs = dict(line.partition("=")[::2] for line in run.stdout.splitlines())
+    for (pkg, layers), name in zip(pkgs.items(), names):
+        p, pkg_dir = _PACKAGES[pkg], dirs.get(name, "")
+        config = os.path.join(pkg_dir, ".config")
+        if not (pkg_dir and os.path.isfile(config)):
+            logger.error(f"{p.name} has config lines but no .config in "
+                         f"{pkg_dir or name}; is the package enabled?")
+            sys.exit(1)
+        _check_config_landed(p.name, [os.path.join(out, f"ove_{pkg}_{layer}.config")
+                                      for layer in layers], config, prefix=p.prefix)
+
+
 def ensure_rootfs(ws, force=False, words=()):
     """Build the workspace's rootfs unless it exists for the pinned revision.
 
     A different pin wipes the output first. The board, app and workspace
     layers are applied over a copy of the base defconfig and must land in
     .config. The stamp is written before the long build, so a failed build
-    of an old pin is wiped as well. .ove-inputs records the other inputs
-    after a successful build; when they change later, only a warning is
-    given.
+    of an old pin is wiped as well. The package lines must land in their
+    packages' .config after the build. .ove-inputs records the other inputs
+    after a successful, checked build; when they change later, only a
+    warning is given.
 
     words are the user's make goals and VAR=value words. With a goal, the
     output is configured and then make runs the words in it and exits with
@@ -366,6 +400,9 @@ def ensure_rootfs(ws, force=False, words=()):
                                     env=env).returncode)
         logger.info(f"Building Buildroot {out} at {sha[:8]}, this takes a "
                     f"while (log: {log})")
+        # Until this build passes its checks, the image is out of date.
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(inputs)
         # The local lvbench package is re-synced only from a clean state.
         # Explicit goals turn off Buildroot's package dependency check.
         # brmake writes br.log through a pipeline it does not wait for; the
@@ -385,6 +422,7 @@ def ensure_rootfs(ws, force=False, words=()):
                     tail = "".join(collections.deque(f, 20))
             logger.error(f"Buildroot build failed, see {log}:\n{tail}")
             sys.exit(1)
+        _check_packages(ws, src, out, [*words, *args], env)
         with open(inputs, "w") as f:
             f.write(digest)
     return image
