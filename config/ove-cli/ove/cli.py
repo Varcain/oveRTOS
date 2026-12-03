@@ -103,6 +103,10 @@ def main():
     g.add_argument("--reset", action="store_true",
                    help="Build from the pinned fork again (keeps "
                         "buildroot-dev/ and its outputs)")
+    g.add_argument("--finish", action="store_true",
+                   help="Pin the dev copy's HEAD in manifest.yaml (fetching it "
+                        "into dl/) and switch dev mode off; then push the copy "
+                        "before oveRTOS")
 
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs

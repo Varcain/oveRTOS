@@ -397,11 +397,11 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual((hard / "ove_defconfig").read_text(), "BR2_HARD=y\nBR2_E=1\n")
         self.assertTrue(os.path.isfile(soft))
 
-    def _cmd(self, *targets, key=False, modify=False, reset=False, **config):
+    def _cmd(self, *targets, key=False, modify=False, reset=False, finish=False, **config):
         self.ws.config = {"CONFIG_OVE_LINUX": True, **config}
         with mock.patch.object(buildroot, "Workspace", lambda: self.ws):
             buildroot.cmd_buildroot(SimpleNamespace(targets=list(targets), cache_key=key,
-                                                    modify=modify, reset=reset))
+                                                    modify=modify, reset=reset, finish=finish))
 
     def _key(self, *targets, **config):
         """What 'ove buildroot --cache-key' prints."""
@@ -1159,6 +1159,98 @@ class EnsureRootfsTest(unittest.TestCase):
             run(src=self.root / "missing", modify=True)
         self.assertFalse(self.switch.exists())
         self.assertEqual(sorted(p.name for p in self.root.glob("buildroot-dev*")), [])
+
+    def _manifest(self):
+        path = self.root / "manifest.yaml"
+        path.write_text(f'  # The fork.\n  buildroot:\n    version: "{self.sha}"\n')
+        return path
+
+    def _pinned(self):
+        """A dev copy one commit beyond its base, which the manifest pins."""
+        copy = self._dev()
+        self.sha = self._git(copy, "rev-parse", "HEAD")
+        (copy / "new").write_text("1")
+        self._git(copy, "add", "new")
+        self._git(copy, "commit", "-qm", "add new")
+        return copy, self._manifest(), self._git(copy, "rev-parse", "HEAD")
+
+    def test_finish_pins_the_copy_head_and_switches_dev_mode_off(self):
+        copy, manifest, new = self._pinned()
+        text = manifest.read_text()
+        (copy / "output-x").touch()  # ignored
+        shutil.rmtree(self.root / "dl")  # as after make distclean
+        self.ws.require_config = mock.Mock(side_effect=AssertionError)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self._cmd(finish=True)
+        self.assertEqual(manifest.read_text(), text.replace(self.sha, new))
+        dest = self.root / "dl" / f"buildroot-{rev_hash(new)}"
+        self.assertEqual(self._git(dest, "rev-parse", "HEAD"), new)
+        self.assertEqual(self._git(dest, "rev-list", "--count", "HEAD"), "1")
+        self.assertEqual(os.path.realpath(self.root / "dl/buildroot"), str(dest))
+        self.assertFalse(self.switch.exists())
+        self.assertIn("add new", out.getvalue())
+        self.assertIn(f"git -C {copy} push origin HEAD:lxp", out.getvalue())
+        self.assertEqual(self._calls(), [])
+
+    def test_finish_refusals_change_nothing(self):
+        def behind(copy, _):
+            self.sha = self._git(copy, "rev-parse", "HEAD")
+            self._manifest()
+            self._git(copy, "reset", "-q", "--hard", "HEAD~")
+        for name, change, says in (
+                ("untracked file", lambda c, _: (c / "u").touch(), "(u)"),
+                ("staged edit", lambda c, _: ((c / "README").write_text("2"),
+                                              self._git(c, "add", "README")), "(README)"),
+                ("HEAD at the pin", lambda c, _: self._git(c, "reset", "-q", "--hard", "HEAD~"),
+                 "no commits beyond the pin"),
+                ("HEAD behind the pin", behind, "no commits beyond the pin"),
+                ("detached HEAD", lambda c, _: self._git(c, "checkout", "-q", "--detach"),
+                 "HEAD is detached"),
+                ("pin not in the copy", lambda *_: (setattr(self, "sha", "b" * 40),
+                                                    self._manifest()), "does not have the pin"),
+                ("pin twice", lambda _, m: m.write_text(m.read_text() + f"# {self.sha}\n"),
+                 "2 times"),
+                ("no copy", lambda c, _: shutil.rmtree(c), "No Buildroot dev copy"),
+                ("not a clone", lambda c, _: (shutil.rmtree(c), c.mkdir(),
+                                              self._git(self.root, "init", "-q")),
+                 "is not a git clone")):
+            with self.subTest(name):
+                shutil.rmtree(self.root / "buildroot-dev", ignore_errors=True)
+                copy, manifest, new = self._pinned()
+                change(copy, manifest)
+                text = manifest.read_text()
+                with self.assertLogs("ove", "ERROR") as logs, \
+                        self.assertRaises(SystemExit) as exit_:
+                    self._cmd(finish=True)
+                self.assertEqual(exit_.exception.code, 1)
+                self.assertIn(says, "\n".join(logs.output))
+                self.assertEqual(manifest.read_text(), text)
+                self.assertFalse((self.root / "dl" / f"buildroot-{rev_hash(new)}").exists())
+                self.assertTrue(self.switch.exists())
+
+    def test_finish_keeps_the_pin_when_the_fetch_fails(self):
+        _, manifest, _ = self._pinned()
+        text = manifest.read_text()
+        with mock.patch("ove.download.git_fetch_commit", return_value=False), \
+                self.assertRaises(SystemExit) as exit_:
+            self._cmd(finish=True)
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertEqual(manifest.read_text(), text)
+        self.assertFalse(os.path.lexists(self.root / "dl/buildroot"))
+        self.assertTrue(self.switch.exists())
+
+    def test_finish_warns_about_a_head_without_the_pin(self):
+        copy, manifest, _ = self._pinned()
+        self._git(copy, "checkout", "-q", "--orphan", "other")
+        for i in range(21):
+            self._git(copy, "commit", "-qm", f"no pin {i}", "--allow-empty")
+        with self.assertLogs("ove", "WARNING") as logs, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self._cmd(finish=True)
+        self.assertIn(f"HEAD does not contain the pin {self.sha[:8]}", logs.output[0])
+        self.assertIn("no pin 20\n", out.getvalue())
+        self.assertIn("no pin 1\n... and 1 more\nPinned", out.getvalue())
+        self.assertIn(self._git(copy, "rev-parse", "HEAD"), manifest.read_text())
 
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)

@@ -115,7 +115,8 @@ the Buildroot layers and `make buildroot-menuconfig`. Add your own guest
 programs as FDPIC binaries under the fork's `board/overtos/progs/` (see
 `post-build.sh`), as the test programs (`dbgdemo`, `lbench`) are, never in the
 shared read-only `dl/buildroot` checkout; `ove buildroot --modify` gives an
-editable copy of the fork to work in (see Configure).
+editable copy of the fork to work in, and `ove buildroot --finish` pins its
+committed HEAD (see Configure).
 
 ## More
 
