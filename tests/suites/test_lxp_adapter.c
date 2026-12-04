@@ -296,6 +296,35 @@ static void test_block_adapter_media_arbitration(void **state)
 	assert_int_equal(block->read(511, readback, sizeof(readback), &done), LXP_OK);
 	assert_int_equal(done, sizeof(readback));
 	assert_memory_equal(readback, written, sizeof(written));
+
+	/* pread64/pwrite64 hand a device up to 64 KiB. A transfer larger than the
+	 * 4 KiB staging buffer is short, not an error, on both submit paths. */
+	static uint8_t big[8192];
+	memset(big, 0xa5, sizeof(big));
+	assert_int_equal(block->write(0, big, sizeof(big), &done), LXP_OK);
+	assert_int_equal(done, 4096u);
+	memset(big, 0, sizeof(big));
+	assert_int_equal(block->read(0, big, sizeof(big), &done), LXP_OK);
+	assert_int_equal(done, 4096u);
+	assert_int_equal(big[0], 0xa5);
+	assert_int_equal(big[4095], 0xa5);
+	for (int op = 0; op < 2; op++) {
+		block->request_owner(80u + (unsigned int)op);
+		int rc = LXP_ERR_WOULD_BLOCK;
+		for (int attempt = 0; attempt < 2 && rc == LXP_ERR_WOULD_BLOCK; attempt++) {
+			unsigned kicks = __atomic_load_n(&g_block_kicks, __ATOMIC_RELAXED);
+			rc = op ? block->write(0, big, sizeof(big), &done)
+				: block->read(0, big, sizeof(big), &done);
+			for (unsigned int i = 0;
+			     rc == LXP_ERR_WOULD_BLOCK && i < 100000u &&
+			     __atomic_load_n(&g_block_kicks, __ATOMIC_RELAXED) == kicks;
+			     i++)
+				ove_thread_yield();
+		}
+		assert_int_equal(rc, LXP_OK);
+		assert_int_equal(done, 4096u);
+	}
+	block->request_owner(0u);
 	assert_int_equal(block->sync(), LXP_OK);
 	block->close(LXP_BLOCK_OPEN_WRITE); /* Last writable close also syncs. */
 

@@ -1785,8 +1785,10 @@ static void block_close(unsigned flags)
 
 static int block_read(uint64_t offset, void *buf, size_t count, size_t *bytes_read)
 {
-	if ((!buf && count) || !bytes_read || count > sizeof(g_io_buffer))
+	if ((!buf && count) || !bytes_read)
 		return LXP_ERR_INVALID_PARAM;
+	if (count > sizeof(g_io_buffer))
+		count = sizeof(g_io_buffer); /* One chunk per call: a short transfer. */
 	*bytes_read = 0u;
 	struct fs_request request = {
 		.op = FS_REQ_BLOCK_READ,
@@ -1799,9 +1801,11 @@ static int block_read(uint64_t offset, void *buf, size_t count, size_t *bytes_re
 
 static int block_write(uint64_t offset, const void *buf, size_t count, size_t *bytes_written)
 {
-	if ((!buf && count) || !bytes_written || count > sizeof(g_io_buffer) ||
-	    !g_raw_block.lease.active || (g_raw_block.flags & OVE_BLOCK_OPEN_WRITE) == 0u)
+	if ((!buf && count) || !bytes_written || !g_raw_block.lease.active ||
+	    (g_raw_block.flags & OVE_BLOCK_OPEN_WRITE) == 0u)
 		return LXP_ERR_INVALID_PARAM;
+	if (count > sizeof(g_io_buffer))
+		count = sizeof(g_io_buffer);
 	*bytes_written = 0u;
 	struct fs_request request = {
 		.op = FS_REQ_BLOCK_WRITE,
