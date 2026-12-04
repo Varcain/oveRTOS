@@ -67,9 +67,11 @@ static void disp_flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t 
 				.format = FB_FORMAT,
 				.dirty = 1,
 			};
+			/* Pixels first: the viewer takes the frame once it sees the dirty flag. */
+			sh_seek(sh_fd, sizeof(hdr));
+			sh_write(sh_fd, framebuffer, sizeof(framebuffer));
 			sh_seek(sh_fd, 0);
 			sh_write(sh_fd, &hdr, sizeof(hdr));
-			sh_write(sh_fd, framebuffer, sizeof(framebuffer));
 			fb_dirty = 0;
 		}
 	}

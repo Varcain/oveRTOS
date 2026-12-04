@@ -70,9 +70,12 @@ static void disp_flush_cb(lv_display_t *display, const lv_area_t *area, uint8_t 
 				.format = FB_FORMAT,
 				.dirty = 1,
 			};
+			/* Pixels first: the viewer takes the frame once it sees the
+			 * dirty flag. fseek() flushes the pixels before the header. */
+			fseek(fb_file, sizeof(hdr), SEEK_SET);
+			fwrite(framebuffer, 1, sizeof(framebuffer), fb_file);
 			fseek(fb_file, 0, SEEK_SET);
 			fwrite(&hdr, 1, sizeof(hdr), fb_file);
-			fwrite(framebuffer, 1, sizeof(framebuffer), fb_file);
 			fflush(fb_file);
 			fb_dirty = 0;
 		}

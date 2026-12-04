@@ -32,6 +32,9 @@ from .protocol import (
 FB_PATH = "/dev/shm/ove-fb"
 FB_MAGIC = 0x42465854
 FB_HEADER_SIZE = 16
+# Check for a new frame this often. A frame costs time only when the guest
+# presented one, so a short poll shows every frame of a 60 Hz guest.
+FB_POLL_S = 0.005
 
 AUDIO_PATH = "/dev/shm/ove-audio"
 
@@ -186,7 +189,7 @@ def display_bridge():
                     payload = struct.pack("<I", FRAME_FB) + coords + xrgb
                     frames._last_fb_frame = payload
                     frames.post_frame(None)
-                time.sleep(1.0 / 30)
+                time.sleep(FB_POLL_S)
         except Exception:
             traceback.print_exc()
         finally:

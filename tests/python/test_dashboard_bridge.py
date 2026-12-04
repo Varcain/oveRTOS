@@ -330,6 +330,28 @@ class DashboardBridgeTest(unittest.TestCase):
                     self.assertEqual(response.status, 403)
             asyncio.run(asyncio.wait_for(exchange(address), 4))
 
+    def test_display_bridge_posts_every_presented_frame(self):
+        shm = self.shm
+        shm.FB_PATH.write_bytes(struct.pack("<IHHII", shm.FB_MAGIC, 2, 1, 1, 0) + bytes(8))
+        clock, presented, posted = [0.0], [0], []
+
+        def sleep(seconds):  # A guest presents a new frame 60 times a second.
+            clock[0] += seconds
+            if clock[0] >= 1.0:
+                raise SystemExit
+            while presented[0] < clock[0] * 60:
+                presented[0] += 1
+                with open(shm.FB_PATH, "r+b") as f:
+                    f.write(struct.pack("<IHHII", shm.FB_MAGIC, 2, 1, 1, 1)
+                            + struct.pack("<II", presented[0], 0))
+
+        with patch.object(shm, "time", Mock(sleep=sleep)), \
+                patch.object(self.frames, "post_frame",
+                             lambda _: posted.append(self.frames._last_fb_frame[12:16])), \
+                self.assertRaises(SystemExit):
+            shm.display_bridge()
+        self.assertEqual(posted, [struct.pack("<I", n) for n in range(1, presented[0] + 1)])
+
     def test_websocket_keepalive(self):
         async def check(address):
             async with self.connect_websocket(address, ping_interval=0.2, ping_timeout=0.5,

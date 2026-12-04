@@ -123,6 +123,8 @@ static void test_open_preserves_host_files(void **state)
 	assert_int_equal(hdr_u32(OFF(ring_size)), SIM_SHM_RING_SIZE);
 	assert_int_equal(fake_sim[FAKE_SIM_BYTES - 1], 0x5A);
 	assert_int_equal(t.ops->flush_display(&t, &pixel, sizeof(pixel), 0, 0, 0, 0), OVE_OK);
+	/* The 16-byte header with the dirty flag is written after the pixels. */
+	assert_int_equal(fake_files[FAKE_FB_FD].pos, 16);
 	assert_int_equal(read_u32(fake_fb), FB_MAGIC);
 	assert_memory_equal(fake_fb + 16, &pixel, sizeof(pixel));
 	assert_int_equal(fake_fb[FAKE_FB_BYTES - 1], 0xA5);

@@ -273,8 +273,8 @@ static int guest_flush_display(struct ove_sim_transport *t, const void *fb, size
 	uint16_t w = x2 - x1 + 1;
 	uint16_t h = y2 - y1 + 1;
 
-	/* Write header + pixels atomically.
-	 * For simplicity, always write full frame from (0,0). */
+	/* Always write the full frame from (0,0). Pixels first: the viewer takes
+	 * the frame once it sees the dirty flag. */
 	struct fb_header hdr = {
 		.magic = FB_MAGIC,
 		.width = w,
@@ -282,9 +282,10 @@ static int guest_flush_display(struct ove_sim_transport *t, const void *fb, size
 		.format = FB_FMT_XRGB8888,
 		.dirty = 1,
 	};
+	sh_seek(p->fb_fd, sizeof(hdr));
+	sh_write(p->fb_fd, fb, (uint32_t)fb_len);
 	sh_seek(p->fb_fd, 0);
 	sh_write(p->fb_fd, &hdr, sizeof(hdr));
-	sh_write(p->fb_fd, fb, (uint32_t)fb_len);
 
 	p->fb_width = w;
 	p->fb_height = h;

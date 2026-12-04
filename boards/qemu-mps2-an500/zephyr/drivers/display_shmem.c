@@ -122,9 +122,11 @@ static int shmem_display_write(const struct device *dev, const uint16_t x, const
 			.format = FB_FORMAT,
 			.dirty = 1,
 		};
+		/* Pixels first: the viewer takes the frame once it sees the dirty flag. */
+		sh_seek(data->sh_fd, sizeof(hdr));
+		sh_write(data->sh_fd, fb_pixels, data->width * data->height * 2);
 		sh_seek(data->sh_fd, 0);
 		sh_write(data->sh_fd, &hdr, sizeof(hdr));
-		sh_write(data->sh_fd, fb_pixels, data->width * data->height * 2);
 	}
 
 	return 0;

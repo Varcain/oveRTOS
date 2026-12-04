@@ -84,9 +84,11 @@ void ove_hal_fb_present(int x, int y, int w, int h)
 		.format = FB_FORMAT_RGB565,
 		.dirty = 1,
 	};
+	/* Pixels first: the viewer takes the frame once it sees the dirty flag. */
+	sh_seek(g_shm, sizeof(hdr));
+	sh_write(g_shm, g_fb, sizeof(g_fb));
 	sh_seek(g_shm, 0);
 	sh_write(g_shm, &hdr, sizeof(hdr));
-	sh_write(g_shm, g_fb, sizeof(g_fb));
 }
 
 #endif /* CONFIG_OVE_FB */
