@@ -25,6 +25,7 @@
 #include "ove_net_ready.h"
 #include "lxp_ove_err.h"
 #include "lxp_ove_thread_adapter.h"
+#include "lxp_ove_port_common.h"
 #include "lxp/lxp_config.h"
 #include "lxp/lxp_net_ops.h"
 #include "ove/types.h" /* OVE_OK — the ove_net return the adapter forwards */
@@ -208,6 +209,22 @@ static void test_adapter_ops_wired(void **state)
 	assert_non_null(ops->netif_set_addr);
 	assert_non_null(ops->netif_set_up);
 	assert_true(ops->capabilities & LXP_NET_CAP_SOCKET_READY_EVENT);
+}
+
+/* LXP measures wait deadlines on time_us and serves time_ns as the guest's
+ * CLOCK_MONOTONIC: both must read one clock. ove_time_get_us counts whole
+ * ticks on the RTOS engines, so a deadline on it ends early by the guest's. */
+static void test_port_deadline_clock_is_guest_clock(void **state)
+{
+	(void)state;
+	const lxp_cortex_m_port_common_t common = {LXP_OVE_PORT_SERVICES(NULL, "", NULL)};
+	uint64_t before = 0, us = 0, after = 0;
+	assert_true(common.time_ns == ove_time_get_ns);
+	assert_true(common.time_us != ove_time_get_us);
+	assert_int_equal(ove_time_get_ns(&before), OVE_OK);
+	assert_int_equal(common.time_us(&us), OVE_OK);
+	assert_int_equal(ove_time_get_ns(&after), OVE_OK);
+	assert_true(before / 1000u <= us && us <= after / 1000u);
 }
 
 static void test_fs_adapter_ops_wired(void **state)
@@ -1264,6 +1281,7 @@ int test_lxp_adapter_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_error_translation_is_exhaustive),
 		cmocka_unit_test(test_adapter_ops_wired),
+		cmocka_unit_test(test_port_deadline_clock_is_guest_clock),
 		cmocka_unit_test(test_fs_adapter_ops_wired),
 		cmocka_unit_test(test_block_adapter_media_arbitration),
 		cmocka_unit_test(test_fs_adapter_serialized_lifecycle),

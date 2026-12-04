@@ -13,6 +13,12 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+/* The Linux guest's clock and wait deadlines run on ove_time_get_ns below. The
+ * DWT stops in tickless sleep and the tick hook that extends it does not run. */
+#if defined(CONFIG_OVE_LINUX) && configUSE_TICKLESS_IDLE
+#error "the DWT nanosecond clock does not run through tickless idle"
+#endif
+
 int ove_time_get_us(uint64_t *out)
 {
 	if (out == NULL) {

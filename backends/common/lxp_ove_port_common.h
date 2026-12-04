@@ -30,10 +30,23 @@
 	.dynamic_pool_stride = LXP_DYN_POOL_SIZE, .dynamic_pool_count = LXP_NREG,     \
 	.exec_captures = (captures), .exec_capture_count = LXP_NSLOT
 
+/* LXP's deadline clock: the guest's CLOCK_MONOTONIC (ove_time_get_ns) in
+ * microseconds. ove_time_get_us counts whole RTOS ticks on some engines, so
+ * a deadline measured on it could expire up to a tick early by the guest's
+ * own clock. */
+static inline int lxp_ove_time_us(uint64_t *out)
+{
+	uint64_t ns = 0;
+	int rc = ove_time_get_ns(&ns);
+	if (rc == OVE_OK)
+		*out = ns / 1000u;
+	return rc;
+}
+
 /* oveRTOS time, memory statistics and thread reporting, plus the engine's
  * uname version string and memory-contract validator. */
 #define LXP_OVE_PORT_SERVICES(thread_list_fn, version, validator)                                \
-	.time_us = ove_time_get_us, .time_ns = ove_time_get_ns, .thread_list = (thread_list_fn), \
+	.time_us = lxp_ove_time_us, .time_ns = ove_time_get_ns, .thread_list = (thread_list_fn), \
 	.mem_stats = lxp_ove_mem_stats_read, .system_version = (version),                        \
 	.validate_memory_contract = (validator)
 
