@@ -25,8 +25,9 @@ function pollFramebuffer(format, w, h, pixels, fileSize = 16 + pixels.length) {
     g.ws._fs = { lookupPath: () => ({ node: { contents, usedBytes: fileSize } }) };
     g.ws._emit = (buf) => frames.push(buf.slice(0));
     g.ws._pollFramebuffer();
-    assert.equal(frames.length, 0);
-    g.ws._pollFramebuffer();
+    const taken = frames.length;
+    g.ws._pollFramebuffer(); // the frame was taken; nothing new to post
+    assert.equal(frames.length, taken);
     return frames;
 }
 

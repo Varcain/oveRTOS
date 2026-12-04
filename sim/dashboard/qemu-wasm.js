@@ -124,7 +124,6 @@ function Link() {
     this._audioInWpos = 0;
     this._eventRpos = 0;
     this._eventDropped = 0;
-    this._fbPending = false;
     this._fbFrame = null;              /* reused FRAME_FB buffer */
     this._stdin = [];                  /* console bytes for the firmware's UART */
     this._serial = [];
@@ -294,18 +293,10 @@ function fileView(fs, path) {
 Link.prototype._pollFramebuffer = function () {
     var f = fileView(this._fs, FB_PATH);
     if (!f || f.size < FB_HDR_SIZE) return;
+    /* Writers set the dirty flag after the pixels: a dirty frame is whole. */
     if (f.view.getUint32(0, true) !== FB_MAGIC ||
-        !f.view.getUint32(FB_OFF_DIRTY, true)) {
-        this._fbPending = false;
+        !f.view.getUint32(FB_OFF_DIRTY, true))
         return;
-    }
-    /* The header (dirty flag included) lands one write before the pixels:
-     * take the frame on the poll after the one that first saw it. */
-    if (!this._fbPending) {
-        this._fbPending = true;
-        return;
-    }
-    this._fbPending = false;
 
     var w = f.view.getUint16(4, true), h = f.view.getUint16(6, true);
     var xrgb = f.view.getUint32(8, true) === FB_FMT_XRGB8888;
