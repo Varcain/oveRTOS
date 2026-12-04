@@ -67,6 +67,15 @@ Trade-off: kernel frames become `?? ()` (re-`add-symbol-file <firmware>` to
 inspect the kernel side). Omit the flag to keep the firmware for
 cross-boundary/kernel debugging.
 
+!!! tip "Kernel memory on QEMU"
+    QEMU's gdbstub reads memory through the CPU's current MPU context. Stopped
+    in an unprivileged guest program, addresses outside its MPU regions (most
+    firmware/kernel globals) give "Cannot access memory". On the AN500,
+    `maintenance packet Qqemu.PhyMemMode:1` switches it to physical memory
+    reads (not the system registers; `:0` switches back). On the AN521 the
+    firmware runs at aliases that physical mode cannot read: stop in kernel
+    code instead.
+
 ## Other commands
 
 - `ove-fdpic-map <comm> <elf>` — map an already-loaded program's symbols.

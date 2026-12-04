@@ -180,7 +180,7 @@ BusyBox and uClibc-ng options are set with a `buildroot_kconfig` mapping in `boa
 ```yaml
 buildroot_kconfig:
   busybox:
-    - CONFIG_TREE=y
+    - CONFIG_PSTREE=y
     - "# CONFIG_SEQ is not set"
   uclibc:
     - UCLIBC_HAS_BSD_B64_NTOP_B64_PTON=y
