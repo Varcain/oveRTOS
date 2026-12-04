@@ -51,12 +51,13 @@ PORT, BAUD = "/dev/ttyACM0", 115200
 # the next command is eaten as the password.
 #
 # The load targets the paths most likely to hold the coordinator:
-#   cat  - 200 KiB of read()/write(), ~50 back-to-back DEFER events each capped at
-#          LXP_SYSCALL_QUANTUM_BYTES (4096)
+#   cat  - 200 KiB of read()/write(), ~50 back-to-back DEFER events of busybox's 4 KiB
+#          copy buffer (CONFIG_FEATURE_COPYBUF_KB=4; rootfs reads are not clamped)
 #   find - a getdents/stat storm: many small DEFER events
 #   fork - a fork+exec loop: program load + FDPIC relocation per iteration
-# NOT covered: LXP_SYSCALL_FILE_QUANTUM_BYTES (64 KiB) bounds pread64/pwrite64 only, and nothing
-# here issues them (busybox cp is read/write, so it rides the 4 KiB quantum).
+# NOT covered: a read of a whole rootfs or tmpfs file in one call (LXP does not clamp those),
+# and LXP_SYSCALL_FILE_QUANTUM_BYTES (64 KiB), which bounds pread64/pwrite64 on devices,
+# hostfs and /proc; nothing here issues them.
 STEPS = [
     ("root", 5),
     ("root", 5),

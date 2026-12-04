@@ -426,12 +426,10 @@ add_compile_definitions(LXP_NREG=6)
 {% elif config.get("CONFIG_OVE_LINUX_QEMU_PSRAM_256M") == True %}
 # 256 MiB of PSRAM (ove's patched QEMU): the pools fill the top 128 MiB. Qt-sized guests
 # get 16 MiB dynamic pools: 7x(256K+16M) = 113.75 MiB, plus remote-exec's 256K stage and
-# the exec captures (freertos_lxp_host.c asserts the fit). uClibc's FDPIC ld.so reads a
-# library's data segment with one pread that must complete, and QtWidgets' is 162 KiB:
-# let a rootfs file copy run to 256 KiB per syscall. LXP sizes the mapping table from the
-# pool, one record per 4 KiB page: 32 KiB of host RAM per arena (seven regions and tmpfs).
-add_compile_definitions(LXP_NREG=7 LXP_DYN_POOL_SIZE=0x1000000u
-                        LXP_SYSCALL_FILE_QUANTUM_BYTES=0x40000u)
+# the exec captures (freertos_lxp_host.c asserts the fit). LXP sizes the mapping table
+# from the pool, one record per 4 KiB page: 32 KiB of host RAM per arena (seven regions
+# and tmpfs).
+add_compile_definitions(LXP_NREG=7 LXP_DYN_POOL_SIZE=0x1000000u)
 {% else %}
 # FreeRTOS keeps its pools in a linker-placed .psram section in the top 8 MiB:
 # 10x(256K+512K) = 7.5 MiB, leaving room for remote-exec's 256K stage and the
