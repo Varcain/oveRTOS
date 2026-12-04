@@ -74,10 +74,13 @@ The coordinator gives completed filesystem, socket, console, and ordinary
 guest wakeups weighted 4:3:2:1 service opportunities, rotates among processes
 within each class, and promotes a class after 20 ms of waiting. This prevents a
 network-heavy guest from consuming every coordinator opportunity without
-letting storage service preempt the RT scope task. Expired sleeps and woken or
-timed-out futex waits resume on every coordinator scan, outside this schedule
-and still one completion per scan; a filesystem turn taken this way is given
-back to the filesystem class. `/proc/lxp_fs` reports queue
+letting storage service preempt the RT scope task. Expired sleeps and poll
+timeouts and woken or timed-out futex waits resume on every coordinator scan,
+outside this schedule and still one completion per scan; a filesystem turn
+taken this way is given back to the filesystem class. If nothing else in a scan
+made progress, ready socket, poll, console, pipe, and pty waits outside the
+selected class are retried in that scan, still one completion at most, skipping
+stopped and runnable processes. `/proc/lxp_fs` reports queue
 depth/high-water, request and byte counts, service time, cancellations,
 failures, and budget overruns.
 
@@ -416,9 +419,10 @@ starts at file offset 0, so `arm-buildroot-uclinuxfdpiceabi-addr2line -Cfe
 output/buildroot/<profile>/staging/lib/libuClibc-1.0.58.so 0x3a1c4` (host
 toolchain in the same tree's `host/bin`; `<profile>` is for example
 `overtos_fdpic_hardfloat`, the F746 default) names the function, and the source
-line when the guest was built with debug info. Programs are not installed to
-`staging/`; disassemble a program's offset from its stripped `target/` copy
-with the toolchain's `objdump -d`.
+line when the guest was built with debug info. Most programs are not installed
+to `staging/` (a few packages, such as curl, lua, and sqlite3, put unstripped
+copies in `staging/usr/bin`); disassemble any other program's offset from its
+stripped `target/` copy with the toolchain's `objdump -d`.
 
 Ignore the first cycle while arming the scope. Then save an idle baseline before
 starting the load. At the guest prompt, use a bounded set of background jobs so
