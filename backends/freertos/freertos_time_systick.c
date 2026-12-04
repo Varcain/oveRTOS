@@ -15,6 +15,7 @@
 
 #include "ove/time.h"
 #include "ove_backend_common.h"
+#include "ove_ns_to_ticks.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "ove_freertos_systick.h"
@@ -74,7 +75,7 @@ int ove_time_get_ns(uint64_t *out)
 void ove_time_delay_ms(uint32_t ms)
 {
 	OVE_RETURN_IF_ISR();
-	vTaskDelay(pdMS_TO_TICKS(ms));
+	vTaskDelay(ove_ms_to_ticks(ms));
 }
 
 void ove_time_delay_us(uint32_t us)
@@ -85,5 +86,5 @@ void ove_time_delay_us(uint32_t us)
 	if (ms == 0) {
 		ms = 1;
 	}
-	vTaskDelay(pdMS_TO_TICKS(ms));
+	vTaskDelay(ove_ms_to_ticks(ms));
 }

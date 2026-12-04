@@ -93,6 +93,14 @@ int main(void)
 		check(next >= previous, "conversion is monotone across finite boundaries");
 		previous = next;
 	}
+	/* Millisecond waits round up like nanosecond ones; zero stays zero. */
+	static const uint32_t ms_values[] = {0, 1, 9, 10, 11, 15, 999, 1000, 1001};
+	for (unsigned i = 0; rate <= 1000000 && i < sizeof(ms_values) / sizeof(ms_values[0]); ++i) {
+		uint64_t want = oracle(ms_values[i] * UINT64_C(1000000));
+		if (want < limit)
+			check(ove_ms_to_ticks(ms_values[i]) == want,
+			      "milliseconds round up to ticks");
+	}
 	printf("freertos timeout arithmetic: bits=%u rate=%" PRIu64
 	       " cases=%u checks=%u failures=%u\n",
 	       OVE_TICK_BITS, rate, count, checks, failures);

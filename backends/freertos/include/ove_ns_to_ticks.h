@@ -79,4 +79,11 @@ static inline TickType_t ove_ns_to_ticks(uint64_t ns)
 	return (TickType_t)(ticks + tail);
 }
 
+/* Milliseconds to ticks, rounded up. pdMS_TO_TICKS rounds down, so below a
+ * 1 kHz tick it turns a short wait into zero ticks: a yield or a poll. */
+static inline TickType_t ove_ms_to_ticks(uint32_t ms)
+{
+	return (TickType_t)(((uint64_t)ms * configTICK_RATE_HZ + 999u) / 1000u);
+}
+
 #endif /* OVE_NS_TO_TICKS_FREERTOS_H */

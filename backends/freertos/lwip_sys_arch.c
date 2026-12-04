@@ -21,6 +21,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
+#include "ove_ns_to_ticks.h"
 
 /* ── Zero-heap static pools ─────────────────────────────────── */
 
@@ -138,7 +139,7 @@ void sys_sem_signal(sys_sem_t *sem)
 
 u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
 {
-	TickType_t ticks = (timeout == 0) ? portMAX_DELAY : pdMS_TO_TICKS(timeout);
+	TickType_t ticks = (timeout == 0) ? portMAX_DELAY : ove_ms_to_ticks(timeout);
 	TickType_t start = xTaskGetTickCount();
 	if (xSemaphoreTake(*sem, ticks) == pdTRUE) {
 		TickType_t elapsed = (xTaskGetTickCount() - start) * portTICK_PERIOD_MS;
@@ -283,7 +284,7 @@ err_t sys_mbox_trypost_fromisr(sys_mbox_t *mbox, void *msg)
 u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 {
 	void *tmp = NULL;
-	TickType_t ticks = (timeout == 0) ? portMAX_DELAY : pdMS_TO_TICKS(timeout);
+	TickType_t ticks = (timeout == 0) ? portMAX_DELAY : ove_ms_to_ticks(timeout);
 	TickType_t start = xTaskGetTickCount();
 	if (xQueueReceive(*mbox, &tmp, ticks) == pdTRUE) {
 		if (msg)

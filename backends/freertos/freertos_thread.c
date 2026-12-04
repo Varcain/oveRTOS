@@ -11,6 +11,7 @@
 #include "ove/storage.h"
 #include "ove_backend_common.h"
 #include "ove_freertos_priority.h"
+#include "ove_ns_to_ticks.h"
 #include "ove_config.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -271,7 +272,7 @@ void ove_thread_set_priority(ove_thread_t handle, ove_prio_t prio)
 void ove_thread_sleep_ms(uint32_t ms)
 {
 	OVE_RETURN_IF_ISR();
-	vTaskDelay(pdMS_TO_TICKS(ms));
+	vTaskDelay(ove_ms_to_ticks(ms));
 }
 
 void ove_thread_yield(void)

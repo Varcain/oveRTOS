@@ -14,6 +14,7 @@
 #include "ove/log.h"
 #include "ove_backend_common.h"
 #include "ove_freertos_priority.h"
+#include "ove_ns_to_ticks.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -37,8 +38,8 @@
 int ove_hal_pm_enter_state(ove_pm_state_t state, uint32_t expected_idle_ms)
 {
 	TickType_t ticks = (expected_idle_ms == OVE_PM_NO_TIMEOUT)
-				   ? pdMS_TO_TICKS(PM_STATE_RESIDENCY_MS)
-				   : pdMS_TO_TICKS(expected_idle_ms);
+				   ? ove_ms_to_ticks(PM_STATE_RESIDENCY_MS)
+				   : ove_ms_to_ticks(expected_idle_ms);
 
 	(void)state;
 	if (ticks == 0)

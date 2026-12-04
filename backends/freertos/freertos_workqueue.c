@@ -9,6 +9,7 @@
 #include "ove/workqueue.h"
 #include "ove/storage.h"
 #include "ove_freertos_priority.h"
+#include "ove_ns_to_ticks.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -89,7 +90,7 @@ static void drain_timer_daemon(void)
 
 static TickType_t work_delay_ticks(uint32_t delay_ms)
 {
-	TickType_t ticks = pdMS_TO_TICKS(delay_ms);
+	TickType_t ticks = ove_ms_to_ticks(delay_ms);
 	return ticks > 0 ? ticks : 1;
 }
 

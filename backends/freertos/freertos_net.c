@@ -184,7 +184,7 @@ static void eth_rx_task(void *arg)
 			backlog = 0;
 
 		if (tokens > 0)
-			vTaskDelay(pdMS_TO_TICKS(1u));
+			vTaskDelay(ove_ms_to_ticks(1u));
 	}
 #else
 	for (;;) {
@@ -193,7 +193,7 @@ static void eth_rx_task(void *arg)
 			break;
 		if (n > 0)
 			rx_frames_queued();
-		vTaskDelay(pdMS_TO_TICKS(1u));
+		vTaskDelay(ove_ms_to_ticks(1u));
 	}
 #endif
 	vTaskDelete(NULL);
@@ -302,7 +302,7 @@ int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 	if (!s_tcpip_ready) {
 		tcpip_init(tcpip_init_done, NULL);
 		while (!s_tcpip_ready) {
-			vTaskDelay(pdMS_TO_TICKS(10));
+			vTaskDelay(ove_ms_to_ticks(10));
 		}
 	}
 
