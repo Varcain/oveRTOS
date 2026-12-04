@@ -67,9 +67,10 @@ void ove_hal_fb_present(int x, int y, int w, int h)
 {
 	/* Clean (flush) the framebuffer's dirty D-cache lines to SDRAM. The privileged /dev/fb0
 	 * writer and the guest both see SDRAM through Normal WBWA mappings, so pixels can remain in
-	 * cache while the LTDC bus master reads physical SDRAM. Called at ~30 Hz from the run-loop
-	 * tick, which coalesces scanline writes into one push. The CPU-only guest program pool needs
-	 * no such maintenance because coordinator and guest share one coherent cacheable view. */
+	 * cache while the LTDC bus master reads physical SDRAM. Called from the run-loop tick 16 ms
+	 * after a redraw's first write, which coalesces its scanline writes into one push. The
+	 * CPU-only guest program pool needs no such maintenance because coordinator and guest share
+	 * one coherent cacheable view. */
 	uint8_t *fb = display_get_framebuffer(g_disp);
 	if (!fb || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > FB_W || y + h > FB_H)
 		return;
