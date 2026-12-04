@@ -466,6 +466,74 @@ static void test_fs_adapter_async_cancel_retires_owner(void **state)
 	ops->run_end();
 }
 
+/* Issue one asynchronous call; if it parks, wait for the wake and retry it. */
+static int fs_async_call(int op, lxp_fs_file_t file, void *buf, size_t *done, lxp_fs_stat_t *st)
+{
+	const lxp_fs_ops_t *ops = &g_lxp_host_fs_ops;
+	int rc = LXP_ERR_WOULD_BLOCK;
+
+	for (int attempt = 0; attempt < 2 && rc == LXP_ERR_WOULD_BLOCK; attempt++) {
+		unsigned kicks = __atomic_load_n(&g_fs_kicks, __ATOMIC_RELAXED);
+		switch (op) {
+		case 0:
+			rc = ops->file_pread(file, buf, 8192u, 0u, done);
+			break;
+		case 1:
+			rc = ops->file_pwrite(file, buf, 8192u, 0u, done);
+			break;
+		case 2:
+			rc = ops->file_read(file, buf, 8192u, done);
+			break;
+		case 3:
+			rc = ops->file_write(file, buf, 8192u, done);
+			break;
+		default:
+			rc = ops->file_stat(file, st);
+			break;
+		}
+		for (unsigned int i = 0; rc == LXP_ERR_WOULD_BLOCK && i < 100000u &&
+					 __atomic_load_n(&g_fs_kicks, __ATOMIC_RELAXED) == kicks;
+		     i++)
+			ove_thread_yield();
+	}
+	return rc;
+}
+
+/* An asynchronous transfer owns only the chunk request it collected. A larger
+ * call returns that chunk as a short transfer, so nothing stays in flight to
+ * block the same owner's next, different operation. */
+static void test_fs_adapter_async_transfer_owns_one_chunk(void **state)
+{
+	(void)state;
+	const lxp_fs_ops_t *ops = &g_lxp_host_fs_ops;
+	char path[] = "/tmp/ove-lxp-fs-chunk-XXXXXX";
+	static uint8_t data[8192];
+	lxp_fs_file_t handle = NULL;
+	lxp_fs_stat_t st;
+	size_t done = 0;
+	int fd = mkstemp(path);
+	assert_true(fd >= 0);
+	assert_int_equal(write(fd, data, sizeof(data)), (ssize_t)sizeof(data));
+	assert_int_equal(close(fd), 0);
+
+	assert_int_equal(ops->run_begin(test_fs_ready, &g_fs_ready_cookie), LXP_OK);
+	ops->request_owner(0u);
+	assert_int_equal(ops->file_open(path, LXP_FS_O_READ | LXP_FS_O_WRITE, &handle), LXP_OK);
+	/* pread, pwrite, read, write, each followed by a stat. */
+	for (int op = 0; op < 4; op++) {
+		ops->request_owner(60u + (unsigned int)op);
+		assert_int_equal(fs_async_call(op, handle, data, &done, NULL), LXP_OK);
+		assert_int_equal(done, 4096u);
+		assert_int_equal(fs_async_call(4, handle, NULL, NULL, &st), LXP_OK);
+		assert_int_equal(st.size, sizeof(data));
+	}
+
+	ops->request_owner(0u);
+	assert_int_equal(ops->file_close(handle), LXP_OK);
+	assert_int_equal(ops->path_unlink(path), LXP_OK);
+	ops->run_end();
+}
+
 /* open -> close through the adapter reaches the ove_net backend (posix_net):
  * exercises the storage-pool slot alloc/free and the ove_socket_open_ex bridge.
  * Readiness remains subscribed until the last concurrently owned socket closes. */
@@ -1100,6 +1168,7 @@ int test_lxp_adapter_run(void)
 		cmocka_unit_test(test_fs_adapter_serialized_lifecycle),
 		cmocka_unit_test(test_fs_adapter_async_completion),
 		cmocka_unit_test(test_fs_adapter_async_cancel_retires_owner),
+		cmocka_unit_test(test_fs_adapter_async_transfer_owns_one_chunk),
 		cmocka_unit_test(test_adapter_open_close),
 		cmocka_unit_test(test_host_facade_owns_composition),
 		cmocka_unit_test(test_host_facade_configured_bootstrap),

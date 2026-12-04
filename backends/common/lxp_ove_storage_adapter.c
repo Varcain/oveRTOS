@@ -1480,6 +1480,14 @@ static int fs_file_close(lxp_fs_file_t file)
 	return submit(&request);
 }
 
+/* An asynchronous call owns one request. Submitting the next chunk after a
+ * collected one would leave it in flight with no caller to collect it, so the
+ * first chunk returns as a short transfer and the guest asks for the rest. */
+static int async_transfer(void)
+{
+	return lxp_async_gate_selected(&g_async_gate) != 0u;
+}
+
 static int fs_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *bytes_read)
 {
 	uint8_t *destination = buf;
@@ -1506,7 +1514,7 @@ static int fs_file_read(lxp_fs_file_t file, void *buf, size_t count, size_t *byt
 		if (received > chunk)
 			return LXP_ERR_IO;
 		total += received;
-		if (rc != LXP_OK || received < chunk) {
+		if (rc != LXP_OK || received < chunk || async_transfer()) {
 			*bytes_read = total;
 			return total != 0u ? LXP_OK : rc;
 		}
@@ -1541,7 +1549,7 @@ static int fs_file_write(lxp_fs_file_t file, const void *buf, size_t count, size
 		if (written > chunk)
 			return LXP_ERR_IO;
 		total += written;
-		if (rc != LXP_OK || written < chunk) {
+		if (rc != LXP_OK || written < chunk || async_transfer()) {
 			*bytes_written = total;
 			return total != 0u ? LXP_OK : rc;
 		}
@@ -1578,7 +1586,7 @@ static int fs_file_pread(lxp_fs_file_t file, void *buf, size_t count, uint64_t o
 		if (received > chunk)
 			return LXP_ERR_IO;
 		total += received;
-		if (rc != LXP_OK || received < chunk) {
+		if (rc != LXP_OK || received < chunk || async_transfer()) {
 			*bytes_read = total;
 			return total != 0u ? LXP_OK : rc;
 		}
@@ -1615,7 +1623,7 @@ static int fs_file_pwrite(lxp_fs_file_t file, const void *buf, size_t count, uin
 		if (written > chunk)
 			return LXP_ERR_IO;
 		total += written;
-		if (rc != LXP_OK || written < chunk) {
+		if (rc != LXP_OK || written < chunk || async_transfer()) {
 			*bytes_written = total;
 			return total != 0u ? LXP_OK : rc;
 		}
