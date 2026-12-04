@@ -400,6 +400,26 @@ the coordinator emits the existing single `[lxp] guest-exit ...` line. A fault
 in privileged Zephyr or oveRTOS code still receives Zephyr's full dump and
 halts; the dump hook does not hide host failures.
 
+A contained memory fault's line ends with the faulting `pc` and `lr` when the
+port captured a valid exception frame, each followed by the rootfs file and
+byte offset that hold it when the address lies in one (guest text executes in
+place), for example:
+
+```text
+[lxp] guest-exit slot=2 pid=31 comm=app status=139 reason=memory-fault signal=11 detail=0x00000082 address=0x00000000 pc=0x6005a1c4 (/lib/libuClibc-1.0.58.so+0x3a1c4) lr=0x60412c49 (/usr/bin/app+0x2c49)
+```
+
+`lr` keeps the Thumb bit and points after the call. The printed path is the
+rootfs file itself, not a symlink to it, and the profile's `staging/` directory
+holds an unstripped copy of each library under the same name. Library text
+starts at file offset 0, so `arm-buildroot-uclinuxfdpiceabi-addr2line -Cfe
+output/buildroot/<profile>/staging/lib/libuClibc-1.0.58.so 0x3a1c4` (host
+toolchain in the same tree's `host/bin`; `<profile>` is for example
+`overtos_fdpic_hardfloat`, the F746 default) names the function, and the source
+line when the guest was built with debug info. Programs are not installed to
+`staging/`; disassemble a program's offset from its stripped `target/` copy
+with the toolchain's `objdump -d`.
+
 Ignore the first cycle while arming the scope. Then save an idle baseline before
 starting the load. At the guest prompt, use a bounded set of background jobs so
 the personality's process slots are stressed without being exhausted:
@@ -485,15 +505,17 @@ resolution, so the RTOS application does not need a shell-specific launch API.
 Per-launch policy uses `ove_lxp_launch_config_t`, not canonical LXP's launch
 structure. `ove_lxp_console_bind()` supplies interactive I/O while the separate
 `ove_lxp_console_bind_diagnostics()` opt-in supplies bounded ENOSYS and abnormal
-exit reports without overwriting application I/O callbacks. The console's
-bounded `ove_lxp_console_printf()` removes private formatting helpers while
-preserving the QEMU-specific personality console routing. The common binding
-owns tty lookahead and run-scoped readiness; the board-selected console HAL
-owns the ordinary native console or QEMU's dedicated CMSDK UART1. The host
-facade translates guest termination records field by field; reason values are
-mapped explicitly and the `comm` string remains callback-lifetime data by
-contract. `ove_lxp_rt_scope_bind()` similarly owns the `/proc/rt_scope`
-callback rather than exposing its formatter to the application.
+exit reports, including a fault's `pc`/`lr` with their rootfs file and offset,
+without overwriting application I/O callbacks. The console's bounded
+`ove_lxp_console_printf()` removes private formatting helpers while preserving
+the QEMU-specific personality console routing. The common binding owns tty
+lookahead and run-scoped readiness; the board-selected console HAL owns the
+ordinary native console or QEMU's dedicated CMSDK UART1. The host facade
+translates guest termination records field by field; reason values are mapped
+explicitly, the `comm` string remains callback-lifetime data by contract, and
+the `pc_path`/`lr_path` strings stay valid for the run.
+`ove_lxp_rt_scope_bind()` similarly owns the `/proc/rt_scope` callback rather
+than exposing its formatter to the application.
 
 The application retains its post-phase-1 socket smoke because that is a demo
 workload and readiness report, not provider lifecycle. It queries the host-owned

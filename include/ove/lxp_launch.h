@@ -38,6 +38,15 @@ typedef struct ove_lxp_guest_exit_info {
 	uint16_t _pad;
 	uint32_t detail;
 	uintptr_t address;
+	/** Faulting PC and LR, or 0 when unavailable. LR keeps the Thumb bit and points
+	 * after the call. The paths name the rootfs file holding each address, or are
+	 * NULL when it is in none; they stay valid for the run. */
+	uintptr_t pc;
+	uintptr_t lr;
+	const char *pc_path;
+	const char *lr_path;
+	uintptr_t pc_offset; /**< Byte offset of @c pc in @c pc_path. */
+	uintptr_t lr_offset; /**< Byte offset of @c lr in @c lr_path. */
 } ove_lxp_guest_exit_info_t;
 
 typedef long (*ove_lxp_write_fn)(void *ctx, int fd, const void *buf, size_t len);

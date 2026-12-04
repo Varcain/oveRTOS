@@ -132,15 +132,30 @@ static void console_report_enosys(long nr)
 	ove_lxp_console_printf("[lxp] unimplemented syscall nr=%ld\n", nr);
 }
 
+static void console_report_code_address(const char *name, uintptr_t addr, const char *path,
+					uintptr_t offset)
+{
+	if (!addr)
+		return;
+	ove_lxp_console_printf(" %s=0x%08lx", name, (unsigned long)addr);
+	if (path)
+		ove_lxp_console_printf(" (%s+0x%lx)", path, (unsigned long)offset);
+}
+
+/* One line in several writes: the printf buffer would truncate a line carrying two
+ * library paths and drop its newline. */
 static void console_report_guest_exit(const ove_lxp_guest_exit_info_t *info)
 {
 	if (!info || info->reason == OVE_LXP_EXIT_REASON_NORMAL)
 		return;
 	ove_lxp_console_printf("[lxp] guest-exit slot=%d pid=%d comm=%s status=%d reason=%s "
-			       "signal=%u detail=0x%08lx address=0x%08lx\n",
+			       "signal=%u detail=0x%08lx address=0x%08lx",
 			       info->slot, info->pid, info->comm ? info->comm : "?", info->status,
 			       guest_exit_reason_name(info->reason), (unsigned int)info->signal,
 			       (unsigned long)info->detail, (unsigned long)info->address);
+	console_report_code_address("pc", info->pc, info->pc_path, info->pc_offset);
+	console_report_code_address("lr", info->lr, info->lr_path, info->lr_offset);
+	ove_lxp_console_write("\n");
 }
 
 void ove_lxp_console_bind_diagnostics(ove_lxp_launch_config_t *config)

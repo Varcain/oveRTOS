@@ -112,6 +112,12 @@ int lxp_host_run(const lxp_host_t *host, const lxp_launch_config_t *config, cons
 				.signal = 11,
 				.detail = 0x1234u,
 				.address = 0x5678u,
+				.pc = 0x60001234u,
+				.lr = 0x60200041u,
+				.pc_path = "/lib/libuClibc-1.0.58.so",
+				.lr_path = "/usr/bin/app",
+				.pc_offset = 0x1234u,
+				.lr_offset = 0x40u,
 			};
 			config->on_guest_exit(config->guest_exit_ctx, &info);
 		}
@@ -750,6 +756,12 @@ static void test_host_facade_owns_composition(void **state)
 	assert_int_equal(g_guest_exit_info.reason, OVE_LXP_EXIT_REASON_STATE_CORRUPTION);
 	assert_int_equal(g_guest_exit_info.detail, 0x1234u);
 	assert_int_equal(g_guest_exit_info.address, 0x5678u);
+	assert_int_equal(g_guest_exit_info.pc, 0x60001234u);
+	assert_int_equal(g_guest_exit_info.lr, 0x60200041u);
+	assert_string_equal(g_guest_exit_info.pc_path, "/lib/libuClibc-1.0.58.so");
+	assert_string_equal(g_guest_exit_info.lr_path, "/usr/bin/app");
+	assert_int_equal(g_guest_exit_info.pc_offset, 0x1234u);
+	assert_int_equal(g_guest_exit_info.lr_offset, 0x40u);
 
 	/* One parsed host serves sequential launches, while launch callbacks remain
 	 * scoped to the invocation that supplied them. The system keeps its names. */
@@ -991,6 +1003,66 @@ static void test_console_adapter_binds_diagnostics_separately(void **state)
 	ove_lxp_console_bind_diagnostics(NULL);
 }
 
+/* Run the bound guest-exit printer with stdout redirected and return what it wrote. */
+static const char *capture_guest_exit_line(const ove_lxp_guest_exit_info_t *info)
+{
+	static char text[512];
+	ove_lxp_launch_config_t config = {0};
+	ove_lxp_console_bind_diagnostics(&config);
+	FILE *capture = tmpfile();
+	assert_non_null(capture);
+	assert_int_equal(fflush(stdout), 0);
+	int saved = dup(STDOUT_FILENO);
+	assert_true(saved >= 0);
+	assert_true(dup2(fileno(capture), STDOUT_FILENO) >= 0);
+	config.on_guest_exit(info);
+	assert_int_equal(fflush(stdout), 0);
+	assert_true(dup2(saved, STDOUT_FILENO) >= 0);
+	close(saved);
+	assert_int_equal(fseek(capture, 0, SEEK_SET), 0);
+	size_t length = fread(text, 1, sizeof(text) - 1u, capture);
+	text[length] = '\0';
+	assert_int_equal(fclose(capture), 0);
+	return text;
+}
+
+/* The pc and lr appear only when the port reported them, each with its rootfs file and
+ * offset when it has one, and the line still ends in one newline. */
+static void test_console_guest_exit_reports_code_addresses(void **state)
+{
+	(void)state;
+	ove_lxp_guest_exit_info_t info = {
+		.slot = 1,
+		.pid = 42,
+		.comm = "qtapp",
+		.status = 139,
+		.reason = OVE_LXP_EXIT_REASON_MEMORY_FAULT,
+		.signal = 11,
+		.detail = 0x82u,
+		.address = 0x10u,
+	};
+	const char *line = capture_guest_exit_line(&info);
+	assert_string_equal(line, "[lxp] guest-exit slot=1 pid=42 comm=qtapp status=139 "
+				  "reason=memory-fault signal=11 detail=0x00000082 "
+				  "address=0x00000010\n");
+
+	info.pc = 0x60401234u;
+	info.pc_path = "/usr/lib/libQt5Widgets.so.5.15.18-with-a-long-name-padding";
+	info.pc_offset = 0x1234u;
+	info.lr = 0x20000101u;
+	line = capture_guest_exit_line(&info);
+	assert_non_null(strstr(line, " address=0x00000010 pc=0x60401234 "
+				     "(/usr/lib/libQt5Widgets.so.5.15.18-with-a-long-name-padding+"
+				     "0x1234) lr=0x20000101\n"));
+
+	info.lr_path = info.pc_path;
+	info.lr_offset = 0x100u;
+	line = capture_guest_exit_line(&info);
+	assert_non_null(strstr(line, " lr=0x20000101 (/usr/lib/libQt5Widgets.so.5.15.18-with-a-"
+				     "long-name-padding+0x100)\n"));
+	assert_ptr_equal(strchr(line, '\n'), line + strlen(line) - 1);
+}
+
 static int32_t test_slot_lookup(uintptr_t identity)
 {
 	return identity == 0x1234u ? 3 : LXP_THREAD_SLOT_NONE;
@@ -1204,6 +1276,7 @@ int test_lxp_adapter_run(void)
 		cmocka_unit_test(test_observability_facade_copies_contract),
 		cmocka_unit_test(test_console_adapter_binds_only_console_policy),
 		cmocka_unit_test(test_console_adapter_binds_diagnostics_separately),
+		cmocka_unit_test(test_console_guest_exit_reports_code_addresses),
 		cmocka_unit_test(test_thread_adapter_copies_contract),
 		cmocka_unit_test(test_thread_adapter_zeros_unavailable_metrics),
 		cmocka_unit_test(test_thread_adapter_maps_unknown_state),

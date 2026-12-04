@@ -277,6 +277,12 @@ static void guest_exit_notify(void *ctx, const lxp_guest_exit_info_t *info)
 		.signal = info->signal,
 		.detail = info->detail,
 		.address = info->address,
+		.pc = info->pc,
+		.lr = info->lr,
+		.pc_path = info->pc_path,
+		.lr_path = info->lr_path,
+		.pc_offset = info->pc_offset,
+		.lr_offset = info->lr_offset,
 	};
 	config->on_guest_exit(&translated);
 }
