@@ -472,3 +472,73 @@ class DashboardBridgeTest(unittest.TestCase):
 
         with self.running_bridge() as address:
             asyncio.run(asyncio.wait_for(check(address), 5))
+
+    def queue_in_one_turn(self, post):
+        # Run every callback before the sender can catch up: a slow client.
+        def queue_burst():
+            worker = threading.Thread(target=post)
+            worker.start()
+            worker.join(timeout=2)
+
+        self.frames._server_loop.call_soon_threadsafe(queue_burst)
+
+    def test_slow_client_gets_coalesced_serial_and_bounded_trace(self):
+        frame_delivery, protocol = self.frames, self.protocol
+        chunks = [b"%05d " % index for index in range(2000)]
+        trace = struct.pack("<I", protocol.FRAME_TRACE) + bytes(3080)
+        log = struct.pack("<I", protocol.FRAME_LOG)
+        caps = struct.pack("<IB", protocol.FRAME_PROFILE, protocol.PROFILE_SUB_CAPS) + b"caps"
+        counts, profile = {}, []
+
+        def post_burst():
+            for index in range(2000):
+                frame_delivery.post_frame(trace)
+                if index < 1000:
+                    frame_delivery.post_frame(log + b"log %d" % index)
+            frame_delivery.post_frame(caps)
+            for chunk in chunks:
+                frame_delivery.post_serial(chunk)
+
+        async def check(address):
+            async with self.connect_websocket(address, close_timeout=0.5, max_size=None) as peer:
+                await peer.recv()
+                await peer.recv()
+                self.queue_in_one_turn(post_burst)
+                serial = b""
+                while not serial.endswith(chunks[-1]):
+                    frame = await peer.recv()
+                    kind = struct.unpack_from("<I", frame)[0]
+                    counts[kind] = counts.get(kind, 0) + 1
+                    if kind == protocol.FRAME_SERIAL:
+                        serial += frame[4:]
+                    elif kind == protocol.FRAME_PROFILE:
+                        profile.append(frame)
+                self.assertEqual(serial, b"".join(chunks))
+
+        with self.running_bridge() as address:
+            asyncio.run(asyncio.wait_for(check(address), 5))
+        self.assertEqual(counts[protocol.FRAME_SERIAL], 1)
+        self.assertEqual(counts[protocol.FRAME_LOG], 1000)
+        self.assertLessEqual(counts[protocol.FRAME_TRACE], 300)
+        self.assertEqual(profile, [caps])
+
+    def test_client_far_behind_gets_the_serial_tail_again(self):
+        frame_delivery = self.frames
+        chunks = [b"line %06d\r\n" % index for index in range(20000)]
+
+        def post_burst():
+            for chunk in chunks:
+                frame_delivery.post_serial(chunk)
+
+        async def check(address):
+            async with self.connect_websocket(address, close_timeout=0.5, max_size=None) as peer:
+                await peer.recv()
+                await peer.recv()
+                self.queue_in_one_turn(post_burst)
+                frame = await peer.recv()
+                self.assertEqual(struct.unpack_from("<I", frame)[0], self.protocol.FRAME_SERIAL_TAIL)
+                self.assertLessEqual(len(frame) - 4, 64 * 1024)
+                self.assertTrue(frame.endswith(chunks[-1]))
+
+        with self.running_bridge() as address:
+            asyncio.run(asyncio.wait_for(check(address), 5))

@@ -10,9 +10,20 @@ import struct
 from contextlib import suppress
 from threading import Lock
 
-from .protocol import FRAME_SERIAL
+from .protocol import (
+    FRAME_PROFILE,
+    FRAME_SERIAL,
+    FRAME_SERIAL_TAIL,
+    FRAME_THREAD,
+    FRAME_TRACE,
+    PROFILE_SUB_SAMPLES,
+)
 
 SERIAL_TAIL_SIZE = 64 * 1024
+MAX_PENDING = 256  # Past this, a slow client misses trace, profiler and thread samples.
+_DROPPABLE = (struct.pack("<I", FRAME_TRACE), struct.pack("<I", FRAME_THREAD),
+              struct.pack("<IB", FRAME_PROFILE, PROFILE_SUB_SAMPLES))
+SERIAL = object()  # Queue marker: send the client's buffered console output.
 
 _server_loop = None
 _clients = {}
@@ -31,7 +42,10 @@ def post_frame(frame):
 
 def _publish_frame(frame):
     for pending in _clients.values():
-        if frame is not None or pending.empty():
+        if frame is None:
+            if pending.empty():
+                pending.put_nowait(frame)
+        elif pending.qsize() < MAX_PENDING or not frame.startswith(_DROPPABLE):
             pending.put_nowait(frame)
 
 
@@ -46,9 +60,24 @@ def post_serial(data):
 
 
 def _publish_serial(data):
-    # Update the replay and the live queues in the same loop callback.
+    # Update the replay and the live queues in the same loop callback. Output
+    # a client has not been sent yet joins one frame; past the tail size the
+    # client gets the tail again instead.
     _keep_serial(data)
-    _publish_frame(struct.pack("<I", FRAME_SERIAL) + data)
+    for pending in _clients.values():
+        if not pending.serial:
+            pending.put_nowait(SERIAL)
+        pending.serial += data
+        if len(pending.serial) > SERIAL_TAIL_SIZE:
+            pending.serial[:] = _serial_tail
+            pending.serial_kind = FRAME_SERIAL_TAIL
+
+
+def take_serial(pending):
+    frame = struct.pack("<I", pending.serial_kind) + pending.serial
+    pending.serial.clear()
+    pending.serial_kind = FRAME_SERIAL
+    return frame
 
 
 def _keep_serial(data):

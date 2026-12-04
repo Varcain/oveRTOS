@@ -8,6 +8,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import socket
 import struct
 from contextlib import suppress
 from http import HTTPStatus
@@ -28,6 +29,7 @@ from .protocol import (
     FRAME_DEBUG_RESP,
     FRAME_FILE_REQ,
     FRAME_INPUT,
+    FRAME_SERIAL,
     FRAME_SERIAL_TAIL,
     FRAME_STATE,
 )
@@ -104,10 +106,12 @@ async def _send_frames(connection, pending, last_fb):
         while True:
             if pending.empty() and last_fb is not frames._last_fb_frame:
                 last_fb = frames._last_fb_frame
-                await asyncio.wait_for(connection.send(last_fb), timeout=2)
+                await asyncio.wait_for(connection.send(last_fb), timeout=10)
             frame = await pending.get()
+            if frame is frames.SERIAL:
+                frame = frames.take_serial(pending)
             if frame is not None:
-                await asyncio.wait_for(connection.send(frame), timeout=2)
+                await asyncio.wait_for(connection.send(frame), timeout=10)
     except ConnectionClosed:
         pass
     except asyncio.TimeoutError:  # noqa: UP041 - wait_for uses this type on Python 3.9 and 3.10.
@@ -174,7 +178,13 @@ async def serve(port, dashboard_dir, host=DEFAULT_HOST):
     debug_lock = asyncio.Lock()
 
     async def handle(connection):
+        # Keep the kernel's share of a slow client's backlog small, so it
+        # queues here where it can be coalesced or dropped.
+        sock = connection.transport.get_extra_info("socket")
+        if sock is not None:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
         pending = asyncio.Queue()
+        pending.serial, pending.serial_kind = bytearray(), FRAME_SERIAL
         frames._clients[connection] = pending
         pending.put_nowait(struct.pack("<I", FRAME_SERIAL_TAIL) + bytes(frames._serial_tail))
         sender = None
