@@ -970,7 +970,8 @@ def qemu_ready(emulator_dir, kind):
 
 def build_qemu(ove_dir, dl_dir, tools_dir, kind, manifest=None):
     """Build a QEMU of *kind*: "wasm" runs qemu-mps2 firmware in a browser,
-    "native" is a qemu-system-arm whose AN500 takes more than 16 MiB of PSRAM.
+    "native" is a qemu-system-arm whose AN500 and AN521 take more than
+    16 MiB of PSRAM.
 
     Layout:
         <dl_dir>/qemu-<version>.tar.xz                    — cached tarball
@@ -1231,7 +1232,7 @@ def cmd_ensure_toolchain(args):
     before .config exists, by Zephyr build/test paths to fetch the
     Zephyr SDK, by `make test-renode-*` to grab the Renode emulator on
     demand, and to build the WebAssembly QEMU for the browser demos or
-    the native QEMU whose AN500 takes more than 16 MiB of PSRAM.
+    the native QEMU whose AN500 and AN521 take more than 16 MiB of PSRAM.
     Supported names: `zig`, `zephyr-sdk`, `renode`, `qemu-wasm`,
     `qemu-native`.
     """

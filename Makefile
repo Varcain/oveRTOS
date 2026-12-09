@@ -626,7 +626,7 @@ help:
 	@echo "  ensure-toolchain-zig    - Install the zig toolchain"
 	@echo "  ensure-toolchain-zephyr-sdk - Install the Zephyr SDK"
 	@echo "  ensure-toolchain-qemu-wasm - Build QEMU for WebAssembly (web variant)"
-	@echo "  ensure-toolchain-qemu-native - Build the native QEMU with a larger AN500 PSRAM"
+	@echo "  ensure-toolchain-qemu-native - Build the native QEMU with a larger AN500/AN521 PSRAM"
 	@echo ""
 	@echo "Documentation:"
 	@echo "  docs                    - Build complete documentation site"

@@ -1,12 +1,12 @@
 #!/bin/bash
 # Build a native qemu-system-arm with the patches in config/qemu-native/patches/.
 #
-# Stock QEMU gives the MPS2-AN500 its real 16 MiB of PSRAM.  Linux profiles
-# that need more (Qt) run on this build, which accepts a larger -m on the
-# AN500.  It uses the release tarball and the browser emulator's device list
-# (config/qemu-wasm/mps2.mak), so only the MPS2 boards are built, and no
-# optional host features, so the binary needs only glib, zlib and libfdt
-# (when the host has it) at run time.
+# Stock QEMU gives the MPS2-AN500 and AN521 their real 16 MiB of PSRAM.
+# Linux profiles that need more run on this build, which accepts a larger
+# -m on both.  It uses the release tarball and the browser emulator's
+# device list (config/qemu-wasm/mps2.mak), so only the MPS2 boards are
+# built, and no optional host features, so the binary needs only glib,
+# zlib and libfdt (when the host has it) at run time.
 #
 # Needs a C compiler, Python 3.9 or later, Ninja, pkg-config and the
 # glib-2.0 (2.66 or later) and zlib development files.

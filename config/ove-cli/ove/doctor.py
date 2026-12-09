@@ -245,7 +245,7 @@ def _checks():
         os.path.join(native or ove_dir, "qemu-system-arm"),
         version_cmd=["--version"],
         hint="run 'ove ensure-toolchain qemu-native' to build "
-             "(AN500 with more than 16 MiB of PSRAM)"))
+             "(AN500 and AN521 with more than 16 MiB of PSRAM)"))
 
     # ── Manifest components (source tarballs / clones under dl/) ─────
     manifest = load_manifest(ove_dir)
