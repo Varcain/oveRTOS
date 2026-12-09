@@ -246,10 +246,9 @@ timer callback only accounts the quantum and wakes a small native seam thread
 to perform the guest ready-queue rotation in thread context; global
 `CONFIG_TIMESLICING` remains off. A guest resumed from park there moves to the
 head of the guest queue as on FreeRTOS. NuttX scales the guests' existing
-equal-priority `SCHED_RR` slices, with ratios rounded to the native kernel tick.
-NuttX rotates guests only at quantum expiry, so a woken guest there can wait
-out a running peer's quantum. In every engine, higher-priority host work
-remains immediately preemptive.
+equal-priority `SCHED_RR` slices, with ratios rounded to the native kernel tick,
+and a guest resumed from park takes the turn there too. In every engine,
+higher-priority host work remains immediately preemptive.
 
 After flashing any of the three STM32 Full-profile images, run the destructive,
 namespace-confined hardware regression (it only uses
