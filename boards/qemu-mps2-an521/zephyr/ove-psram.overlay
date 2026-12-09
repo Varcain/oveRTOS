@@ -3,10 +3,10 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Linux personality: split the AN521 PSRAM (16 MB @ 0x80000000) between a raw
+ * Linux personality: split the AN521 PSRAM (24 MiB @ 0x80000000 in ove's QEMU) between a raw
  * rootfs loaded by QEMU and a NOLOAD linker region ("OVE_PROG_RAM") for the
  * program pools. Keeping both out of the ELF keeps them clear of Zephyr's 4 MB
- * internal flash limit. The QEMU runner fits the rootfs to its 8 MiB window.
+ * internal flash limit. The QEMU runner fits the rootfs to its 16 MiB window.
  */
 
 /delete-node/ &psram;
@@ -21,14 +21,14 @@
 	/* qemu-run.sh rejects a rootfs larger than this reserved window. */
 	lxp_rootfs_ram: memory@80000000 {
 		device_type = "memory";
-		reg = <0x80000000 0x00800000>;
+		reg = <0x80000000 0x01000000>;
 	};
 
 	/* Guest program rows, their cold captures and the optional 256 KiB
-	 * netfs-exec stage in the upper 8 MiB. */
-	lxp_pool_ram: memory@80800000 {
+	 * netfs-exec stage in the 8 MiB above the rootfs. */
+	lxp_pool_ram: memory@81000000 {
 		device_type = "memory";
-		reg = <0x80800000 0x00800000>;
+		reg = <0x81000000 0x00800000>;
 		compatible = "zephyr,memory-region", "mmio-sram";
 		zephyr,memory-region = "OVE_PROG_RAM";
 	};

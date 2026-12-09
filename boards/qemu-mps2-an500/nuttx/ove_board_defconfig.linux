@@ -30,9 +30,9 @@ CONFIG_DRIVERS_NOTERAM=n
 CONFIG_SCHED_INSTRUMENTATION=y
 CONFIG_SCHED_INSTRUMENTATION_SWITCH=y
 
-# Kernel RAM is in SSRAM2&3 (ove_board_defconfig), which hands the 16M PSRAM
-# block to the personality: 0x60000000..0x60800000 for the rootfs and the upper
-# 8M for the guest pool.
+# Kernel RAM is in SSRAM2&3 (ove_board_defconfig), which hands the PSRAM block
+# (24M in ove's QEMU) to the personality: 0x60000000..0x61000000 for the rootfs
+# and the 8M above it for the guest pool.
 
 # Guest entropy: QEMU has no TRNG, and the personality's AT_RANDOM seed and
 # guest getrandom(2) fail closed without a random device. NuttX's xorshift128

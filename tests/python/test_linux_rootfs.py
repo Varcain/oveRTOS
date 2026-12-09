@@ -112,7 +112,7 @@ class LinuxRootfsTest(unittest.TestCase):
                 ws = self.root / board
                 self._file(f"{board}/.config", b"CONFIG_OVE_LINUX=y\n"
                            b"CONFIG_OVE_LINUX_ROOTFS_BASE=0x60000000\n"
-                           b"CONFIG_OVE_LINUX_ROOTFS_SIZE=0x00800000\n"
+                           b"CONFIG_OVE_LINUX_ROOTFS_SIZE=0x01000000\n"
                            b"CONFIG_OVE_LINUX_GUEST_POOL_BASE=0x61000000\n"
                            b"CONFIG_OVE_LINUX_GUEST_POOL_SIZE=0x00800000\n")
                 elf = self._file(f"{board}/images/firmware.elf", b"")
@@ -142,7 +142,7 @@ class LinuxRootfsTest(unittest.TestCase):
         self.link.symlink_to(staged)
         self.ws.ove_dir = str(ROOT)
         self.ws.config.update({"CONFIG_OVE_LINUX_ROOTFS_BASE": "0x60000000",
-                               "CONFIG_OVE_LINUX_ROOTFS_SIZE": "0x00800000",
+                               "CONFIG_OVE_LINUX_ROOTFS_SIZE": "0x01000000",
                                "CONFIG_OVE_LINUX_GUEST_POOL_BASE": "0x61000000",
                                "CONFIG_OVE_LINUX_GUEST_POOL_SIZE": "0x00800000"})
         serve = self.root / "serve"

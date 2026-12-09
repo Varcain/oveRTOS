@@ -66,7 +66,7 @@ BUILD_ASSERT(CONFIG_ETH_STM32_HAL_RX_THREAD_PRIO == OVE_ZEPHYR_PRIO_ABOVE_NORMAL
 #if defined(CONFIG_OVE_BOARD_STM32F746G_DISCO)
 #define OVE_PROG_RAM_NODE DT_NODELABEL(sdram1)
 #elif defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN500) || defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN521)
-/* QEMU MPS2: the rootfs and guest pool split one 16 MiB PSRAM bank. */
+/* QEMU MPS2: the rootfs and guest pool split one PSRAM bank. */
 #define OVE_LXP_QEMU_MPS2 1
 #define OVE_PROG_RAM_NODE DT_NODELABEL(lxp_pool_ram)
 #if defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN500)

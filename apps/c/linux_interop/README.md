@@ -644,8 +644,8 @@ shrank by 1,120 B (see the complexity baseline).
 
 These are board-layout costs, not portable claims about the engines. On the
 STM32 board, NuttX places its cold captures and native slot stacks in SDRAM
-rather than internal BSS. Zephyr/AN521 now loads the rootfs into the lower 8 MiB
-of PSRAM and gives the upper 8 MiB to `OVE_PROG_RAM`, where the Full profile's
+rather than internal BSS. Zephyr/AN521 now loads the rootfs into the lower 16 MiB
+of PSRAM and gives the 8 MiB above it to `OVE_PROG_RAM`, where the Full profile's
 six regions and their captures take 5,025,360 B (60%).
 FreeRTOS' QEMU linker emits `.bss` as loadable `PROGBITS`, so its generated
 flash image includes those zero-filled bytes; the table intentionally reports
