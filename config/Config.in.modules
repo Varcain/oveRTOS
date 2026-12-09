@@ -143,8 +143,9 @@ config OVE_LINUX_QEMU_PSRAM_256M
     depends on OVE_LINUX && OVE_BOARD_QEMU_MPS2_AN500 && OVE_RTOS_FREERTOS && !OVE_SIM_WEB
     help
       Run on 256 MiB of AN500 PSRAM instead of the board's 16 MiB: a 128 MiB
-      rootfs window and a 128 MiB guest pool with 16 MiB per process, for
-      guests such as Qt. Stock QEMU refuses this size, so 'ove run' builds
+      rootfs window and a 128 MiB guest-pool window, of which seven 4 MiB
+      process pools and their program regions use about 30 MiB, for guests
+      such as Qt. Stock QEMU refuses this size, so 'ove run' builds
       and uses the native QEMU from 'ove ensure-toolchain qemu-native'.
       Real AN500 hardware has 16 MiB.
 

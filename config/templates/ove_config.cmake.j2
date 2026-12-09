@@ -424,12 +424,13 @@ add_compile_definitions(LXP_PROG_REGION_SIZE=0x20000u LXP_NREG=8)
 # so every PMSAv7 base remains naturally aligned even when the configured count is odd.
 add_compile_definitions(LXP_NREG=6)
 {% elif config.get("CONFIG_OVE_LINUX_QEMU_PSRAM_256M") == True %}
-# 256 MiB of PSRAM (ove's patched QEMU): the pools fill the top 128 MiB. Qt-sized guests
-# get 16 MiB dynamic pools: 7x(256K+16M) = 113.75 MiB, plus remote-exec's 256K stage and
-# the exec captures (freertos_lxp_host.c asserts the fit). LXP sizes the mapping table
-# from the pool, one record per 4 KiB page: 32 KiB of host RAM per arena (seven regions
-# and tmpfs).
-add_compile_definitions(LXP_NREG=7 LXP_DYN_POOL_SIZE=0x1000000u)
+# 256 MiB of PSRAM (ove's patched QEMU): the pools start the top 128 MiB. Qt GUI programs
+# peak at 1.6-1.7 MiB of dynamic pool and qtmusic at 2.2 MiB while playing, so 4 MiB
+# pools suffice: 7x(256K+4M) = 29.75 MiB, plus remote-exec's 256K stage and the exec
+# captures (freertos_lxp_host.c asserts the fit). LXP sizes the mapping table from the
+# pool, one record per 4 KiB page: 8 KiB of host RAM per arena (seven regions and tmpfs).
+# Qt Quick programs use up to 9.8 MiB and would need 16 MiB pools.
+add_compile_definitions(LXP_NREG=7 LXP_DYN_POOL_SIZE=0x400000u)
 {% else %}
 # FreeRTOS keeps its pools in a linker-placed .psram section in the top 8 MiB:
 # 10x(256K+512K) = 7.5 MiB, leaving room for remote-exec's 256K stage and the
