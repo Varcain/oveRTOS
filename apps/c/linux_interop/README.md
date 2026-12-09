@@ -727,6 +727,18 @@ tmp      run      opt      linuxrc  init     bin
 === interop demo done (uClinux halted) ===
 ```
 
+To script an an500 dashboard session (log in, run commands, tap the LCD,
+count frames with per-thread CPU, save LCD screenshots), use the session
+driver; its docstring lists the steps. This starts `lvmusic`, taps Play and
+measures playback:
+
+```sh
+.venv/bin/python tests/sim/freertos-linux/session_drive.py \
+    output/qemu-mps2-an500/freertos/linux_interop/images/hard-guest-soft/firmware.elf \
+    output/session "cmd:uname -a" "bg:lvmusic" "wait:10" \
+    "touch:118,154,1" "wait:0.3" "touch:118,154,0" "fps:5" "shot:lcd"
+```
+
 ## How it works (and its constraints)
 
 The RTOS side is built on the **engine-agnostic oveRTOS APIs** (`ove_thread`,
