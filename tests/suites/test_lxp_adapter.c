@@ -320,8 +320,8 @@ static void test_block_adapter_media_arbitration(void **state)
 	assert_int_equal(done, sizeof(readback));
 	assert_memory_equal(readback, written, sizeof(written));
 
-	/* pread64/pwrite64 hand a device up to 64 KiB. A transfer larger than the
-	 * 4 KiB staging buffer is short, not an error, on both submit paths. */
+	/* LXP passes a device at most 4 KiB per call, but the adapter shortens any
+	 * call larger than its 4 KiB staging buffer, on both submit paths. */
 	static uint8_t big[8192];
 	memset(big, 0xa5, sizeof(big));
 	assert_int_equal(block->write(0, big, sizeof(big), &done), LXP_OK);
