@@ -1,0 +1,34 @@
+From: oveRTOS
+Subject: [PATCH] hw/arm/mps2-tz: let the AN505/AN521 PSRAM grow in its region
+
+The MPS2 TZ machines accept only their default 16 MiB of RAM, which
+QEMU maps as the board's PSRAM.  On the AN505 and AN521 that is
+0x80000000..0x80ffffff, and nothing else is mapped up to the end of
+its 256 MiB IDAU region at 0x90000000.
+
+oveRTOS runs its Linux personality on the AN521 with an
+execute-in-place rootfs and a guest program pool in that PSRAM, and
+needs more than the real board has.  Accept a larger -m on the AN505
+and AN521 only, up to the end of that region; the other boards and the
+default size are unchanged.
+
+---
+--- a/hw/arm/mps2-tz.c
++++ b/hw/arm/mps2-tz.c
+@@ -810,7 +810,15 @@
+     int num_ppcs;
+     int i;
+ 
+-    if (machine->ram_size != mc->default_ram_size) {
++    /*
++     * On the AN505 and AN521 nothing is mapped between the PSRAM at
++     * 0x80000000 and the end of its 256 MiB IDAU region, so the PSRAM
++     * may grow into that gap.
++     */
++    if (machine->ram_size != mc->default_ram_size &&
++        !((mmc->fpga_type == FPGA_AN505 || mmc->fpga_type == FPGA_AN521) &&
++          machine->ram_size > mc->default_ram_size &&
++          machine->ram_size <= 256 * MiB)) {
+         char *sz = size_to_str(mc->default_ram_size);
+         error_report("Invalid RAM size, should be %s", sz);
+         g_free(sz);

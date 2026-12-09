@@ -1,0 +1,32 @@
+From: oveRTOS
+Subject: [PATCH] hw/arm/mps2: let the AN500 PSRAM grow up to the Ethernet block
+
+The MPS2 machines accept only their default 16 MiB of RAM, which QEMU
+maps as the board's PSRAM.  On the AN500 that is 0x60000000..0x60ffffff
+and nothing else is mapped until the Ethernet controller at 0xa0000000.
+
+oveRTOS runs Qt on its Linux personality on this board.  Qt and its
+examples need about 24 MiB of execute-in-place rootfs plus several MiB of
+guest RAM, more than the real board has.  Accept a larger -m on the AN500
+only, up to the Ethernet block; the other boards and the default size are
+unchanged.
+
+---
+--- a/hw/arm/mps2.c
++++ b/hw/arm/mps2.c
+@@ -143,7 +143,14 @@
+     QList *oscclk;
+     int i;
+ 
+-    if (machine->ram_size != mc->default_ram_size) {
++    /*
++     * Nothing is mapped between the AN500's PSRAM and its Ethernet
++     * controller, so the PSRAM may grow into that gap.
++     */
++    if (machine->ram_size != mc->default_ram_size &&
++        !(mmc->fpga_type == FPGA_AN500 &&
++          machine->ram_size > mc->default_ram_size &&
++          machine->ram_size <= mmc->ethernet_base - mmc->psram_base)) {
+         char *sz = size_to_str(mc->default_ram_size);
+         error_report("Invalid RAM size, should be %s", sz);
+         g_free(sz);
