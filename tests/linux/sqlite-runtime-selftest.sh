@@ -4,7 +4,7 @@
 # Run inside the target shell, or pipe it to `ssh target sh -s`.
 #
 # The FDPIC build intentionally omits WAL because the Linux personality does
-# not provide file-backed shared mmap or POSIX record locks. Verify that a WAL
+# not provide file-backed shared mmap. Verify that a WAL
 # request safely remains in rollback-journal mode. Extension groups run in one
 # sqlite3 process and VACUUM is required to pass, guarding the bounded FDPIC
 # memory configuration.
