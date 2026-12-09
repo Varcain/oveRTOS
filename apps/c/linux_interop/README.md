@@ -240,12 +240,15 @@ they never map to a native RTOS priority. Nice values survive `fork`/`clone` and
 
 The embedded policy maps nice -20..19 linearly to bounded weights 40..1, with
 nice 0 at weight 20. `CONFIG_OVE_LINUX_GUEST_QUANTUM_MS` is the nice-0 base
-quantum. FreeRTOS rotates guest tasks from its seam-owned tick path. Zephyr's
+quantum. FreeRTOS rotates guest tasks from its seam-owned tick path and lets a
+guest resumed from park take the turn at once (see below). Zephyr's
 timer callback only accounts the quantum and wakes a small native seam thread
 to perform the guest ready-queue rotation in thread context; global
 `CONFIG_TIMESLICING` remains off. NuttX scales the guests' existing
 equal-priority `SCHED_RR` slices, with ratios rounded to the native kernel tick.
-In every engine, higher-priority host work remains immediately preemptive.
+Zephyr and NuttX rotate guests only at quantum expiry, so a woken guest there
+can wait out a running peer's quantum. In every engine, higher-priority host
+work remains immediately preemptive.
 
 After flashing any of the three STM32 Full-profile images, run the destructive,
 namespace-confined hardware regression (it only uses
@@ -273,6 +276,11 @@ tick callback only accounts the current guest's weighted quantum; a small
 run-scoped privileged selector then suspends that task and resumes the next
 guest in thread context. This avoids FreeRTOS's otherwise independent
 equal-priority ready-list rotation whenever higher-priority host work wakes.
+Each guest's quantum count survives parks and preemptions and pauses while host
+work runs. A guest resumed from park (a wakeup or a deferred syscall) takes the
+turn at once from a selected guest of no greater weight, and the turn then
+returns to the most recently preempted guest. Beside a CPU-bound peer, a rare
+pipe round trip still waits several quanta.
 Every Linux task remains below the coordinator and host RT classes, and global
 `configUSE_TIME_SLICING` remains disabled in the final Full configuration.
 

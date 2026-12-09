@@ -40,10 +40,14 @@ config OVE_LINUX_GUEST_QUANTUM_MS
       RTOS priority class; host real-time, service, and coordinator threads can
       always preempt it immediately.
 
-      FreeRTOS applies a guest-only SysTick budget. NuttX adjusts only guest
-      SCHED_RR slices (subject to its kernel tick granularity). Zephyr keeps
-      native global time slicing disabled and uses a seam-owned guest-only
-      quantum timer, avoiding its per-CPU slice-timeout park/resume hazard.
+      FreeRTOS applies a per-guest SysTick budget that survives parks and
+      preemptions; a guest resumed from park takes the turn from a guest of
+      no greater weight (rarely, a round trip beside a CPU-bound guest still
+      waits several quanta). NuttX adjusts only guest SCHED_RR slices
+      (subject to its kernel tick granularity). Zephyr keeps native global
+      time slicing disabled and uses a seam-owned guest-only quantum timer,
+      avoiding its per-CPU slice-timeout park/resume hazard. Zephyr and NuttX
+      rotate guests only at quantum expiry.
 
 choice OVE_LINUX_GUEST_FLOAT_ABI
     prompt "Linux guest floating-point calling convention"
