@@ -932,7 +932,12 @@ def _create_run_or_flash_script(ws, rtos=None):
             f.write('#!/bin/bash\n')
             f.write('set -e\n')
             f.write('DIR="$(cd "$(dirname "$0")" && pwd)"\n')
-            f.write(f'exec {qemu_script} "$DIR/{rel_elf}" "$@"\n')
+            if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+                # Linux builds run only on ove's QEMU, which 'ove run' provides.
+                ove = venv.bin_path(ws.ove_dir, "ove")
+                f.write(f'OVE_WORKSPACE_DIR="$DIR" exec {ove} run -- "$@"\n')
+            else:
+                f.write(f'exec {qemu_script} "$DIR/{rel_elf}" "$@"\n')
         os.chmod(run_script, 0o755)
     else:
         # Real hardware: create flash script
@@ -1115,14 +1120,20 @@ def _personality_web_config(ws, machine, serve_dir):
     rootfs = os.path.join(ws.build_dir, "rootfs.cpio")
     base = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_BASE")
     size = get_str(ws.config, "CONFIG_OVE_LINUX_ROOTFS_SIZE")
+    pool_base = get_str(ws.config, "CONFIG_OVE_LINUX_GUEST_POOL_BASE")
+    pool_size = get_str(ws.config, "CONFIG_OVE_LINUX_GUEST_POOL_SIZE")
     if not os.path.isfile(rootfs):
         logger.error(f"web bundle: {rootfs} not found (build Buildroot or "
                      f"set {LINUX_ROOTFS_ENV}, then run 'ove build')")
         sys.exit(1)
-    if not base or not size:
-        logger.error("web bundle: the rootfs window is not configured")
+    if not base or not size or not pool_base or not pool_size:
+        logger.error("web bundle: the rootfs window or guest pool is not "
+                     "configured")
         sys.exit(1)
     base, size = int(base, 0), int(size, 0)
+    # The PSRAM spans the rootfs window and the guest pool above it, as in
+    # qemu-run.sh.
+    psram_mib = -(-(int(pool_base, 0) + int(pool_size, 0) - base) >> 20)
 
     fit = subprocess.run(
         [sys.executable, os.path.join(ws.ove_dir, "boards", "qemu-mps2",
@@ -1138,7 +1149,7 @@ def _personality_web_config(ws, machine, serve_dir):
     shutil.copyfile(fit.stdout.strip(), os.path.join(serve_dir, "rootfs.cpio"))
 
     args = machine + [
-        "-m", "16",
+        "-m", str(psram_mib),
         # UART1 is the guest console; UART0, the engine's, is discarded.
         "-semihosting-config", "enable=on,chardev=c0", "-chardev", "null,id=c0",
         "-serial", "none", "-serial", "stdio", "-monitor", "none",

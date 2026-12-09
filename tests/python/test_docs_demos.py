@@ -133,6 +133,8 @@ class DocsDemosTest(unittest.TestCase):
                 mock.patch.object(docs_demos, "_smoke", smoke(False)), \
                 mock.patch.object(docs_demos, "_smoke_terminal",
                                   smoke(True)), \
+                mock.patch.object(docs_demos.download, "native_qemu",
+                                  return_value="qemu-system-arm"), \
                 mock.patch.dict(os.environ), contextlib.redirect_stdout(out):
             os.environ.pop(build.LINUX_ROOTFS_ENV, None)
             if rootfs:

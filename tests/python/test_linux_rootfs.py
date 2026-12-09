@@ -105,23 +105,34 @@ class LinuxRootfsTest(unittest.TestCase):
 
     def test_qemu_run_loads_the_staged_rootfs(self):
         target = self._file("rootfs.cpio")
-        self._file("bin/qemu-system-arm", b'#!/bin/sh\necho "$@"\n').chmod(0o755)
-        os.environ["PATH"] = f"{self.root / 'bin'}:{os.environ['PATH']}"
+        qemu = self._file("bin/qemu-system-arm", b'#!/bin/sh\necho "$@"\n')
+        qemu.chmod(0o755)
         for board in ("qemu-mps2-an500", "qemu-mps2-an521"):
             with self.subTest(board=board):
                 ws = self.root / board
                 self._file(f"{board}/.config", b"CONFIG_OVE_LINUX=y\n"
                            b"CONFIG_OVE_LINUX_ROOTFS_BASE=0x60000000\n"
-                           b"CONFIG_OVE_LINUX_ROOTFS_SIZE=0x00800000\n")
+                           b"CONFIG_OVE_LINUX_ROOTFS_SIZE=0x00800000\n"
+                           b"CONFIG_OVE_LINUX_GUEST_POOL_BASE=0x61000000\n"
+                           b"CONFIG_OVE_LINUX_GUEST_POOL_SIZE=0x00800000\n")
                 elf = self._file(f"{board}/images/firmware.elf", b"")
                 (ws / "build").mkdir()
                 (ws / "build/rootfs.cpio").symlink_to(target)
-                run = subprocess.run(
-                    [str(BOARDS / board / "qemu-run.sh"), str(elf), "--headless",
-                     "--no-net", "--no-gdb"], stdin=subprocess.DEVNULL,
-                    capture_output=True, text=True, timeout=30)
+                cmd = [str(BOARDS / board / "qemu-run.sh"), str(elf),
+                       "--headless", "--no-net", "--no-gdb"]
+                # Linux builds run only on the QEMU 'ove run' provides.
+                os.environ.pop("OVE_QEMU_SYSTEM_ARM", None)
+                run = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("need ove's QEMU", run.stderr)
+                os.environ["OVE_QEMU_SYSTEM_ARM"] = str(qemu)
+                run = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn(f"loader,file={ws}/build/rootfs.cpio,", run.stdout)
+                # The PSRAM reaches the end of the guest pool.
+                self.assertIn("-m 24 ", run.stdout)
 
     def test_web_bundle_serves_the_staged_rootfs(self):
         self._file("ove/output/buildroot/overtos_fdpic/images/rootfs.cpio",
@@ -131,10 +142,13 @@ class LinuxRootfsTest(unittest.TestCase):
         self.link.symlink_to(staged)
         self.ws.ove_dir = str(ROOT)
         self.ws.config.update({"CONFIG_OVE_LINUX_ROOTFS_BASE": "0x60000000",
-                               "CONFIG_OVE_LINUX_ROOTFS_SIZE": "0x00800000"})
+                               "CONFIG_OVE_LINUX_ROOTFS_SIZE": "0x00800000",
+                               "CONFIG_OVE_LINUX_GUEST_POOL_BASE": "0x61000000",
+                               "CONFIG_OVE_LINUX_GUEST_POOL_SIZE": "0x00800000"})
         serve = self.root / "serve"
         serve.mkdir()
-        build._personality_web_config(self.ws, [], str(serve))
+        args = build._personality_web_config(self.ws, [], str(serve))["args"]
+        self.assertEqual(args[args.index("-m") + 1], "24")
         served = serve / "rootfs.cpio"
         self.assertEqual(served.read_bytes(), b"staged")
         # A fresh mtime, so a browser that cached a newer rootfs reloads it.

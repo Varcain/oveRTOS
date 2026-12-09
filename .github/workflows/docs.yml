@@ -62,7 +62,8 @@ jobs:
           sudo apt-get update && sudo apt-get install -y \
             cmake build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build \
             libclang-dev xz-utils qemu-system-arm gperf genromfs xxd \
-            python3-venv device-tree-compiler ccache wget file
+            python3-venv device-tree-compiler ccache wget file \
+            libglib2.0-dev zlib1g-dev pkg-config
 
       - name: Compute toolchain and QEMU cache hashes
         id: manifest-hash
@@ -89,6 +90,17 @@ jobs:
 
       - name: Build the WebAssembly QEMU
         run: .venv/bin/ove ensure-toolchain qemu-wasm
+
+      # The Linux demos' smoke boot needs more PSRAM than stock QEMU
+      # accepts; ove's native build takes about a minute.
+      - name: Cache the native QEMU
+        uses: actions/cache@v4
+        with:
+          path: output/tools/qemu-native
+          key: qemu-native-${{ steps.manifest-hash.outputs.qemu-wasm }}-${{ hashFiles('config/scripts/build-qemu-native.sh', 'config/qemu-native/**', 'config/qemu-wasm/mps2.mak') }}
+
+      - name: Build the native QEMU
+        run: .venv/bin/ove ensure-toolchain qemu-native
 
       - name: Compute Zephyr cache hash
         id: zephyr-hash

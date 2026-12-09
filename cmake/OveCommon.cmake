@@ -813,7 +813,15 @@ macro(ove_link_firmware)
     endif()
 
     # QEMU run target (if qemu-run.sh exists at board level)
-    if(EXISTS "${BOARD_DIR}/../qemu-run.sh")
+    if(EXISTS "${BOARD_DIR}/../qemu-run.sh" AND OVE_LINUX)
+        # Linux builds run only on ove's QEMU, which 'ove run' provides.
+        get_filename_component(_OVE_WS_DIR "${OVE_GEN_DIR}" DIRECTORY)
+        add_custom_target(run
+            COMMAND ${CMAKE_COMMAND} -E env OVE_WORKSPACE_DIR=${_OVE_WS_DIR}
+                ${OVE_DIR}/.venv/bin/ove run
+            COMMENT "Running ${_OVE_PROJ_NAME}.elf in ove's QEMU"
+        )
+    elseif(EXISTS "${BOARD_DIR}/../qemu-run.sh")
         add_custom_target(run
             COMMAND ${BOARD_DIR}/../qemu-run.sh
                 ${CMAKE_BINARY_DIR}/${_OVE_PROJ_NAME}.elf

@@ -22,7 +22,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import venv
+from . import download, venv
 from .utils import CARGO_CLIPPY_COMMAND, run, nproc, apply_defconfig_overlay, atomic_symlink
 from .appgen import generate_app_kconfig
 from .board_yaml import nuttx_board_config, zephyr_board
@@ -3992,9 +3992,11 @@ def test_qemu_nuttx_linux_fbmap(ove_dir, output_dir):
     drive = os.path.join(ove_dir, "tests", "sim", "nuttx-linux", "fbmap_drive.py")
     logdir = os.path.join(output_dir, "tests", "qemu-nuttx-linux-fbmap")
     os.makedirs(logdir, exist_ok=True)
+    # The drive starts qemu-run.sh itself, which runs Linux builds only on ove's QEMU.
+    env["OVE_QEMU_SYSTEM_ARM"] = download.native_qemu(ove_dir)
     return _run_test_binary([sys.executable, drive, str(workspace),
                              os.path.join(logdir, "fbmap.log")],
-                            "qemu-nuttx-linux-fbmap", cwd=ove_dir)
+                            "qemu-nuttx-linux-fbmap", env=env, cwd=ove_dir)
 
 
 def _an500_linux_dashboard(ove_dir, output_dir, rtos, label):

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 
+from . import download
 from .allconfigs import _ove_bin, _run_interruptible, _run_pipeline
 from .build import _DASHBOARD_PAGES, _TERMINAL_PAGES
 from .workspace import Workspace
@@ -69,8 +70,8 @@ def _smoke(ove_dir, firmware):
     return proc.returncode == 0, proc.stdout.strip()
 
 
-def _smoke_terminal(serve_dir, seconds=120):
-    """Boot a personality bundle as its page would, under the native QEMU.
+def _smoke_terminal(qemu, serve_dir, seconds=120):
+    """Boot a personality bundle as its page would, under ove's native QEMU.
 
     Runs the command line web.json gives the browser, with the bundle's
     files in place of the emulator's own filesystem, and waits for the
@@ -88,7 +89,7 @@ def _smoke_terminal(serve_dir, seconds=120):
             if arg == dest:
                 arg = path
         args.append(arg)
-    proc = subprocess.Popen(["qemu-system-arm", *args],
+    proc = subprocess.Popen([qemu, *args],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     output = b""
@@ -171,6 +172,7 @@ def _cmd_docs_demos(args):
     apps = _app_metadata(ws.ove_dir)
     ove_bin = _ove_bin(ws)
     deployed, unbuilt, broken = [], [], []
+    native_qemu = None
     for spec in load_demos(ws.ove_dir):
         board, rtos, app = spec.split(".")
         name = f"{rtos}/{app}"
@@ -188,7 +190,10 @@ def _cmd_docs_demos(args):
         # Only publish a demo whose firmware comes up under the native
         # QEMU: a page for an app that faults at start-up helps no one.
         if linux:
-            started, output = _smoke_terminal(serve_dir)
+            # Linux builds lay out more PSRAM than stock QEMU accepts.
+            if native_qemu is None:
+                native_qemu = download.native_qemu(ws.ove_dir)
+            started, output = _smoke_terminal(native_qemu, serve_dir)
         else:
             started, output = _smoke(
                 ws.ove_dir, os.path.join(workspace, "images", "firmware.elf"))

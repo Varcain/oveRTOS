@@ -108,8 +108,11 @@ if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_C
     fi
     ROOTFS_BASE="$(sed -n 's/^CONFIG_OVE_LINUX_ROOTFS_BASE=//p' "${PERSONALITY_CFG}")"
     ROOTFS_LIMIT="$(sed -n 's/^CONFIG_OVE_LINUX_ROOTFS_SIZE=//p' "${PERSONALITY_CFG}")"
-    if [ -z "${ROOTFS_BASE}" ] || [ -z "${ROOTFS_LIMIT}" ]; then
-        echo "[qemu-run] ERROR: the rootfs window is not configured" >&2
+    POOL_BASE="$(sed -n 's/^CONFIG_OVE_LINUX_GUEST_POOL_BASE=//p' "${PERSONALITY_CFG}")"
+    POOL_SIZE="$(sed -n 's/^CONFIG_OVE_LINUX_GUEST_POOL_SIZE=//p' "${PERSONALITY_CFG}")"
+    if [ -z "${ROOTFS_BASE}" ] || [ -z "${ROOTFS_LIMIT}" ] || [ -z "${POOL_BASE}" ] ||
+        [ -z "${POOL_SIZE}" ]; then
+        echo "[qemu-run] ERROR: the rootfs window or guest pool is not configured" >&2
         exit 1
     fi
     # Use the full image when it fits the window, else a copy without optional tools.
@@ -117,14 +120,13 @@ if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_C
     mkdir -p "${ROOTFS_FIT_DIR}"
     ROOTFS_CPIO="$(python3 "${OVE_DIR}/boards/qemu-mps2/fit-rootfs.py" "${ROOTFS_CPIO}" \
         "${ROOTFS_LIMIT}" "${ROOTFS_FIT_DIR}/rootfs-fit.cpio")" || exit 1
-    # 256 MiB of PSRAM needs ove's patched QEMU, which 'ove run' passes in OVE_QEMU_SYSTEM_ARM.
-    PSRAM_MB=16
-    if grep -q '^CONFIG_OVE_LINUX_QEMU_PSRAM_256M=y' "${PERSONALITY_CFG}"; then
-        PSRAM_MB=256
-        if [ -z "${OVE_QEMU_SYSTEM_ARM:-}" ]; then
-            echo "[qemu-run] ERROR: 256 MiB of PSRAM needs ove's QEMU; start it with 'ove run'" >&2
-            exit 1
-        fi
+    # The PSRAM spans the rootfs window and the guest pool above it. More than the
+    # board's 16 MiB needs ove's patched QEMU, which 'ove run' passes in
+    # OVE_QEMU_SYSTEM_ARM; every Linux build runs on it.
+    PSRAM_MB=$(( (POOL_BASE + POOL_SIZE - ROOTFS_BASE + 0xfffff) >> 20 ))
+    if [ -z "${OVE_QEMU_SYSTEM_ARM:-}" ]; then
+        echo "[qemu-run] ERROR: Linux builds need ove's QEMU; start them with 'ove run'" >&2
+        exit 1
     fi
     PERS_ARGS=(
         -machine "${QEMU_MACHINE}" -m "${PSRAM_MB}"

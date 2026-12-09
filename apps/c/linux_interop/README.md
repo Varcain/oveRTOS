@@ -668,6 +668,10 @@ ove build
 ove run
 ```
 
+The first `ove run` of a Linux build also builds ove's own QEMU, which
+these builds need (about 40 seconds; it needs Ninja, pkg-config and the
+glib-2.0 and zlib development files).
+
 Replace the final component with `linux_interop_minimal`,
 `linux_interop_diagnostic`, or `linux_interop_hardened` to select another
 profile. For example:

@@ -1039,6 +1039,22 @@ def build_qemu(ove_dir, dl_dir, tools_dir, kind, manifest=None):
     return out_dir
 
 
+def native_qemu(ove_dir):
+    """ove's native qemu-system-arm, built on first use.
+
+    MPS2 Linux builds need it: their PSRAM may exceed the 16 MiB stock QEMU
+    accepts.  Exits when it cannot be built.
+    """
+    emulator = build_qemu(ove_dir, os.path.join(ove_dir, "dl"),
+                          os.path.join(ove_dir, "output", "tools"), "native",
+                          manifest=load_manifest(ove_dir))
+    if emulator is None:
+        logger.error("Linux builds need ove's QEMU, which could not be built; "
+                     "see 'ove ensure-toolchain qemu-native'")
+        sys.exit(1)
+    return os.path.join(emulator, "qemu-system-arm")
+
+
 def download_tflm(config, dl_dir, ws_dl_dir=None, manifest=None):
     """Download TensorFlow Lite Micro sources for ML inference."""
     tflm_url = get_component(manifest, "libraries", "tflm", "url")

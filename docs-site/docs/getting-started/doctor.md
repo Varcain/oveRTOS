@@ -107,7 +107,7 @@ built by the `cargo clippy` lint step. A failed stub configure always fails lint
 | `zephyr-sdk (downloaded)` | Fetched by `make download` for Zephyr builds, or `make ensure-toolchain-zephyr-sdk` |
 | `renode (downloaded)` | Fetched by `make ensure-toolchain-renode` for `make test-renode-*` |
 | `qemu-wasm (built)` | QEMU compiled to WebAssembly, for the `web` board variant. Built by `make ensure-toolchain-qemu-wasm` (needs Docker or Podman), or on the first `web` build |
-| `qemu-native (built)` | Native `qemu-system-arm` whose MPS2-AN500 and AN521 take more than 16 MiB of PSRAM. Built by `make ensure-toolchain-qemu-native` |
+| `qemu-native (built)` | Native `qemu-system-arm` whose MPS2-AN500 and AN521 take more than 16 MiB of PSRAM; every Linux personality build on them runs on it. Built by `make ensure-toolchain-qemu-native` |
 
 ### Manifest source trees (under `dl/`)
 

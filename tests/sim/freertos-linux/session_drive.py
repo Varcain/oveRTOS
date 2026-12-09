@@ -22,7 +22,8 @@ Usage: session_drive.py <firmware.elf> <outdir> <step>...
   host:<cmd>     run a host shell command; {gdb} expands to the gdb port
 
 The outdir receives serial.log (guest console) and qemu.log. Environment:
-OVE_QEMU_SYSTEM_ARM (QEMU binary, e.g. a patched one for 256 MiB builds),
+OVE_QEMU_SYSTEM_ARM (QEMU binary; default: ove's native QEMU, which Linux
+builds need, built on first use),
 QEMU_TIMEOUT (seconds, default 600), SESSION_DRIVE_SLOW_MS (delay after
 each frame, to emulate a slow page).
 """
@@ -198,6 +199,9 @@ def main(elf, outdir, steps):
         if os.path.lexists(f"/dev/shm/ove-{name}"):
             raise RuntimeError(f"/dev/shm/ove-{name} exists; stop the running dashboard first")
     os.makedirs(outdir, exist_ok=True)
+    if not os.environ.get("OVE_QEMU_SYSTEM_ARM"):
+        from ove.download import native_qemu
+        os.environ["OVE_QEMU_SYSTEM_ARM"] = native_qemu(REPO)
     with socket.socket() as a, socket.socket() as b:
         a.bind(("127.0.0.1", 0))
         b.bind(("127.0.0.1", 0))
