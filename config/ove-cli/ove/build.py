@@ -1111,9 +1111,9 @@ def _personality_web_config(ws, machine, serve_dir):
     """Stage a Linux personality build's rootfs; return its web.json.
 
     The page runs QEMU with the arguments the board's qemu-run.sh uses for
-    a personality build: the guest console on UART1 (stdio), the rootfs
-    loaded raw into its window, and the image fit-rootfs.py picks for that
-    window.  The rootfs is the one ove build staged in the build directory.
+    a personality build: the guest console on UART1 (stdio) and the rootfs
+    loaded raw into its window.  The rootfs is the one ove build staged in
+    the build directory; one larger than its window is refused.
     """
     from .workspace import get_str
 
@@ -1135,18 +1135,14 @@ def _personality_web_config(ws, machine, serve_dir):
     # qemu-run.sh.
     psram_mib = -(-(int(pool_base, 0) + int(pool_size, 0) - base) >> 20)
 
-    fit = subprocess.run(
-        [sys.executable, os.path.join(ws.ove_dir, "boards", "qemu-mps2",
-                                      "fit-rootfs.py"),
-         rootfs, str(size),
-         os.path.join(ws.build_dir, "rootfs-fit.cpio")],
-        capture_output=True, text=True)
-    if fit.returncode != 0:
-        logger.error(f"web bundle: {fit.stderr.strip()}")
+    # QEMU would load a larger image past the window, over the guest pool.
+    if os.path.getsize(rootfs) > size:
+        logger.error(f"web bundle: {rootfs} is {os.path.getsize(rootfs)} "
+                     f"bytes; the rootfs window holds {size}")
         sys.exit(1)
     # Not copy2: the server answers If-Modified-Since by mtime, so a copy
     # dated like an older rootfs would leave the browser on its cached one.
-    shutil.copyfile(fit.stdout.strip(), os.path.join(serve_dir, "rootfs.cpio"))
+    shutil.copyfile(rootfs, os.path.join(serve_dir, "rootfs.cpio"))
 
     args = machine + [
         "-m", str(psram_mib),

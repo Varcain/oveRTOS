@@ -66,11 +66,12 @@ if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_C
         echo "[qemu-run] ERROR: the rootfs window or guest pool is not configured" >&2
         exit 1
     fi
-    # Use the full image when it fits the window, else a copy without optional tools.
-    ROOTFS_FIT_DIR="${OVE_WS_DIR:-$(dirname "$(realpath "${ELF}")")}/build"
-    mkdir -p "${ROOTFS_FIT_DIR}"
-    ROOTFS_CPIO="$(python3 "${OVE_DIR}/boards/qemu-mps2/fit-rootfs.py" "${ROOTFS_CPIO}" \
-        "${ROOTFS_LIMIT}" "${ROOTFS_FIT_DIR}/rootfs-fit.cpio")" || exit 1
+    # QEMU would load a larger image past the window, over the guest pool.
+    ROOTFS_BYTES="$(stat -L -c %s "${ROOTFS_CPIO}")"
+    if [ "${ROOTFS_BYTES}" -gt $(( ROOTFS_LIMIT )) ]; then
+        echo "[qemu-run] ERROR: ${ROOTFS_CPIO} is ${ROOTFS_BYTES} bytes; the rootfs window holds $(( ROOTFS_LIMIT ))" >&2
+        exit 1
+    fi
     # The PSRAM spans the rootfs window and the guest pool above it. More than the
     # board's 16 MiB needs ove's patched QEMU, which 'ove run' passes in
     # OVE_QEMU_SYSTEM_ARM; every Linux build runs on it.

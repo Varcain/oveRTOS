@@ -173,8 +173,8 @@ config OVE_LINUX_ROOTFS_SIZE
       Generated usable extent of the externally staged rootfs. The AN500 and
       AN521 run on 24 MiB of PSRAM in ove's QEMU: a 16 MiB rootfs window, as
       the STM32's QSPI, and an 8 MiB guest pool above it, on every engine (one
-      PMSAv7 region); OVE_LINUX_QEMU_PSRAM_256M splits 256 MiB 128 / 128. A
-      larger image is trimmed to fit at run time.
+      PMSAv7 region); OVE_LINUX_QEMU_PSRAM_256M splits 256 MiB 128 / 128. The
+      runner and the browser bundle refuse a larger image.
 
 config OVE_LINUX_ROOTFS_FILE_CAPACITY
     int

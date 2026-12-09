@@ -133,6 +133,14 @@ class LinuxRootfsTest(unittest.TestCase):
                 self.assertIn(f"loader,file={ws}/build/rootfs.cpio,", run.stdout)
                 # The PSRAM reaches the end of the guest pool.
                 self.assertIn("-m 24 ", run.stdout)
+                # A rootfs larger than its window is refused, not loaded.
+                cfg = ws / ".config"
+                cfg.write_bytes(cfg.read_bytes().replace(b"SIZE=0x01000000",
+                                                         b"SIZE=0x4"))
+                run = subprocess.run(cmd, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("the rootfs window holds 4", run.stderr)
 
     def test_web_bundle_serves_the_staged_rootfs(self):
         self._file("ove/output/buildroot/overtos_fdpic/images/rootfs.cpio",
@@ -153,6 +161,10 @@ class LinuxRootfsTest(unittest.TestCase):
         self.assertEqual(served.read_bytes(), b"staged")
         # A fresh mtime, so a browser that cached a newer rootfs reloads it.
         self.assertGreater(served.stat().st_mtime, 946684800)
+        # A rootfs larger than its window is refused, not served.
+        self.ws.config["CONFIG_OVE_LINUX_ROOTFS_SIZE"] = "0x4"
+        with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
+            build._personality_web_config(self.ws, [], str(serve))
 
     def test_rtos_menuconfig_stages_before_cmake(self):
         for linux in (True, False):
