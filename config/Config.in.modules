@@ -46,8 +46,9 @@ config OVE_LINUX_GUEST_QUANTUM_MS
       waits several quanta). NuttX adjusts only guest SCHED_RR slices
       (subject to its kernel tick granularity). Zephyr keeps native global
       time slicing disabled and uses a seam-owned guest-only quantum timer,
-      avoiding its per-CPU slice-timeout park/resume hazard. Zephyr and NuttX
-      rotate guests only at quantum expiry.
+      avoiding its per-CPU slice-timeout park/resume hazard; a guest resumed
+      from park takes the turn there as well. NuttX rotates guests only at
+      quantum expiry.
 
 choice OVE_LINUX_GUEST_FLOAT_ABI
     prompt "Linux guest floating-point calling convention"
