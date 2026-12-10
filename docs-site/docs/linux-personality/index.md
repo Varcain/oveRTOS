@@ -108,15 +108,39 @@ image than the Buildroot output. See
 [Board Configurations](../build-system/boards.md).
 
 The guest userspace comes from the pinned Buildroot fork (`manifest.yaml`
-`tools.buildroot`), which `ove build` builds on first use (about 15 minutes and
-9 GB per profile); `OVE_LINUX_ROOTFS=<rootfs.cpio>` makes a build use a rootfs
-built elsewhere instead. See [Configure](../getting-started/configure.md) for
+`tools.buildroot`), which `ove build` builds on first use (about 10 GB per
+profile; two profiles built in parallel took about 28 minutes);
+`OVE_LINUX_ROOTFS=<rootfs.cpio>` makes a build use a rootfs built elsewhere
+instead. See [Configure](../getting-started/configure.md) for
 the Buildroot layers and `make buildroot-menuconfig`. Add your own guest
 programs as FDPIC binaries under the fork's `board/overtos/progs/` (see
 `post-build.sh`), as the test programs (`dbgdemo`, `lbench`) are, never in the
 shared read-only `dl/buildroot` checkout; `ove buildroot --modify` gives an
 editable copy of the fork to work in, and `ove buildroot --finish` pins its
 committed HEAD (see Configure).
+
+### C++ guest programs
+
+Both guest profiles build a C++ compiler, and every rootfs ships
+`libstdc++.so.6` (1.7 MB; 1.3 MB on the hard-float profile). The profile
+is `overtos_fdpic` (soft-float, the MPS2 boards) or
+`overtos_fdpic_hardfloat` (the STM32F746, or the hard-float guest ABI),
+followed by the board and app names when they add Buildroot lines, as in
+`overtos_fdpic-linux_qt` (see
+[Configure](../getting-started/configure.md#how-fragment-composition-works)).
+Its compiler is in the Buildroot output:
+`output/buildroot/<profile>/host/bin/arm-buildroot-uclinuxfdpiceabi-g++`
+(`output/buildroot-dev/` in dev mode; a customised workspace has its own
+output under `<workspace>/build/`).
+
+```bash
+arm-buildroot-uclinuxfdpiceabi-g++ -mfdpic -O2 -pthread hello.cc -o hello
+```
+
+Exceptions, `std::thread` and static constructors work as on Linux. The
+hard-float profile has no wide-character support, so the wide streams
+(`std::wcout`, `std::wstringstream`) and `std::to_wstring` are missing
+there.
 
 ## More
 
