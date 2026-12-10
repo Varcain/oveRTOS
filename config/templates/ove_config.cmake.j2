@@ -424,9 +424,10 @@ add_compile_definitions(LXP_PROG_REGION_SIZE=0x20000u LXP_NREG=8)
 # so every PMSAv7 base remains naturally aligned even when the configured count is odd.
 add_compile_definitions(LXP_NREG=6)
 {% elif config.get("CONFIG_OVE_LINUX_QEMU_PSRAM_256M") == True %}
-# 256 MiB of PSRAM (ove's patched QEMU): the pools start the top 128 MiB. Qt GUI programs
-# peak at 1.6-1.7 MiB of dynamic pool and qtmusic at 2.2 MiB while playing, so 4 MiB
-# pools suffice: 7x(256K+4M) = 29.75 MiB, plus remote-exec's 256K stage and the exec
+# 256 MiB of PSRAM (ove's patched QEMU): the pools start the top 128 MiB. qtmusic, with Qt
+# configured down to what it uses, peaks at 1.7-1.9 MiB of dynamic pool during startup,
+# varying by run. Pools are power-of-two MPU regions and 2 MiB leaves too little margin, so
+# they are 4 MiB: 7x(256K+4M) = 29.75 MiB, plus remote-exec's 256K stage and the exec
 # captures (freertos_lxp_host.c asserts the fit). LXP sizes the mapping table from the
 # pool, one record per 4 KiB page: 8 KiB of host RAM per arena (seven regions and tmpfs).
 # Qt Quick programs use up to 9.8 MiB and would need 16 MiB pools.
