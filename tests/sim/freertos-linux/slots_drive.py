@@ -5,8 +5,8 @@
 #
 # This file is part of oveRTOS.
 #
-# Guest slot classes on the AN500 FreeRTOS Linux personality, built with
-# CONFIG_OVE_LINUX_GUEST_SLOTS="1x2M 7x512K". Asserts that:
+# Guest slot classes on the AN500 Linux personality (FreeRTOS, NuttX or Zephyr),
+# built with CONFIG_OVE_LINUX_GUEST_SLOTS="1x2M 7x512K". Asserts that:
 #
 #   - the default soft data limit is 512 KiB and the layout has 8 regions
 #     with a 2 MiB largest pool
@@ -26,7 +26,8 @@ import re
 import subprocess
 import sys
 
-POOL_BASE, POOL_END = 0x61000000, 0x61580000  # AN500 pool window, 1x2M + 7x512K
+# Every engine starts the AN500 pools at the guest pool base: 1x2M + 7x512K.
+POOL_BASE, POOL_END = 0x61000000, 0x61580000
 SMALL, BIG = 0x80000, 0x200000
 DD = "dd if=/dev/zero of=/dev/null bs=1M count=1"
 TINY = "dd if=/dev/null of=/dev/null"  # a real exec that needs almost no memory
@@ -132,7 +133,10 @@ console = ""
 for name in ("serial.log", "qemu.log"):
     if os.path.exists(os.path.join(outdir, name)):
         console += open(os.path.join(outdir, name), "rb").read().decode("latin-1")
-want(not re.search(r"HardFault|Default_Handler|panic", console), "the kernel faulted")
+# Kernel fault markers: FreeRTOS HardFault/Default_Handler, NuttX "PANIC!!!" and "panic",
+# Zephyr "***** <kind> FAULT *****" and ">>> ZEPHYR FATAL ERROR".
+want(not re.search(r"HardFault|Default_Handler|panic|PANIC|FAULT \*\*\*\*\*|FATAL", console),
+     "the kernel faulted")
 
 for failure in failures:
     print(f"  FAIL: {failure}")
