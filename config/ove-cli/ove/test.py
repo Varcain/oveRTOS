@@ -3792,6 +3792,36 @@ def test_qemu_freertos_linux_faultmatrix(ove_dir, output_dir):
                             "qemu-freertos-linux-faultmatrix", cwd=ove_dir)
 
 
+def test_qemu_freertos_linux_slots(ove_dir, output_dir):
+    """Run the AN500 FreeRTOS Linux personality with "1x2M 7x512K" guest slots.
+
+    Asserts the 512 KiB default data limit and the 8-region layout, that a
+    1 MiB allocation needs `ulimit -d 2048`, that a held big slot makes a
+    second big exec fail with no fallback, and that `xregion pool` faults
+    exactly at the end of its own 512 KiB or 2 MiB pool while init, inetd
+    and the shell survive.
+
+    Builds its own workspace without activating it. Manual/opt-in: needs a
+    rootfs whose xregion has the pool mode, plus QEMU and the uClinux boot."""
+    ove = venv.bin_path(ove_dir, "ove")
+    workspace = Path(output_dir) / "qemu-mps2-an500" / "freertos" / "linux_interop-slots"
+    env = dict(os.environ, **{WORKSPACE_DIR_ENV: str(workspace)})
+    env.pop("srctree", None)
+    run([ove, "defconfig-fragments", "qemu-mps2-an500.freertos.linux_interop", "--no-activate"],
+        cwd=ove_dir, env=env)
+    run([venv.bin_path(ove_dir, "setconfig"), "--kconfig", "Config.in",
+         "OVE_LINUX_GUEST_SLOTS=1x2M 7x512K"],
+        cwd=ove_dir, env=dict(env, KCONFIG_CONFIG=str(workspace / ".config")))
+    for step in ("download", "configure", "build"):
+        run([ove, step], cwd=ove_dir, env=env)
+    drive = os.path.join(ove_dir, "tests", "sim", "freertos-linux", "slots_drive.py")
+    # The fragment selects the soft-float guest on the hard-float host.
+    elf = workspace / "images" / "hard-guest-soft" / "firmware.elf"
+    logdir = os.path.join(output_dir, "tests", "qemu-freertos-linux-slots")
+    return _run_test_binary([sys.executable, drive, str(elf), logdir],
+                            "qemu-freertos-linux-slots", cwd=ove_dir)
+
+
 def test_linux_abi_switch(ove_dir, output_dir):
     """Switch the Linux guest ABI soft -> hard -> soft in one checkout, no clean.
 
@@ -4480,6 +4510,7 @@ TEST_TARGETS = {
     "qemu-freertos-linux-segv": test_qemu_freertos_linux_segv,
     "qemu-freertos-linux-hardfloat": test_qemu_freertos_linux_hardfloat,
     "qemu-freertos-linux-faultmatrix": test_qemu_freertos_linux_faultmatrix,
+    "qemu-freertos-linux-slots": test_qemu_freertos_linux_slots,
     "linux-abi-switch": test_linux_abi_switch,
     "qemu-freertos-linux-fbtest": test_qemu_freertos_linux_fbtest,
     "qemu-freertos-linux-dashboard": test_qemu_freertos_linux_dashboard,
