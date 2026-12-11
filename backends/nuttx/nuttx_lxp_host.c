@@ -41,7 +41,6 @@ uint32_t ove_lxp_metrics_counter_hz(void)
 #define LXP_NUTTX_STACK_SIZE 1024u
 #define LXP_ALIGN_UP(value, align) (((value) + (align) - 1u) & ~((align) - 1u))
 #define PROG_REGIONS_BYTES ((size_t)LXP_NREG * LXP_PROG_REGION_SIZE)
-#define DYN_POOLS_BYTES ((size_t)LXP_NREG * LXP_DYN_POOL_SIZE)
 
 #if LXP_ENABLE_NETFS_EXEC
 #define NUTTX_EXEC_STAGE_BYTES (256u * 1024u)
@@ -64,13 +63,13 @@ _Static_assert(OVE_LXP_FRAMEBUFFER_BASE + OVE_LXP_FRAMEBUFFER_SIZE <= NUTTX_SDRA
 #endif
 
 static uint8_t *const g_dynamic_pools = (uint8_t *)OVE_LXP_GUEST_POOL_BASE;
-static uint8_t *const g_program_regions = (uint8_t *)(OVE_LXP_GUEST_POOL_BASE + DYN_POOLS_BYTES);
+static uint8_t *const g_program_regions = (uint8_t *)(OVE_LXP_GUEST_POOL_BASE + OVE_LXP_POOL_BYTES);
 static lxp_exec_capture_t *const g_exec_captures = (lxp_exec_capture_t *)NUTTX_SDRAM_COLD_BASE;
 static struct lxp_ove_thread_snapshot *const g_thread_snapshot =
 	(struct lxp_ove_thread_snapshot *)NUTTX_SDRAM_THREAD_SNAPSHOT_BASE;
 static uint8_t *const g_slot_stacks = (uint8_t *)NUTTX_SDRAM_STACK_BASE;
 
-_Static_assert(DYN_POOLS_BYTES + PROG_REGIONS_BYTES <= OVE_LXP_GUEST_POOL_SIZE,
+_Static_assert(OVE_LXP_POOL_BYTES + PROG_REGIONS_BYTES <= OVE_LXP_GUEST_POOL_SIZE,
 	       "NuttX guest rows overflow external SDRAM");
 #if LXP_ENABLE_NETFS_EXEC
 _Static_assert(NUTTX_SDRAM_STACK_BASE + LXP_NUTTX_STACK_SIZE * LXP_NSLOT <=
@@ -84,7 +83,7 @@ _Static_assert(NUTTX_SDRAM_STACK_BASE + LXP_NUTTX_STACK_SIZE * LXP_NSLOT <= OVE_
 	       "trusted NuttX slot storage overlaps guest rows");
 #endif
 #if defined(LXP_WFS_POOL_BASE)
-#define NUTTX_GUEST_STORAGE_END (OVE_LXP_GUEST_POOL_BASE + DYN_POOLS_BYTES + PROG_REGIONS_BYTES)
+#define NUTTX_GUEST_STORAGE_END (OVE_LXP_GUEST_POOL_BASE + OVE_LXP_POOL_BYTES + PROG_REGIONS_BYTES)
 _Static_assert(NUTTX_GUEST_STORAGE_END <= (uintptr_t)LXP_WFS_POOL_BASE,
 	       "NuttX guest rows overlap the fixed tmpfs pool");
 _Static_assert((uintptr_t)LXP_WFS_POOL_BASE + (size_t)LXP_WFS_POOL <= OVE_LXP_GUEST_POOL_END,
@@ -97,21 +96,23 @@ static struct lxp_cortex_m_cache_geometry g_cache_geometry;
 
 _Static_assert(OVE_LXP_ROOTFS_END == OVE_LXP_GUEST_POOL_BASE,
 	       "AN500 rootfs and guest-pool ranges must be adjacent");
-_Static_assert(DYN_POOLS_BYTES + PROG_REGIONS_BYTES <= OVE_LXP_GUEST_POOL_SIZE,
+_Static_assert(OVE_LXP_POOL_BYTES + PROG_REGIONS_BYTES <= OVE_LXP_GUEST_POOL_SIZE,
 	       "AN500 guest rows overflow mps.ram");
-_Static_assert(DYN_POOLS_BYTES % LXP_PROG_REGION_SIZE == 0u,
+_Static_assert(OVE_LXP_POOL_BYTES % LXP_PROG_REGION_SIZE == 0u,
 	       "dynamic rows must align the following program rows");
+_Static_assert(OVE_LXP_GUEST_POOL_BASE % LXP_DYN_POOL_SIZE == 0u,
+	       "the pool base must be aligned to the largest pool");
 
 static uint8_t *const g_dynamic_pools = (uint8_t *)OVE_LXP_GUEST_POOL_BASE;
-static uint8_t *const g_program_regions = (uint8_t *)(OVE_LXP_GUEST_POOL_BASE + DYN_POOLS_BYTES);
+static uint8_t *const g_program_regions = (uint8_t *)(OVE_LXP_GUEST_POOL_BASE + OVE_LXP_POOL_BYTES);
 static lxp_exec_capture_t g_exec_captures[LXP_NSLOT];
 static struct lxp_ove_thread_snapshot g_thread_snapshot_storage;
 static uint8_t g_slot_stacks[LXP_NSLOT][LXP_NUTTX_STACK_SIZE] __attribute__((aligned(8)));
 static struct lxp_ove_thread_snapshot *const g_thread_snapshot = &g_thread_snapshot_storage;
 #if LXP_ENABLE_NETFS_EXEC
 static uint8_t *const g_exec_stage =
-	(uint8_t *)(OVE_LXP_GUEST_POOL_BASE + DYN_POOLS_BYTES + PROG_REGIONS_BYTES);
-_Static_assert(DYN_POOLS_BYTES + PROG_REGIONS_BYTES + NUTTX_EXEC_STAGE_BYTES <=
+	(uint8_t *)(OVE_LXP_GUEST_POOL_BASE + OVE_LXP_POOL_BYTES + PROG_REGIONS_BYTES);
+_Static_assert(OVE_LXP_POOL_BYTES + PROG_REGIONS_BYTES + NUTTX_EXEC_STAGE_BYTES <=
 		       OVE_LXP_GUEST_POOL_SIZE,
 	       "AN500 remote-exec stage exceeds the guest pool");
 #endif

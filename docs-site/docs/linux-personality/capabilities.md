@@ -33,7 +33,7 @@ NuttX, and Zephyr unless noted.
 | **Signals are not preemptive** | delivered at syscall boundaries (or by the coordinator when the target is parked), not asynchronously mid-computation |
 | **Cosmetic noise** | a few unimplemented syscalls return `ENOSYS`; harmless |
 
-!!! note "Guest slot classes (FreeRTOS/an500)"
+!!! note "Guest slot classes (an500: FreeRTOS, NuttX, Zephyr)"
     `CONFIG_OVE_LINUX_GUEST_SLOTS` replaces the uniform pools with fixed size
     classes, e.g. `"1x2M 6x512K"`. A program takes a free slot of the smallest
     size at or above its soft `RLIMIT_DATA`, which defaults to the smallest

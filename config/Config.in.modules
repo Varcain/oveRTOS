@@ -228,7 +228,8 @@ config OVE_LINUX_GUEST_POOL_SIZE
 config OVE_LINUX_GUEST_SLOTS
     string "Guest slot classes"
     default ""
-    depends on OVE_LINUX && OVE_BOARD_QEMU_MPS2_AN500 && OVE_RTOS_FREERTOS
+    depends on OVE_LINUX && OVE_BOARD_QEMU_MPS2_AN500
+    depends on OVE_RTOS_FREERTOS || OVE_RTOS_NUTTX || OVE_RTOS_ZEPHYR
     help
       Dynamic-pool sizes of the guest program slots, as <count>x<size>
       tokens with K or M suffixes, e.g. "1x2M 6x512K". Empty keeps the

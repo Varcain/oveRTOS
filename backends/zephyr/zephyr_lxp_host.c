@@ -88,7 +88,7 @@ BUILD_ASSERT(CONFIG_ETH_STM32_HAL_RX_THREAD_PRIO == OVE_ZEPHYR_PRIO_ABOVE_NORMAL
 /* Largest-alignment rows come first. The board linker places this NOLOAD
  * object in external RAM, so its capacity has no firmware-image cost. */
 struct lxp_ove_zephyr_guest_storage {
-	uint8_t dyn_pools[LXP_NREG][LXP_DYN_POOL_SIZE];
+	uint8_t dyn_pools[OVE_LXP_POOL_BYTES];
 	uint8_t prog_regions[LXP_NREG][LXP_PROG_REGION_SIZE];
 	lxp_exec_capture_t exec_captures[LXP_NSLOT];
 	struct lxp_ove_thread_snapshot thread_snapshot;
@@ -206,8 +206,7 @@ const lxp_zephyr_port_config_t g_lxp_zephyr_port_config = {
 	.common =
 		{
 			LXP_OVE_PORT_STORAGE(&g_lxp_storage.prog_regions[0][0],
-					     &g_lxp_storage.dyn_pools[0][0],
-					     g_lxp_storage.exec_captures),
+					     g_lxp_storage.dyn_pools, g_lxp_storage.exec_captures),
 #if LXP_ENABLE_NETFS_EXEC
 			.exec_stage = g_lxp_storage.netfs_exec_stage,
 			.exec_stage_size = sizeof(g_lxp_storage.netfs_exec_stage),
