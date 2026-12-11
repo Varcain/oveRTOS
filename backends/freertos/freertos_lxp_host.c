@@ -49,11 +49,17 @@ uint32_t ove_lxp_metrics_counter_hz(void)
 #define LXP_EXT_STORAGE_SECTION ".psram.lxp"
 #endif
 
+/* Pool bytes and classes come from CONFIG_OVE_LINUX_GUEST_SLOTS when it is set;
+ * otherwise LXP_NREG pools of LXP_DYN_POOL_SIZE. */
+#ifndef OVE_LXP_POOL_BYTES
+#define OVE_LXP_POOL_BYTES ((size_t)LXP_NREG * LXP_DYN_POOL_SIZE)
+#endif
+
 /* Largest-alignment rows come first so every PMSAv7 row remains aligned for
  * odd region counts. Board linker scripts place this cold object in external
  * memory and keep it out of the firmware image. */
 struct lxp_ove_freertos_guest_storage {
-	uint8_t dyn_pools[LXP_NREG][LXP_DYN_POOL_SIZE];
+	uint8_t dyn_pools[OVE_LXP_POOL_BYTES];
 	uint8_t prog_regions[LXP_NREG][LXP_PROG_REGION_SIZE];
 	lxp_exec_capture_t exec_captures[LXP_NSLOT];
 	struct lxp_ove_thread_snapshot thread_snapshot;
@@ -74,6 +80,10 @@ _Static_assert(OVE_LXP_ROOTFS_END == OVE_LXP_GUEST_POOL_BASE,
 	       "AN500 rootfs and guest-pool ranges must be adjacent");
 _Static_assert(sizeof(g_lxp_storage) <= OVE_LXP_GUEST_POOL_SIZE,
 	       "AN500 guest storage overflows its generated pool");
+#endif
+
+#ifdef OVE_LXP_POOL_CLASSES
+static const lxp_cortex_m_pool_class_t g_lxp_pool_classes[] = {OVE_LXP_POOL_CLASSES};
 #endif
 
 #if defined(CONFIG_OVE_BOARD_STM32F746G_DISCO)
@@ -213,8 +223,12 @@ const lxp_freertos_port_config_t g_lxp_freertos_port_config = {
 	.common =
 		{
 			LXP_OVE_PORT_STORAGE(&g_lxp_storage.prog_regions[0][0],
-					     &g_lxp_storage.dyn_pools[0][0],
-					     g_lxp_storage.exec_captures),
+					     g_lxp_storage.dyn_pools, g_lxp_storage.exec_captures),
+#ifdef OVE_LXP_POOL_CLASSES
+			.pool_classes = g_lxp_pool_classes,
+			.pool_class_count =
+				sizeof(g_lxp_pool_classes) / sizeof(g_lxp_pool_classes[0]),
+#endif
 #if LXP_ENABLE_NETFS_EXEC
 			.exec_stage = g_lxp_storage.netfs_exec_stage,
 			.exec_stage_size = sizeof(g_lxp_storage.netfs_exec_stage),

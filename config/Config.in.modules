@@ -225,6 +225,21 @@ config OVE_LINUX_GUEST_POOL_SIZE
       its configured rows against this bound; linkers/devicetree retain their
       own overflow checks at the placement boundary.
 
+config OVE_LINUX_GUEST_SLOTS
+    string "Guest slot classes"
+    default ""
+    depends on OVE_LINUX && OVE_BOARD_QEMU_MPS2_AN500 && OVE_RTOS_FREERTOS
+    help
+      Dynamic-pool sizes of the guest program slots, as <count>x<size>
+      tokens with K or M suffixes, e.g. "1x2M 6x512K". Empty keeps the
+      board's uniform layout; a string replaces it, including the 7 x 4 MiB
+      of OVE_LINUX_QEMU_PSRAM_256M. Sizes are powers of two, and the pool
+      total must be a multiple of the 256K program row ("1x2M 7x128K" stops
+      at an alignment assert). The build also fails if the slots do not fit
+      the guest pool window. A program gets a free slot of the smallest size
+      at or above its soft RLIMIT_DATA, which defaults to the smallest size:
+      start a big one with "(ulimit -d 2048; exec prog)".
+
 config OVE_QSPI
     bool "QSPI NOR flash (memory-mapped XIP)"
     default n

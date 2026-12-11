@@ -14,6 +14,7 @@ generated model C arrays under ``gen_dir/generated_models/``.
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -72,6 +73,28 @@ def render_template(env, template_name, output_path, config):
         f.write(content)
 
 
+def guest_slots(text):
+    """Parse CONFIG_OVE_LINUX_GUEST_SLOTS ("1x2M 6x512K") into pool classes.
+
+    Returns None for an empty string, else the classes as (size, count)
+    pairs with equal sizes merged, largest first, as LXP requires.
+    """
+    counts = {}
+    for token in text.split():
+        m = re.fullmatch(r"(\d+)x(\d+)([KM])", token)
+        size = int(m[2]) << (10 if m[3] == "K" else 20) if m else 0
+        if not m or int(m[1]) < 1 or size < 32 or size & (size - 1):
+            print(f"Error: CONFIG_OVE_LINUX_GUEST_SLOTS: bad slot class '{token}'"
+                  " (want <count>x<size>K|M with a power-of-two size, e.g. 1x2M)")
+            sys.exit(1)
+        counts[size] = counts.get(size, 0) + int(m[1])
+    if not counts:
+        return None
+    classes = sorted(counts.items(), reverse=True)
+    return {"classes": classes, "regions": sum(c for _, c in classes),
+            "largest": classes[0][0], "bytes": sum(s * c for s, c in classes)}
+
+
 def generate_configs(ws):
     """Generate configuration files from .config using Jinja2 templates."""
     config = ws.config
@@ -100,6 +123,9 @@ def generate_configs(ws):
             with open(board_yaml) as f:
                 board = yaml.safe_load(f) or {}
     env.globals["board"] = board
+    # Kept out of `config`, whose every key ove_config.h defines.
+    env.globals["lxp_slots"] = guest_slots(
+        get_str(config, "CONFIG_OVE_LINUX_GUEST_SLOTS"))
 
     # NuttX + C++/inference: discover GCC C++ sysroot paths so cmake
     # doesn't have to introspect the compiler on every invocation.

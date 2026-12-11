@@ -423,6 +423,11 @@ add_compile_definitions(LXP_PROG_REGION_SIZE=0x20000u LXP_NREG=8)
 # shared app/seam/runner bound. The seams lay their 512K dynamic rows first,
 # so every PMSAv7 base remains naturally aligned even when the configured count is odd.
 add_compile_definitions(LXP_NREG=6)
+{% elif lxp_slots %}
+# CONFIG_OVE_LINUX_GUEST_SLOTS: pools in size classes, largest first, then the program rows
+# (freertos_lxp_host.c sizes the storage from the pool bytes and asserts the fit).
+add_compile_definitions(LXP_NREG={{ lxp_slots.regions }} LXP_DYN_POOL_SIZE={{ "0x%x" | format(lxp_slots.largest) }}u OVE_LXP_POOL_BYTES={{ "0x%x" | format(lxp_slots.bytes) }}u
+    [==[OVE_LXP_POOL_CLASSES={% for size, count in lxp_slots.classes %}{{ ", " if not loop.first }}{{ "{0x%xu, %du}" | format(size, count) }}{% endfor %}]==])
 {% elif config.get("CONFIG_OVE_LINUX_QEMU_PSRAM_256M") == True %}
 # 256 MiB of PSRAM (ove's patched QEMU): the pools start the top 128 MiB. qtmusic, with Qt
 # configured down to what it uses, peaks at 1.7-1.9 MiB of dynamic pool during startup,
