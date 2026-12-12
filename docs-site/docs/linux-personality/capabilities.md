@@ -37,7 +37,9 @@ NuttX, and Zephyr unless noted.
     `CONFIG_OVE_LINUX_GUEST_SLOTS` replaces the uniform pools with fixed size
     classes, e.g. `"1x2M 6x512K"`. A program takes a free slot of the smallest
     size at or above its soft `RLIMIT_DATA`, which defaults to the smallest
-    size; a full class fails the exec with `ENOMEM`. Raise the limit for one
+    size; a full class fails the exec with `ENOMEM`. The console names both
+    failures: `[lxp] no-slot` for a full class and `[lxp] alloc-fail` for the
+    first allocation a program's pool cannot hold. Raise the limit for one
     program only, with `(ulimit -d 2048; exec prog)` or a wrapper script:
     `ulimit -d 2048` typed in the interactive shell raises the shell's own
     limit, so every later command takes a big slot.

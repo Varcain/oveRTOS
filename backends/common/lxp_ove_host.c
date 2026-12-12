@@ -314,6 +314,8 @@ int ove_lxp_host_run(const ove_lxp_host_t *host, const ove_lxp_launch_config_t *
 			.rt_scope_read = config->rt_scope_read,
 			.rt_scope_ctx = config->rt_scope_ctx,
 			.identity = g_ove_guest_identity,
+			.on_alloc_fail = config->on_alloc_fail,
+			.on_no_slot = config->on_no_slot,
 		};
 	}
 	int rc = lxp_host_run(&impl->core, &launch, path, argc, argv);

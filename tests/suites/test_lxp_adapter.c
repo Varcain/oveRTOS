@@ -659,6 +659,22 @@ static void test_enosys(long nr)
 	(void)nr;
 }
 
+static void test_alloc_fail(int pid, const char *comm, size_t len, size_t pool, size_t used)
+{
+	(void)pid;
+	(void)comm;
+	(void)len;
+	(void)pool;
+	(void)used;
+}
+
+static void test_no_slot(int pid, const char *comm, size_t pool)
+{
+	(void)pid;
+	(void)comm;
+	(void)pool;
+}
+
 static long test_rt_scope_read(void *ctx, char *buf, size_t cap)
 {
 	(void)ctx;
@@ -697,6 +713,8 @@ static void test_host_facade_owns_composition(void **state)
 		.on_guest_exit = test_guest_exit,
 		.rt_scope_read = test_rt_scope_read,
 		.rt_scope_ctx = &host,
+		.on_alloc_fail = test_alloc_fail,
+		.on_no_slot = test_no_slot,
 	};
 	const char *const argv[] = {"init", NULL};
 	const ove_lxp_netfs_config_t netfs = {
@@ -763,6 +781,8 @@ static void test_host_facade_owns_composition(void **state)
 	assert_ptr_equal(g_host_run_config.guest_exit_ctx, &config);
 	assert_ptr_equal(g_host_run_config.rt_scope_read, test_rt_scope_read);
 	assert_ptr_equal(g_host_run_config.rt_scope_ctx, &host);
+	assert_ptr_equal(g_host_run_config.on_alloc_fail, test_alloc_fail);
+	assert_ptr_equal(g_host_run_config.on_no_slot, test_no_slot);
 	assert_string_equal(g_host_run_config.identity.nodename, "overtos");
 	assert_string_equal(g_host_run_config.identity.fb_id, "ovefb");
 	assert_string_equal(g_host_run_config.identity.input_name, "overtos-touch");
@@ -996,6 +1016,8 @@ static void test_console_adapter_binds_only_console_policy(void **state)
 	assert_int_equal(config.console_poll(config.io_ctx), 0);
 	assert_ptr_equal(config.on_enosys, test_enosys);
 	assert_ptr_equal(config.rt_scope_ctx, &diagnostic_cookie);
+	assert_null(config.on_alloc_fail);
+	assert_null(config.on_no_slot);
 }
 
 static void test_console_adapter_binds_diagnostics_separately(void **state)
@@ -1017,30 +1039,63 @@ static void test_console_adapter_binds_diagnostics_separately(void **state)
 	assert_non_null(config.on_guest_exit);
 	assert_true(config.on_enosys != test_enosys);
 	assert_true(config.on_guest_exit != test_guest_exit);
+	assert_non_null(config.on_alloc_fail);
+	assert_non_null(config.on_no_slot);
 	ove_lxp_console_bind_diagnostics(NULL);
+}
+
+static FILE *g_capture;
+static int g_capture_saved;
+
+/* Redirect stdout until capture_end(), which returns what was written. */
+static void capture_begin(void)
+{
+	g_capture = tmpfile();
+	assert_non_null(g_capture);
+	assert_int_equal(fflush(stdout), 0);
+	g_capture_saved = dup(STDOUT_FILENO);
+	assert_true(g_capture_saved >= 0);
+	assert_true(dup2(fileno(g_capture), STDOUT_FILENO) >= 0);
+}
+
+static const char *capture_end(void)
+{
+	static char text[512];
+	assert_int_equal(fflush(stdout), 0);
+	assert_true(dup2(g_capture_saved, STDOUT_FILENO) >= 0);
+	close(g_capture_saved);
+	assert_int_equal(fseek(g_capture, 0, SEEK_SET), 0);
+	size_t length = fread(text, 1, sizeof(text) - 1u, g_capture);
+	text[length] = '\0';
+	assert_int_equal(fclose(g_capture), 0);
+	return text;
 }
 
 /* Run the bound guest-exit printer with stdout redirected and return what it wrote. */
 static const char *capture_guest_exit_line(const ove_lxp_guest_exit_info_t *info)
 {
-	static char text[512];
 	ove_lxp_launch_config_t config = {0};
 	ove_lxp_console_bind_diagnostics(&config);
-	FILE *capture = tmpfile();
-	assert_non_null(capture);
-	assert_int_equal(fflush(stdout), 0);
-	int saved = dup(STDOUT_FILENO);
-	assert_true(saved >= 0);
-	assert_true(dup2(fileno(capture), STDOUT_FILENO) >= 0);
+	capture_begin();
 	config.on_guest_exit(info);
-	assert_int_equal(fflush(stdout), 0);
-	assert_true(dup2(saved, STDOUT_FILENO) >= 0);
-	close(saved);
-	assert_int_equal(fseek(capture, 0, SEEK_SET), 0);
-	size_t length = fread(text, 1, sizeof(text) - 1u, capture);
-	text[length] = '\0';
-	assert_int_equal(fclose(capture), 0);
-	return text;
+	return capture_end();
+}
+
+/* A guest mmap that does not fit its pool and an exec or vfork with no free slot of its
+ * class each print one line. */
+static void test_console_reports_memory_refusals(void **state)
+{
+	(void)state;
+	ove_lxp_launch_config_t config = {0};
+	ove_lxp_console_bind_diagnostics(&config);
+	capture_begin();
+	config.on_alloc_fail(14, "qtmusic", 262144u, 524288u, 401408u);
+	assert_string_equal(
+		capture_end(),
+		"[lxp] alloc-fail pid=14 comm=qtmusic len=262144 pool=524288 used=401408\n");
+	capture_begin();
+	config.on_no_slot(20, "sh", 2097152u);
+	assert_string_equal(capture_end(), "[lxp] no-slot pid=20 comm=sh pool=2097152\n");
 }
 
 /* The pc and lr appear only when the port reported them, each with its rootfs file and
@@ -1295,6 +1350,7 @@ int test_lxp_adapter_run(void)
 		cmocka_unit_test(test_console_adapter_binds_only_console_policy),
 		cmocka_unit_test(test_console_adapter_binds_diagnostics_separately),
 		cmocka_unit_test(test_console_guest_exit_reports_code_addresses),
+		cmocka_unit_test(test_console_reports_memory_refusals),
 		cmocka_unit_test(test_thread_adapter_copies_contract),
 		cmocka_unit_test(test_thread_adapter_zeros_unavailable_metrics),
 		cmocka_unit_test(test_thread_adapter_maps_unknown_state),

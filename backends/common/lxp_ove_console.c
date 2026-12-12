@@ -158,12 +158,27 @@ static void console_report_guest_exit(const ove_lxp_guest_exit_info_t *info)
 	ove_lxp_console_write("\n");
 }
 
+static void console_report_alloc_fail(int pid, const char *comm, size_t len, size_t pool,
+				      size_t used)
+{
+	ove_lxp_console_printf("[lxp] alloc-fail pid=%d comm=%s len=%lu pool=%lu used=%lu\n", pid,
+			       comm, (unsigned long)len, (unsigned long)pool, (unsigned long)used);
+}
+
+static void console_report_no_slot(int pid, const char *comm, size_t pool)
+{
+	ove_lxp_console_printf("[lxp] no-slot pid=%d comm=%s pool=%lu\n", pid, comm,
+			       (unsigned long)pool);
+}
+
 void ove_lxp_console_bind_diagnostics(ove_lxp_launch_config_t *config)
 {
 	if (!config)
 		return;
 	config->on_enosys = console_report_enosys;
 	config->on_guest_exit = console_report_guest_exit;
+	config->on_alloc_fail = console_report_alloc_fail;
+	config->on_no_slot = console_report_no_slot;
 }
 
 void ove_lxp_console_write(const char *text)

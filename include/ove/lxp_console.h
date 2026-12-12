@@ -22,8 +22,8 @@ void ove_lxp_console_init(void);
  * left unchanged. */
 void ove_lxp_console_bind(ove_lxp_launch_config_t *config);
 
-/** Bind bounded ENOSYS and abnormal guest-exit reports to the LXP console.
- * Other launch policy, including guest I/O, is left unchanged. */
+/** Bind bounded ENOSYS, abnormal guest-exit, failed-mmap and no-free-slot reports to the
+ * LXP console. Other launch policy, including guest I/O, is left unchanged. */
 void ove_lxp_console_bind_diagnostics(ove_lxp_launch_config_t *config);
 
 /** Write a NUL-terminated host diagnostic through the personality console. */

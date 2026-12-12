@@ -432,6 +432,17 @@ to `staging/` (a few packages, such as curl, lua, and sqlite3, put unstripped
 copies in `staging/usr/bin`); disassemble any other program's offset from its
 stripped `target/` copy with the toolchain's `objdump -d`.
 
+Two more lines report memory refusals that the guest only sees as `ENOMEM`. The
+first allocation that does not fit a program's pool prints `alloc-fail` (once
+per program image; `used` is the pool's current use). An exec or vfork that
+finds every slot of its size class taken prints `no-slot`, naming the caller
+and the class pool size:
+
+```text
+[lxp] alloc-fail pid=11 comm=dd len=1048576 pool=524288 used=78944
+[lxp] no-slot pid=14 comm=sh pool=2097152
+```
+
 Ignore the first cycle while arming the scope. Then save an idle baseline before
 starting the load. At the guest prompt, use a bounded set of background jobs so
 the personality's process slots are stressed without being exhausted:
@@ -516,16 +527,16 @@ resolution, so the RTOS application does not need a shell-specific launch API.
 
 Per-launch policy uses `ove_lxp_launch_config_t`, not canonical LXP's launch
 structure. `ove_lxp_console_bind()` supplies interactive I/O while the separate
-`ove_lxp_console_bind_diagnostics()` opt-in supplies bounded ENOSYS and abnormal
-exit reports, including a fault's `pc`/`lr` with their rootfs file and offset,
-without overwriting application I/O callbacks. The console's bounded
-`ove_lxp_console_printf()` removes private formatting helpers while preserving
-the QEMU-specific personality console routing. The common binding owns tty
-lookahead and run-scoped readiness; the board-selected console HAL owns the
-ordinary native console or QEMU's dedicated CMSDK UART1. The host facade
-translates guest termination records field by field; reason values are mapped
-explicitly, the `comm` string remains callback-lifetime data by contract, and
-the `pc_path`/`lr_path` strings stay valid for the run.
+`ove_lxp_console_bind_diagnostics()` opt-in supplies bounded ENOSYS, abnormal
+exit, failed-mmap and no-free-slot reports, including a fault's `pc`/`lr` with
+their rootfs file and offset, without overwriting application I/O callbacks. The
+console's bounded `ove_lxp_console_printf()` removes private formatting helpers
+while preserving the QEMU-specific personality console routing. The common
+binding owns tty lookahead and run-scoped readiness; the board-selected console
+HAL owns the ordinary native console or QEMU's dedicated CMSDK UART1. The host
+facade translates guest termination records field by field; reason values are
+mapped explicitly, the `comm` string remains callback-lifetime data by contract,
+and the `pc_path`/`lr_path` strings stay valid for the run.
 `ove_lxp_rt_scope_bind()` similarly owns the `/proc/rt_scope` callback rather
 than exposing its formatter to the application.
 

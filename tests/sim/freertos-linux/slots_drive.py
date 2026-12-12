@@ -10,9 +10,11 @@
 #
 #   - the default soft data limit is 512 KiB and the layout has 8 regions
 #     with a 2 MiB largest pool
-#   - a 1 MiB dd fails in a default slot and works under `ulimit -d 2048`
-#   - while a big-limit program holds the big slot, a second big-limit exec
-#     fails with no fallback to a small slot, and small programs still run
+#   - a 1 MiB dd fails in a default slot, with one `[lxp] alloc-fail` line,
+#     and works under `ulimit -d 2048`
+#   - while a big-limit program holds the big slot, a second big-limit exec or
+#     vfork fails with one `[lxp] no-slot` line and no fallback to a small slot,
+#     and small programs still run
 #   - `xregion pool` faults exactly at the end of its own pool (512 KiB small,
 #     2 MiB big), inside the pool window: the MPU grants each slot its own
 #     pool size, no more and no less, and the fault hits a neighbour pool
@@ -32,6 +34,8 @@ SMALL, BIG = 0x80000, 0x200000
 DD = "dd if=/dev/zero of=/dev/null bs=1M count=1"
 TINY = "dd if=/dev/null of=/dev/null"  # a real exec that needs almost no memory
 BIG_EXEC = "ulimit -d 2048; exec"
+ALLOC_FAIL = r"\[lxp\] alloc-fail pid=\d+ comm=dd len=1048576 pool=524288 used=\d+"
+NO_SLOT = r"\[lxp\] no-slot pid=\d+ comm=\S+ pool=2097152"
 
 elf, outdir = sys.argv[1], sys.argv[2]
 steps = [
@@ -42,6 +46,7 @@ steps = [
     f"cmd:({BIG_EXEC} sleep 60) &",
     f"cmd:({BIG_EXEC} {TINY}); echo RC_big_held=$?",
     f"cmd:{TINY}; echo RC_small_held=$?",
+    f"cmd:(ulimit -d 2048; {TINY}); echo RC_big_vfork=$?",
     "cmd:kill $!; wait",
     # A small sleeper takes the small pool that ends on a 2 MiB boundary, where
     # a 2 MiB over-grant would end too; the walk then lands in the next one.
@@ -92,6 +97,16 @@ text, rc = step("big_held")
 want(rc and "can't execute" in text, f"big exec with the big slot held: exit {rc}, {text!r}")
 text, rc = step("small_held")
 want(rc == 0, f"small exec with the big slot held: exit {rc}, {text!r}, want 0")
+text, rc = step("big_vfork")
+want("vfork" in text, f"big vfork with the big slot held: exit {rc}, {text!r}")
+# Each step prints exactly the expected [lxp] memory line, or none.
+for tag, pattern in (("dd_small", ALLOC_FAIL), ("dd_big", None), ("big_held", NO_SLOT),
+                     ("small_held", None), ("big_vfork", NO_SLOT)):
+    found = re.findall(r"\[lxp\] (?:alloc-fail|no-slot) [^\r\n]*", step(tag)[0])
+    ok = len(found) == 1 and re.fullmatch(pattern, found[0]) if pattern else not found
+    want(ok, f"{tag}: [lxp] lines {found}, want {pattern or 'none'}")
+found = re.findall(r"\[lxp\] (?:alloc-fail|no-slot) ", out)
+want(len(found) == 3, f"{len(found)} [lxp] alloc-fail/no-slot lines in the run, want 3")
 
 for tag, size in (("small", SMALL), ("big", BIG)):
     text, rc = step(f"xp_{tag}")

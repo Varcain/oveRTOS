@@ -72,6 +72,12 @@ typedef struct ove_lxp_launch_config {
 	void *rt_scope_ctx;
 	ove_lxp_console_subscribe_fn console_subscribe;
 	ove_lxp_console_unsubscribe_fn console_unsubscribe;
+	/** Optional: a guest mmap of @p len bytes did not fit its pool of @p pool bytes
+	 * (@p used in use); once per process image. @p comm is valid only during the call. */
+	void (*on_alloc_fail)(int pid, const char *comm, size_t len, size_t pool, size_t used);
+	/** Optional: an exec or vfork found no free slot of its class (a pool of @p pool
+	 * bytes). @p comm is valid only during the call. */
+	void (*on_no_slot)(int pid, const char *comm, size_t pool);
 } ove_lxp_launch_config_t;
 
 #ifdef __cplusplus
