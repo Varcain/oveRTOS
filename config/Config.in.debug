@@ -69,7 +69,7 @@ config OVE_TRACE_STREAM
 config OVE_TRACE_MARKERS
     bool "Sync-primitive and user trace markers"
     depends on OVE_TRACE_STREAM
-    default y
+    default y if !OVE_SIM_WEB
     help
       In addition to state transitions, emit point markers when
       threads enter/leave sync primitives (mutex, semaphore, event,
@@ -84,9 +84,10 @@ config OVE_TRACE_MARKERS
       CAS ring push (~100 ns) around every sync op. On a fast host
       this roughly doubled-to-tripled the cost of cheap uncontended
       primitives (mutex_lock_unlock 70->175 ns, sem_take_give
-      71->210 ns in the C benchmark). Workloads with
-      tight sync-primitive loops should leave this disabled;
-      state transitions are still captured via OVE_TRACE_STREAM.
+      71->210 ns in the C benchmark). Workloads with tight
+      sync-primitive loops should leave this disabled. Browser
+      bundles (OVE_SIM_WEB) default it to off. State transitions
+      are still captured via OVE_TRACE_STREAM.
 
 config OVE_TRACE_RING_SIZE
     int "Trace ring buffer size (records)"

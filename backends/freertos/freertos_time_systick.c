@@ -28,6 +28,12 @@
 #endif
 
 static uint64_t now_ns_last;
+/* Cached cycles -> nanoseconds scaling (integer + Q32 fractional part of
+ * 1e9 / OVE_SYSTICK_HZ) so the hot path uses multiplies instead of 64-bit
+ * division. Recomputed only when the SysTick clock changes. */
+static uint32_t ns_clk;
+static uint32_t ns_int_per_cycle;
+static uint32_t ns_q32_per_cycle;
 
 static TickType_t tick_count(void)
 {
@@ -55,7 +61,7 @@ int ove_time_get_ns(uint64_t *out)
 	 * tick count and the sub-tick cycles separately: converting the total
 	 * cycle count, ticks * (LOAD + 1) * 1e9 overflowed 64 bits after
 	 * ~738 s at 25 MHz. ticks * 1e9 fits for the whole 32-bit tick range,
-	 * and so does elapsed * 1e9 (elapsed < 2^24).
+	 * and elapsed (< 2^24) is scaled via the cached integer + Q32 factors.
 	 * Scale the cycles by the clock the port programs SysTick from. Not by
 	 * LOAD: tickless idle holds a multi-tick LOAD until the waking ISR is
 	 * done. Not by SystemCoreClock: the Renode runner keeps the 16 MHz
@@ -63,8 +69,21 @@ int ove_time_get_ns(uint64_t *out)
 	 * define configCPU_CLOCK_HZ as SystemCoreClock. */
 	UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
 	ove_freertos_systick_read(&ticks, &elapsed);
-	uint64_t ns = (uint64_t)ticks * 1000000000ULL / configTICK_RATE_HZ +
-		      (uint64_t)elapsed * 1000000000ULL / OVE_SYSTICK_HZ;
+
+	uint32_t clk = (uint32_t)OVE_SYSTICK_HZ;
+	if (clk != ns_clk && clk != 0u) {
+		ns_int_per_cycle = 1000000000u / clk;
+		uint32_t rem = 1000000000u % clk;
+		ns_q32_per_cycle = rem ? ove_q32_factor(rem, clk) : 0u;
+		ns_clk = clk;
+	}
+
+	uint64_t tick_ns = (1000000000ULL % configTICK_RATE_HZ == 0)
+				   ? (uint64_t)ticks * (1000000000ULL / configTICK_RATE_HZ)
+				   : (uint64_t)ticks * 1000000000ULL / configTICK_RATE_HZ;
+	uint64_t elapsed_ns =
+		(uint64_t)elapsed * ns_int_per_cycle + ove_q32_apply(elapsed, ns_q32_per_cycle);
+	uint64_t ns = tick_ns + elapsed_ns;
 	*out = ove_freertos_monotonic(&now_ns_last, ns,
 				      OVE_FREERTOS_MONOTONIC_HOLD_TICKS * 1000000000ULL /
 					      configTICK_RATE_HZ);

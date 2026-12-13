@@ -19,6 +19,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import kconfiglib
+from ove.boardgen import board_kconfig, load_boards
 from ove.configure.templates import generate_configs
 
 OVE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,6 +56,30 @@ class FreeRTOSConfigSourceTest(unittest.TestCase):
         )
         self.assertNotIn("#define configASSERT(", linux_disabled)
         self.assertEqual(linux_disabled.count("#define configCHECK_HANDLER_INSTALLATION"), 1)
+
+    def test_web_kconfig_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Config.in")
+            with open(path, "w") as f:
+                f.write(
+                    f'source "{OVE_DIR}/config/Config.in.rtos"\n'
+                    + board_kconfig(load_boards(OVE_DIR))
+                    + f'\nsource "{OVE_DIR}/config/Config.in.modules"\n'
+                    + f'source "{OVE_DIR}/config/Config.in.debug"\n'
+                )
+            kconf = kconfiglib.Kconfig(path, warn=False)
+        self.assertTrue(kconf.syms["OVE_RTOS_FREERTOS"].set_value(2))
+        self.assertTrue(kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2))
+
+        self.assertTrue(kconf.syms["OVE_SIM_WEB"].set_value(0))
+        self.assertEqual(kconf.syms["FREERTOS_ASSERT"].str_value, "y")
+        self.assertEqual(kconf.syms["OVE_TRACE_STREAM"].str_value, "y")
+        self.assertEqual(kconf.syms["OVE_TRACE_MARKERS"].str_value, "y")
+
+        self.assertTrue(kconf.syms["OVE_SIM_WEB"].set_value(2))
+        self.assertEqual(kconf.syms["FREERTOS_ASSERT"].str_value, "n")
+        self.assertEqual(kconf.syms["OVE_TRACE_STREAM"].str_value, "y")
+        self.assertEqual(kconf.syms["OVE_TRACE_MARKERS"].str_value, "n")
 
 
 if __name__ == "__main__":
