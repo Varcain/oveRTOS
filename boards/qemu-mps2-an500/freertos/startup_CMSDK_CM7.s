@@ -63,7 +63,7 @@ __isr_vector:
     /* External interrupts (IRQ 0..31), as QEMU wires the AN500 */
     .long   UART0RX_IRQHandler      /*  0: UART0 RX */
     .long   Default_Handler         /*  1: UART0 TX */
-    .long   Default_Handler         /*  2: UART1 RX */
+    .long   UART1RX_IRQHandler      /*  2: UART1 RX */
     .long   Default_Handler         /*  3: UART1 TX */
     .long   Default_Handler         /*  4: UART2 RX */
     .long   Default_Handler         /*  5: UART2 TX */
@@ -168,6 +168,7 @@ Reset_Handler:
     def_irq_handler PendSV_Handler
     def_irq_handler SysTick_Handler
     def_irq_handler UART0RX_IRQHandler
+    def_irq_handler UART1RX_IRQHandler
     def_irq_handler TIMER1_IRQHandler
     def_irq_handler Default_Handler
 
