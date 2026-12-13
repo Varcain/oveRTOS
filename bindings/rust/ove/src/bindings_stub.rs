@@ -5186,6 +5186,16 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
+    #[doc = " @brief Like ove_trace_emit_kthread_state(), sharing a cached timestamp.\n\n When @p ts_us and @p ts_valid are non-NULL and @c *ts_valid is true,\n reuses @c *ts_us instead of reading the clock. Otherwise, if a transition\n is emitted, reads ove_state_stats_now_us() and stores it in @p ts_us with\n @c *ts_valid set to true when both pointers are non-NULL.\n\n @param[in]     tid        Shared thread identity (trace tid).\n @param[in]     new_state  New state (@c ove_thread_state_t encoding).\n @param[in]     when       One of @c OVE_TRACE_KT_*.\n @param[in,out] ts_us      Optional cached timestamp in microseconds.\n @param[in,out] ts_valid   Optional validity flag for @p ts_us."]
+    pub fn ove_trace_emit_kthread_state_cached(
+        tid: usize,
+        new_state: core::ffi::c_int,
+        when: core::ffi::c_int,
+        ts_us: *mut u64,
+        ts_valid: *mut bool,
+    );
+}
+unsafe extern "C" {
     #[doc = " @brief Return the current thread's trace id.\n\n Supplied by the thread backend. Used by\n @c OVE_TRACE_MARK_CURRENT to tag markers emitted from sync-primitive\n code that doesn't otherwise have the thread pointer in scope.\n\n @return The calling ove_thread, else the kernel thread handle; 0 in\n         interrupt context or when there is no current thread."]
     pub fn ove_backend_thread_current_handle() -> usize;
 }

@@ -51,7 +51,8 @@ static struct {
 	uint8_t state;
 } kthreads[OVE_TRACE_KTHREAD_MAX];
 
-void ove_trace_emit_kthread_state(uintptr_t tid, int new_state, int when)
+void ove_trace_emit_kthread_state_cached(uintptr_t tid, int new_state, int when, uint64_t *ts_us,
+					 bool *ts_valid)
 {
 	if (tid == 0)
 		return;
@@ -86,12 +87,26 @@ void ove_trace_emit_kthread_state(uintptr_t tid, int new_state, int when)
 		kthreads[idx].tid = tid;
 	}
 
-	uint64_t now = ove_state_stats_now_us();
+	uint64_t now;
+	if (ts_us != NULL && ts_valid != NULL && *ts_valid) {
+		now = *ts_us;
+	} else {
+		now = ove_state_stats_now_us();
+		if (ts_us != NULL && ts_valid != NULL) {
+			*ts_us = now;
+			*ts_valid = true;
+		}
+	}
 	ove_trace_emit_state_at(tid, prev, new_state, now);
 	if (new_state == OVE_THREAD_STATE_TERMINATED)
 		kthreads[idx].tid = 0; /* the address may host a new thread */
 	else
 		__atomic_store_n(&kthreads[idx].state, (uint8_t)new_state, __ATOMIC_RELAXED);
+}
+
+void ove_trace_emit_kthread_state(uintptr_t tid, int new_state, int when)
+{
+	ove_trace_emit_kthread_state_cached(tid, new_state, when, NULL, NULL);
 }
 
 void ove_trace_emit_mark(uintptr_t thread_handle, uint8_t prim, uint8_t act, uintptr_t object)

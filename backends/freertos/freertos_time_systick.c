@@ -68,7 +68,7 @@ int ove_time_get_ns(uint64_t *out)
 	 * reset clock but sets configCPU_CLOCK_HZ to 216 MHz. Product builds
 	 * define configCPU_CLOCK_HZ as SystemCoreClock. */
 	UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
-	ove_freertos_systick_read(&ticks, &elapsed);
+	ove_freertos_systick_read_masked(&ticks, &elapsed);
 
 	uint32_t clk = (uint32_t)OVE_SYSTICK_HZ;
 	if (clk != ns_clk && clk != 0u) {

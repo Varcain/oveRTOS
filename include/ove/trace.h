@@ -146,6 +146,23 @@ void ove_trace_zone_end(uint16_t id);
 void ove_trace_emit_kthread_state(uintptr_t tid, int new_state, int when);
 
 /**
+ * @brief Like ove_trace_emit_kthread_state(), sharing a cached timestamp.
+ *
+ * When @p ts_us and @p ts_valid are non-NULL and @c *ts_valid is true,
+ * reuses @c *ts_us instead of reading the clock. Otherwise, if a transition
+ * is emitted, reads ove_state_stats_now_us() and stores it in @p ts_us with
+ * @c *ts_valid set to true when both pointers are non-NULL.
+ *
+ * @param[in]     tid        Shared thread identity (trace tid).
+ * @param[in]     new_state  New state (@c ove_thread_state_t encoding).
+ * @param[in]     when       One of @c OVE_TRACE_KT_*.
+ * @param[in,out] ts_us      Optional cached timestamp in microseconds.
+ * @param[in,out] ts_valid   Optional validity flag for @p ts_us.
+ */
+void ove_trace_emit_kthread_state_cached(uintptr_t tid, int new_state, int when, uint64_t *ts_us,
+					 bool *ts_valid);
+
+/**
  * @brief Return the current thread's trace id.
  *
  * Supplied by the thread backend. Used by
@@ -187,6 +204,16 @@ static inline void ove_trace_emit_kthread_state(uintptr_t t, int n, int w)
 	(void)t;
 	(void)n;
 	(void)w;
+}
+
+static inline void ove_trace_emit_kthread_state_cached(uintptr_t t, int n, int w, uint64_t *ts,
+						       bool *valid)
+{
+	(void)t;
+	(void)n;
+	(void)w;
+	(void)ts;
+	(void)valid;
 }
 
 static inline uintptr_t ove_backend_thread_current_handle(void)

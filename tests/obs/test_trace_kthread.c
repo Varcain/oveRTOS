@@ -8,9 +8,11 @@
 
 /*
  * Host test for the kernel-thread state table (backends/common/ove_trace.c,
- * ove_trace_emit_kthread_state()): the no-op first observations an ove
- * thread raises before its own tracker exists must not take a slot, an
- * exited thread must free its slot, and the "when" modes must hold.
+ * ove_trace_emit_kthread_state() and ove_trace_emit_kthread_state_cached()):
+ * the no-op first observations an ove thread raises before its own tracker
+ * exists must not take a slot, an exited thread must free its slot, the
+ * "when" modes must hold, and cached timestamps must be reused without
+ * extra clock reads.
  */
 
 #include <stdbool.h>
@@ -41,10 +43,11 @@ bool ove_trace_ring_push(const struct ove_trace_record *r)
 	return true;
 }
 
+static uint64_t clock_reads;
+
 uint64_t ove_state_stats_now_us(void)
 {
-	static uint64_t clock;
-	return ++clock;
+	return ++clock_reads;
 }
 
 uintptr_t ove_backend_thread_current_handle(void)
@@ -131,6 +134,45 @@ static void test_many_kernel_threads(void)
 					     OVE_TRACE_KT_ALWAYS);
 }
 
+static void test_cached_timestamp(void)
+{
+	uint64_t ts = 0;
+	bool valid = false;
+	uint64_t before = clock_reads;
+
+	/* No-op observation: must not read the clock or populate the cache. */
+	ove_trace_emit_kthread_state_cached(0xE100, OVE_THREAD_STATE_RUNNING, OVE_TRACE_KT_ALWAYS,
+					    &ts, &valid);
+	CHECK(!valid && clock_reads == before);
+
+	/* Cache miss on emitted transition: reads clock once and caches it. */
+	records = 0;
+	ove_trace_emit_kthread_state_cached(0xE100, OVE_THREAD_STATE_READY,
+					    OVE_TRACE_KT_FROM_RUNNING, &ts, &valid);
+	CHECK(records == 1 && valid && clock_reads == before + 1 && ts == clock_reads &&
+	      last.ts_us == ts);
+
+	/* Cache hit on second transition: reuses ts without reading the clock. */
+	ove_trace_emit_kthread_state_cached(0xE100, OVE_THREAD_STATE_RUNNING, OVE_TRACE_KT_ALWAYS,
+					    &ts, &valid);
+	CHECK(records == 2 && valid && clock_reads == before + 1 && last.ts_us == ts);
+
+	/* FROM_RUNNING on a BLOCKED kthread: no-op must not read clock or set valid. */
+	ove_trace_emit_kthread_state_cached(0xE100, OVE_THREAD_STATE_BLOCKED, OVE_TRACE_KT_ALWAYS,
+					    NULL, NULL);
+	CHECK(records == 3 && clock_reads == before + 2 && last.code == OVE_THREAD_STATE_BLOCKED &&
+	      last.ts_us == clock_reads);
+	ts = 0;
+	valid = false;
+	uint64_t after_block = clock_reads;
+	ove_trace_emit_kthread_state_cached(0xE100, OVE_THREAD_STATE_READY,
+					    OVE_TRACE_KT_FROM_RUNNING, &ts, &valid);
+	CHECK(records == 3 && !valid && clock_reads == after_block);
+
+	/* Clean up slot. */
+	ove_trace_emit_kthread_state(0xE100, OVE_THREAD_STATE_TERMINATED, OVE_TRACE_KT_ALWAYS);
+}
+
 int main(void)
 {
 	/* An unseen tid has no lane to close. */
@@ -142,6 +184,7 @@ int main(void)
 	test_no_op_observations_take_no_slot();
 	test_exit_frees_the_slot();
 	test_from_running();
+	test_cached_timestamp();
 
 	if (failures) {
 		fprintf(stderr, "test_trace_kthread: %d failure(s)\n", failures);
