@@ -1,0 +1,347 @@
+From: oveRTOS
+Subject: [PATCH] tcg/tci: inline TLB hits and use plain accesses for MO_ATOM_NONE
+
+The Emscripten TLB-hit fast path in tci_qemu_ld() and tci_qemu_st() uses
+qatomic_read() and qatomic_set() for every 16-, 32-, and 64-bit guest
+memory access, and is called out of line from tcg_qemu_tb_exec().  On
+WebAssembly every atomic store is a sequentially consistent fence, yet
+in serial TBs (without CF_PARALLEL, such as single-vCPU Cortex-M guests)
+tcg_canonicalize_memop() marks every guest load and store MO_ATOM_NONE.
+
+Consolidate the three load opcodes and three store opcodes in
+tcg_qemu_tb_exec() into one load site and one store site (applies to all
+TCI builds).  On Emscripten softmmu builds, inline the fast TLB-hit path
+there via tci_qemu_ld_fast() and tci_qemu_st_fast(), keeping the softmmu
+helper fallback in tci_qemu_ld() and tci_qemu_st().  Keep the atomic
+comparator read in tci_tlb_host() and the guest alignment check so
+accesses still cannot cross a page boundary and guest alignment faults
+still take the helper.  For MO_ATOM_NONE hits, use plain unaligned-safe
+host-endian accessors from qemu/bswap.h (casting ldl_he_p() explicitly
+for MO_UL vs MO_SL): stores avoid WebAssembly's sequentially consistent
+atomic-store fence, and both loads and stores avoid atomic operations
+and the host-alignment bailout.  For accesses that require atomicity,
+keep the host natural-alignment check and the existing qatomic_read() /
+qatomic_set() path.
+
+With a single caller each, Binaryen inlines tci_qemu_ld() and
+tci_qemu_st() into tcg_qemu_tb_exec() (verified uninstrumented by
+Asyncify: 0 reads of $asyncify_state), so drop their now-unused entries
+from ASYNCIFY_REMOVE in configs/meson/emscripten.txt.
+
+---
+--- a/configs/meson/emscripten.txt
++++ b/configs/meson/emscripten.txt
+@@ -4,8 +4,8 @@
+ objc_args = ['-pthread']
+ # -sPROXY_TO_PTHREAD link time flag always requires -pthread even during
+ # configuration so explicitly add the flag here.
+-c_link_args = ['-O2','-sASYNCIFY_REMOVE=["arm_cpu_do_interrupt","arm_cpu_exec_interrupt","arm_translate_code","arm_v7m_cpu_exec_interrupt","atomic_mmu_lookup","cpu_exec_loop","cpu_tb_exec","do_ldst","do_ldst_sg","do_ldst_sg_imm","helper_access_check_cp_reg","helper_cpsr_write_eret","helper_get_cp_reg","helper_get_cp_reg64","helper_lookup_tb_ptr","helper_set_cp_reg","helper_set_cp_reg64","mmu_lookup","mmu_lookup1","probe_access_internal","qht_insert","qht_insert__locked","qht_lock","qht_lookup_custom","tb_gen_code","tb_invalidate_phys_page_range__locked","tci_qemu_ld","tci_qemu_st","tlb_fill_align","tlb_set_page_full"]','-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
+-cpp_link_args = ['-O2','-sASYNCIFY_REMOVE=["arm_cpu_do_interrupt","arm_cpu_exec_interrupt","arm_translate_code","arm_v7m_cpu_exec_interrupt","atomic_mmu_lookup","cpu_exec_loop","cpu_tb_exec","do_ldst","do_ldst_sg","do_ldst_sg_imm","helper_access_check_cp_reg","helper_cpsr_write_eret","helper_get_cp_reg","helper_get_cp_reg64","helper_lookup_tb_ptr","helper_set_cp_reg","helper_set_cp_reg64","mmu_lookup","mmu_lookup1","probe_access_internal","qht_insert","qht_insert__locked","qht_lock","qht_lookup_custom","tb_gen_code","tb_invalidate_phys_page_range__locked","tci_qemu_ld","tci_qemu_st","tlb_fill_align","tlb_set_page_full"]','-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
++c_link_args = ['-O2','-sASYNCIFY_REMOVE=["arm_cpu_do_interrupt","arm_cpu_exec_interrupt","arm_translate_code","arm_v7m_cpu_exec_interrupt","atomic_mmu_lookup","cpu_exec_loop","cpu_tb_exec","do_ldst","do_ldst_sg","do_ldst_sg_imm","helper_access_check_cp_reg","helper_cpsr_write_eret","helper_get_cp_reg","helper_get_cp_reg64","helper_lookup_tb_ptr","helper_set_cp_reg","helper_set_cp_reg64","mmu_lookup","mmu_lookup1","probe_access_internal","qht_insert","qht_insert__locked","qht_lock","qht_lookup_custom","tb_gen_code","tb_invalidate_phys_page_range__locked","tlb_fill_align","tlb_set_page_full"]','-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
++cpp_link_args = ['-O2','-sASYNCIFY_REMOVE=["arm_cpu_do_interrupt","arm_cpu_exec_interrupt","arm_translate_code","arm_v7m_cpu_exec_interrupt","atomic_mmu_lookup","cpu_exec_loop","cpu_tb_exec","do_ldst","do_ldst_sg","do_ldst_sg_imm","helper_access_check_cp_reg","helper_cpsr_write_eret","helper_get_cp_reg","helper_get_cp_reg64","helper_lookup_tb_ptr","helper_set_cp_reg","helper_set_cp_reg64","mmu_lookup","mmu_lookup1","probe_access_internal","qht_insert","qht_insert__locked","qht_lock","qht_lookup_custom","tb_gen_code","tb_invalidate_phys_page_range__locked","tlb_fill_align","tlb_set_page_full"]','-pthread','-sASYNCIFY=1','-sPROXY_TO_PTHREAD=1','-sFORCE_FILESYSTEM','-sALLOW_TABLE_GROWTH','-sTOTAL_MEMORY=2GB','-sWASM_BIGINT','-sEXPORT_ES6=1','-sASYNCIFY_IMPORTS=ffi_call_js','-sEXPORTED_RUNTIME_METHODS=addFunction,removeFunction,TTY,FS']
+ 
+ [project options]
+ # Workaround for failure to find glib-2.0 when building idef parser,
+--- a/tcg/tci.c
++++ b/tcg/tci.c
+@@ -31,6 +31,7 @@
+ #ifndef CONFIG_USER_ONLY
+ #include "exec/target_page.h"
+ #include "exec/cpu-common.h"
++#include "qemu/bswap.h"
+ #endif
+ #endif
+ 
+@@ -266,65 +267,12 @@
+     return result;
+ }
+ 
+-#if defined(EMSCRIPTEN) && !defined(CONFIG_USER_ONLY)
+-/*
+- * The TLB check that native backends emit inline: return the host address
+- * of an aligned, host-endian access that hits the fast TLB with no flags,
+- * or NULL to take the softmmu helper.
+- */
+-static void *tci_tlb_host(CPUArchState *env, uint64_t taddr, MemOpIdx oi,
+-                          MMUAccessType type)
+-{
+-    MemOp mop = get_memop(oi);
+-    unsigned bits = MAX(memop_tlb_alignment_bits(mop, false), mop & MO_SIZE);
+-    CPUTLBDescFast *fast = cpu_tlb_fast(env_cpu(env), get_mmuidx(oi));
+-    CPUTLBEntry *entry;
+-    uintptr_t host;
+-
+-    if ((mop & MO_BSWAP) || (taddr & ((1u << bits) - 1))) {
+-        return NULL;
+-    }
+-    entry = &fast->table[(taddr >> TARGET_PAGE_BITS) &
+-                         (fast->mask >> CPU_TLB_ENTRY_BITS)];
+-    if (qatomic_read(&entry->addr_idx[type]) != (taddr & TARGET_PAGE_MASK)) {
+-        return NULL;
+-    }
+-    host = taddr + entry->addend;
+-    return (host & ((1u << (mop & MO_SIZE)) - 1)) ? NULL : (void *)host;
+-}
+-#endif
+-
+ static uint64_t tci_qemu_ld(CPUArchState *env, uint64_t taddr,
+                             MemOpIdx oi, const void *tb_ptr)
+ {
+     MemOp mop = get_memop(oi);
+     uintptr_t ra = (uintptr_t)tb_ptr;
+ 
+-#if defined(EMSCRIPTEN) && !defined(CONFIG_USER_ONLY)
+-    void *host = tci_tlb_host(env, taddr, oi, MMU_DATA_LOAD);
+-
+-    if (host) {
+-        switch (mop & MO_SSIZE) {
+-        case MO_UB:
+-            return *(uint8_t *)host;
+-        case MO_SB:
+-            return *(int8_t *)host;
+-        case MO_UW:
+-            return qatomic_read((uint16_t *)host);
+-        case MO_SW:
+-            return (int16_t)qatomic_read((uint16_t *)host);
+-        case MO_UL:
+-            return qatomic_read((uint32_t *)host);
+-        case MO_SL:
+-            return (int32_t)qatomic_read((uint32_t *)host);
+-        case MO_UQ:
+-            return qatomic_read((uint64_t *)host);
+-        default:
+-            break;
+-        }
+-    }
+-#endif
+-
+     switch (mop & MO_SSIZE) {
+     case MO_UB:
+         return helper_ldub_mmu(env, taddr, oi, ra);
+@@ -351,29 +299,6 @@
+     MemOp mop = get_memop(oi);
+     uintptr_t ra = (uintptr_t)tb_ptr;
+ 
+-#if defined(EMSCRIPTEN) && !defined(CONFIG_USER_ONLY)
+-    void *host = tci_tlb_host(env, taddr, oi, MMU_DATA_STORE);
+-
+-    if (host) {
+-        switch (mop & MO_SIZE) {
+-        case MO_UB:
+-            *(uint8_t *)host = val;
+-            return;
+-        case MO_UW:
+-            qatomic_set((uint16_t *)host, val);
+-            return;
+-        case MO_UL:
+-            qatomic_set((uint32_t *)host, val);
+-            return;
+-        case MO_UQ:
+-            qatomic_set((uint64_t *)host, val);
+-            return;
+-        default:
+-            break;
+-        }
+-    }
+-#endif
+-
+     switch (mop & MO_SIZE) {
+     case MO_UB:
+         helper_stb_mmu(env, taddr, val, oi, ra);
+@@ -392,6 +317,149 @@
+     }
+ }
+ 
++#if defined(EMSCRIPTEN) && !defined(CONFIG_USER_ONLY)
++/*
++ * The TLB check that native backends emit inline: return the host address
++ * of an aligned, host-endian access that hits the fast TLB with no flags,
++ * or NULL to take the softmmu helper.
++ */
++static inline QEMU_ALWAYS_INLINE void *
++tci_tlb_host(CPUArchState *env, uint64_t taddr, MemOpIdx oi,
++             MMUAccessType type)
++{
++    MemOp mop = get_memop(oi);
++    unsigned bits = MAX(memop_tlb_alignment_bits(mop, false), mop & MO_SIZE);
++    CPUTLBDescFast *fast = cpu_tlb_fast(env_cpu(env), get_mmuidx(oi));
++    CPUTLBEntry *entry;
++
++    if (unlikely((mop & MO_BSWAP) || (taddr & ((1u << bits) - 1)))) {
++        return NULL;
++    }
++    entry = &fast->table[(taddr >> TARGET_PAGE_BITS) &
++                         (fast->mask >> CPU_TLB_ENTRY_BITS)];
++    if (unlikely(qatomic_read(&entry->addr_idx[type]) !=
++                 (taddr & TARGET_PAGE_MASK))) {
++        return NULL;
++    }
++    return (void *)(uintptr_t)(taddr + entry->addend);
++}
++
++static inline QEMU_ALWAYS_INLINE uint64_t
++tci_qemu_ld_fast(CPUArchState *env, uint64_t taddr,
++                 MemOpIdx oi, const void *tb_ptr)
++{
++    void *host = tci_tlb_host(env, taddr, oi, MMU_DATA_LOAD);
++
++    if (likely(host)) {
++        MemOp mop = get_memop(oi);
++
++        if (likely((mop & MO_ATOM_MASK) == MO_ATOM_NONE)) {
++            switch (mop & MO_SSIZE) {
++            case MO_UB:
++                return ldub_p(host);
++            case MO_SB:
++                return ldsb_p(host);
++            case MO_UW:
++                return lduw_he_p(host);
++            case MO_SW:
++                return ldsw_he_p(host);
++            case MO_UL:
++                return (uint32_t)ldl_he_p(host);
++            case MO_SL:
++                return (int32_t)ldl_he_p(host);
++            case MO_UQ:
++                return ldq_he_p(host);
++            default:
++                break;
++            }
++        } else if (!((uintptr_t)host & ((1u << (mop & MO_SIZE)) - 1))) {
++            switch (mop & MO_SSIZE) {
++            case MO_UB:
++                return *(uint8_t *)host;
++            case MO_SB:
++                return *(int8_t *)host;
++            case MO_UW:
++                return qatomic_read((uint16_t *)host);
++            case MO_SW:
++                return (int16_t)qatomic_read((uint16_t *)host);
++            case MO_UL:
++                return qatomic_read((uint32_t *)host);
++            case MO_SL:
++                return (int32_t)qatomic_read((uint32_t *)host);
++            case MO_UQ:
++                return qatomic_read((uint64_t *)host);
++            default:
++                break;
++            }
++        }
++    }
++
++    return tci_qemu_ld(env, taddr, oi, tb_ptr);
++}
++
++static inline QEMU_ALWAYS_INLINE void
++tci_qemu_st_fast(CPUArchState *env, uint64_t taddr, uint64_t val,
++                 MemOpIdx oi, const void *tb_ptr)
++{
++    void *host = tci_tlb_host(env, taddr, oi, MMU_DATA_STORE);
++
++    if (likely(host)) {
++        MemOp mop = get_memop(oi);
++
++        if (likely((mop & MO_ATOM_MASK) == MO_ATOM_NONE)) {
++            switch (mop & MO_SIZE) {
++            case MO_UB:
++                stb_p(host, val);
++                return;
++            case MO_UW:
++                stw_he_p(host, val);
++                return;
++            case MO_UL:
++                stl_he_p(host, val);
++                return;
++            case MO_UQ:
++                stq_he_p(host, val);
++                return;
++            default:
++                break;
++            }
++        } else if (!((uintptr_t)host & ((1u << (mop & MO_SIZE)) - 1))) {
++            switch (mop & MO_SIZE) {
++            case MO_UB:
++                *(uint8_t *)host = val;
++                return;
++            case MO_UW:
++                qatomic_set((uint16_t *)host, val);
++                return;
++            case MO_UL:
++                qatomic_set((uint32_t *)host, val);
++                return;
++            case MO_UQ:
++                qatomic_set((uint64_t *)host, val);
++                return;
++            default:
++                break;
++            }
++        }
++    }
++
++    tci_qemu_st(env, taddr, val, oi, tb_ptr);
++}
++#else
++static inline uint64_t tci_qemu_ld_fast(CPUArchState *env, uint64_t taddr,
++                                        MemOpIdx oi, const void *tb_ptr)
++{
++    return tci_qemu_ld(env, taddr, oi, tb_ptr);
++}
++
++static inline void tci_qemu_st_fast(CPUArchState *env, uint64_t taddr,
++                                    uint64_t val, MemOpIdx oi,
++                                    const void *tb_ptr)
++{
++    tci_qemu_st(env, taddr, val, oi, tb_ptr);
++}
++#endif
++
+ #ifdef EMSCRIPTEN
+ /*
+  * libffi calls through JavaScript on Emscripten.  Call helpers of the
+@@ -902,36 +970,32 @@
+ 
+         case INDEX_op_qemu_ld:
+             tci_args_rrm(insn, &r0, &r1, &oi);
+-            taddr = regs[r1];
+-            regs[r0] = tci_qemu_ld(env, taddr, oi, tb_ptr);
+-            break;
++            goto do_qemu_ld;
+         case INDEX_op_tci_qemu_ld_rrr:
+             tci_args_rrr(insn, &r0, &r1, &r2);
+-            taddr = regs[r1];
+             oi = regs[r2];
+-            regs[r0] = tci_qemu_ld(env, taddr, oi, tb_ptr);
+-            break;
++            goto do_qemu_ld;
+         case INDEX_op_tci_qemu_ld_rrx:
+             tci_args_rrm(insn, &r0, &r1, &oi);
++            oi = tci_oi_table[oi];
++        do_qemu_ld:
+             taddr = regs[r1];
+-            regs[r0] = tci_qemu_ld(env, taddr, tci_oi_table[oi], tb_ptr);
++            regs[r0] = tci_qemu_ld_fast(env, taddr, oi, tb_ptr);
+             break;
+ 
+         case INDEX_op_qemu_st:
+             tci_args_rrm(insn, &r0, &r1, &oi);
+-            taddr = regs[r1];
+-            tci_qemu_st(env, taddr, regs[r0], oi, tb_ptr);
+-            break;
++            goto do_qemu_st;
+         case INDEX_op_tci_qemu_st_rrr:
+             tci_args_rrr(insn, &r0, &r1, &r2);
+-            taddr = regs[r1];
+             oi = regs[r2];
+-            tci_qemu_st(env, taddr, regs[r0], oi, tb_ptr);
+-            break;
++            goto do_qemu_st;
+         case INDEX_op_tci_qemu_st_rrx:
+             tci_args_rrm(insn, &r0, &r1, &oi);
++            oi = tci_oi_table[oi];
++        do_qemu_st:
+             taddr = regs[r1];
+-            tci_qemu_st(env, taddr, regs[r0], tci_oi_table[oi], tb_ptr);
++            tci_qemu_st_fast(env, taddr, regs[r0], oi, tb_ptr);
+             break;
+ 
+         case INDEX_op_mb:
