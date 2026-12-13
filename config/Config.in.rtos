@@ -72,6 +72,15 @@ menu "FreeRTOS"
             default 2
             range 0 2
 
+        config FREERTOS_ASSERT
+            bool "Enable FreeRTOS configASSERT checks"
+            default y if OVE_DEBUG_BUILD
+            help
+              Define configASSERT() in FreeRTOSConfig.h. Enabling this adds
+              runtime checks across the kernel and Cortex-M port (including
+              vPortValidateInterruptPriority() on every FromISR call).
+              Defaults to on in debug builds and off in release/browser builds.
+
         config FREERTOS_GENERATE_RUN_TIME_STATS
             bool "Generate run-time stats"
             default y

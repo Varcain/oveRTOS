@@ -9,20 +9,26 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+static void zero_heap_trap(void)
+{
+	taskDISABLE_INTERRUPTS();
+	for (;;) {
+	}
+}
+
 void *pvPortMalloc(size_t xWantedSize)
 {
 	(void)xWantedSize;
-	configASSERT(0); /* Must never be called in zero-heap mode */
+	zero_heap_trap(); /* Must never be called in zero-heap mode */
 	return NULL;
 }
 
 void vPortFree(void *pv)
 {
-	(void)pv;
 	/* vPortFree(NULL) is called by FreeRTOS for statically-created
 	 * tasks on deletion — this is a no-op, not an error. */
 	if (pv != NULL) {
-		configASSERT(0);
+		zero_heap_trap();
 	}
 }
 
