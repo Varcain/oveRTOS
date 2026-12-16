@@ -38,8 +38,6 @@
 
 #ifdef CONFIG_OVE_THREAD_STATE_STATS
 
-#include <stdbool.h>
-
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -70,7 +68,7 @@ uint64_t ove_state_stats_now_us(void)
 	 * from the core clock (the port's default configSYSTICK_CLOCK_HZ).
 	 * Snapshot and clamp share one masked region. */
 	UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
-	ove_freertos_systick_read_masked(&ticks, &elapsed);
+	ove_freertos_systick_read(&ticks, &elapsed);
 
 	uint32_t clk = SystemCoreClock;
 	if (clk != q32_clk) {
@@ -92,30 +90,19 @@ uint64_t ove_state_stats_now_us(void)
 	return us;
 }
 
-static void transition_at(struct ove_thread *t, int prev, int next, uint64_t now)
-{
-	ove_trace_emit_state_at((uintptr_t)t, prev, next, now);
-	ove_state_track_transition_at(&t->st, next, now);
-}
-
 /* One clock read per transition, shared by the trace record and the
  * tracker. */
 static void transition(struct ove_thread *t, int prev, int next)
 {
-	transition_at(t, prev, next, ove_state_stats_now_us());
+	uint64_t now = ove_state_stats_now_us();
+	ove_trace_emit_state_at((uintptr_t)t, prev, next, now);
+	ove_state_track_transition_at(&t->st, next, now);
 }
 
 /* ── Kernel trace hooks ───────────────────────────────────────────── */
 
 /* A kernel task that deleted itself, until its final switch-out. */
 static uintptr_t self_deleted;
-
-/* Timestamp shared between traceTASK_SWITCHED_OUT and traceTASK_SWITCHED_IN
- * within a single vTaskSwitchContext() (PendSV, BASEPRI masked). The initial
- * thread-mode traceTASK_SWITCHED_IN() from vTaskStartScheduler() sees
- * switch_ts_valid == false and reads a fresh timestamp. */
-static uint64_t switch_ts_us;
-static bool switch_ts_valid;
 
 /*
  * Emit RUNNING -> (state) for the outgoing task. Called from
@@ -127,7 +114,6 @@ static bool switch_ts_valid;
  */
 void ove_backend_trace_task_switched_out(uintptr_t task_tag, uintptr_t task)
 {
-	switch_ts_valid = false;
 	struct ove_thread *t = (struct ove_thread *)task_tag;
 	if (!t) {
 		if (task == self_deleted) {
@@ -135,19 +121,15 @@ void ove_backend_trace_task_switched_out(uintptr_t task_tag, uintptr_t task)
 			return;
 		}
 		/* Keep BLOCKED and SUSPENDED states set by the earlier hooks. */
-		ove_trace_emit_kthread_state_cached(task, OVE_THREAD_STATE_READY,
-						    OVE_TRACE_KT_FROM_RUNNING, &switch_ts_us,
-						    &switch_ts_valid);
+		ove_trace_emit_kthread_state(task, OVE_THREAD_STATE_READY,
+					     OVE_TRACE_KT_FROM_RUNNING);
 		return;
 	}
 
 	/* BLOCKED / SUSPENDED were already set by traceBLOCKING_ON_* /
 	 * traceTASK_SUSPEND; a still-RUNNING task was preempted or yielded. */
-	if (t->st.cur_state == OVE_THREAD_STATE_RUNNING) {
-		switch_ts_us = ove_state_stats_now_us();
-		switch_ts_valid = true;
-		transition_at(t, OVE_THREAD_STATE_RUNNING, OVE_THREAD_STATE_READY, switch_ts_us);
-	}
+	if (t->st.cur_state == OVE_THREAD_STATE_RUNNING)
+		transition(t, OVE_THREAD_STATE_RUNNING, OVE_THREAD_STATE_READY);
 }
 
 /*
@@ -156,21 +138,15 @@ void ove_backend_trace_task_switched_out(uintptr_t task_tag, uintptr_t task)
  */
 void ove_backend_trace_task_switched_in(uintptr_t task_tag, uintptr_t task)
 {
-	bool valid = switch_ts_valid;
-	uint64_t now = switch_ts_us;
-	switch_ts_valid = false;
-
 	struct ove_thread *t = (struct ove_thread *)task_tag;
 	if (!t) {
-		ove_trace_emit_kthread_state_cached(task, OVE_THREAD_STATE_RUNNING,
-						    OVE_TRACE_KT_ALWAYS, &now, &valid);
+		ove_trace_emit_kthread_state(task, OVE_THREAD_STATE_RUNNING, OVE_TRACE_KT_ALWAYS);
 		return;
 	}
 
 	/* An exited thread can still run briefly before parking itself. */
 	if (t->st.cur_state != OVE_THREAD_STATE_TERMINATED)
-		transition_at(t, t->st.cur_state, OVE_THREAD_STATE_RUNNING,
-			      valid ? now : ove_state_stats_now_us());
+		transition(t, t->st.cur_state, OVE_THREAD_STATE_RUNNING);
 }
 
 /*

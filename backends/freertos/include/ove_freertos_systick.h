@@ -28,30 +28,33 @@
 #include "ove_cortexm_systick.h"
 
 /**
- * @brief Single-read SysTick snapshot when kernel interrupts are already masked.
- *
- * The caller MUST hold portSET_INTERRUPT_MASK_FROM_ISR() (or otherwise mask
- * SysTick) across this call so the kernel tick count cannot advance during
- * ove_cortexm_systick_elapsed(), eliminating the unmasked retry loop and
- * second tick read. Dispatches via inline MRS IPSR (xPortIsInsideInterrupt()):
- * thread mode uses xTaskGetTickCount() so pre-scheduler calls (such as the
- * initial traceTASK_SWITCHED_IN() inside vTaskStartScheduler() before
- * xPortStartScheduler() initializes ulMaxPRIGROUPValue) do not trip
- * vPortValidateInterruptPriority(), while PendSV and ISR callers use
- * xTaskGetTickCountFromISR() to avoid MPU SVC wrappers.
+ * @brief Read the tick count and the SysTick cycles elapsed since that tick.
  *
  * @param[out] ticks    Kernel ticks, including a reload whose handler is
  *                      still pending.
  * @param[out] elapsed  SysTick cycles since the start of tick @p ticks
  *                      (0 .. LOAD).
  */
-static inline void ove_freertos_systick_read_masked(TickType_t *ticks, uint32_t *elapsed)
+static inline void ove_freertos_systick_read(TickType_t *ticks, uint32_t *elapsed)
 {
-	TickType_t t = xPortIsInsideInterrupt() ? xTaskGetTickCountFromISR() : xTaskGetTickCount();
-	uint32_t load;
+	const int in_isr = xPortIsInsideInterrupt() != pdFALSE;
+	TickType_t t1, t2;
+	uint32_t load, cycles;
 	bool pending;
-	uint32_t cycles = ove_cortexm_systick_elapsed(&load, &pending);
-	*ticks = pending ? t + 1 : t;
+
+	/*
+	 * Task context with interrupts enabled: the SysTick handler may run
+	 * anywhere in this sequence; it changes the tick count, so retry.
+	 * Where the handler cannot run (ISR, PendSV, critical section) the
+	 * tick count is stable and the loop runs once.
+	 */
+	do {
+		t1 = in_isr ? xTaskGetTickCountFromISR() : xTaskGetTickCount();
+		cycles = ove_cortexm_systick_elapsed(&load, &pending);
+		t2 = in_isr ? xTaskGetTickCountFromISR() : xTaskGetTickCount();
+	} while (t1 != t2);
+
+	*ticks = pending ? t1 + 1 : t1;
 	*elapsed = cycles;
 }
 
