@@ -40,14 +40,14 @@ class FreeRTOSConfigSourceTest(unittest.TestCase):
         self.assertEqual([os.path.relpath(path, OVE_DIR) for path in found], [])
 
     def test_config_assert_emitted_only_when_enabled(self):
-        enabled = _render_freertos_config(CONFIG_FREERTOS_ASSERT=True)
-        self.assertIn("#define configASSERT(", enabled)
-
-        for extra in ({}, {"CONFIG_FREERTOS_ASSERT": False}):
+        # A .config written before the option existed has no line for it.
+        for extra in ({}, {"CONFIG_FREERTOS_ASSERT": True}):
             with self.subTest(extra=extra):
-                disabled = _render_freertos_config(**extra)
-                self.assertNotIn("#define configASSERT(", disabled)
-                self.assertIn("#define configCHECK_HANDLER_INSTALLATION", disabled)
+                self.assertIn("#define configASSERT(", _render_freertos_config(**extra))
+
+        disabled = _render_freertos_config(CONFIG_FREERTOS_ASSERT=False)
+        self.assertNotIn("#define configASSERT(", disabled)
+        self.assertIn("#define configCHECK_HANDLER_INSTALLATION", disabled)
 
         linux_disabled = _render_freertos_config(
             CONFIG_FREERTOS_ASSERT=False,
@@ -69,6 +69,10 @@ class FreeRTOSConfigSourceTest(unittest.TestCase):
                 )
             kconf = kconfiglib.Kconfig(path, warn=False)
         self.assertTrue(kconf.syms["OVE_RTOS_FREERTOS"].set_value(2))
+        self.assertTrue(kconf.syms["OVE_BOARD_STM32F746G_DISCO"].set_value(2))
+        self.assertEqual(kconf.syms["OVE_SIM_WEB"].str_value, "n")
+        self.assertEqual(kconf.syms["FREERTOS_ASSERT"].str_value, "y")
+
         self.assertTrue(kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2))
 
         self.assertTrue(kconf.syms["OVE_SIM_WEB"].set_value(0))
