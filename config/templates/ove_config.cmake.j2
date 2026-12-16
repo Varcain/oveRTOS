@@ -336,12 +336,10 @@ add_compile_definitions(LXP_PROG_REGION_SIZE=0x40000u LXP_PIPE_BUF=2048 LXP_PTY_
 # tmpfs (/tmp) byte pool. All three STM32 engines place this coordinator-owned
 # storage in external SDRAM and expose the same 256 KiB capacity. That supports
 # sizeable temporary databases and mmap-backed network buffers while keeping
-# the allocation bounded. Zephyr's SRAM-limited an521 profile stays at 16 KiB;
-# other boards retain LXP's portable 64 KiB default.
+# the allocation bounded. Every other board, on every engine, keeps LXP's
+# portable 64 KiB default.
 {% if config.get("CONFIG_OVE_BOARD_STM32F746G_DISCO") == True %}
 add_compile_definitions(LXP_WFS_POOL=0x40000u)
-{% elif config.get("CONFIG_OVE_RTOS_ZEPHYR") == True %}
-add_compile_definitions(LXP_WFS_POOL=0x4000u)
 {% endif %}
 {% if config.get("CONFIG_OVE_RTOS_ZEPHYR") == True and config.get("CONFIG_OVE_BOARD_STM32F746G_DISCO") == True %}
 # STM32F746 (Zephyr): 12-slot pipe pool for SSH pipelines. A single dropbear session's
