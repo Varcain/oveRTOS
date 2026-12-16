@@ -53,17 +53,28 @@ var DEFAULT_SAMPLE_RATE = 16000;  /* fallback audio sample rate */
 
 /* ── Shared helpers ──────────────────────────────────────────────────── */
 
+var IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 /** Convert XRGB8888 pixels to RGBA8888 in-place into an ImageData buffer.
- *  Uses Uint32Array for word-at-a-time conversion. */
-function convertXRGBtoRGBA(src, dst, pixelCount) {
-    var src32 = new Uint32Array(src.buffer, src.byteOffset, pixelCount);
-    var dst32 = new Uint32Array(dst.buffer, dst.byteOffset, pixelCount);
-    for (var i = 0; i < pixelCount; i++) {
-        var px = src32[i]; /* little-endian: BB GG RR XX */
-        dst32[i] = (px & 0x0000FF00)            /* G stays */
-                 | ((px & 0x00FF0000) >>> 16)    /* R → byte 0 */
-                 | ((px & 0x000000FF) << 16)     /* B → byte 2 */
-                 | 0xFF000000;                   /* A = 255 */
+ *  Uses Uint32Array for word-at-a-time conversion when aligned on little-endian. */
+function convertXRGBtoRGBA(src, dst, pixelCount, dst32) {
+    if (IS_LITTLE_ENDIAN && (src.byteOffset & 3) === 0 && (dst.byteOffset & 3) === 0) {
+        var src32 = new Uint32Array(src.buffer, src.byteOffset, pixelCount);
+        var out32 = dst32 || new Uint32Array(dst.buffer, dst.byteOffset, pixelCount);
+        for (var i = 0; i < pixelCount; i++) {
+            var px = src32[i]; /* little-endian: BB GG RR XX */
+            out32[i] = (px & 0x0000FF00)          /* G stays */
+                     | ((px & 0x00FF0000) >>> 16) /* R → byte 0 */
+                     | ((px & 0x000000FF) << 16)  /* B → byte 2 */
+                     | 0xFF000000;                /* A = 255 */
+        }
+        return;
+    }
+    for (var j = 0, o = 0; j < pixelCount; j++, o += 4) {
+        dst[o]     = src[o + 2]; /* R */
+        dst[o + 1] = src[o + 1]; /* G */
+        dst[o + 2] = src[o];     /* B */
+        dst[o + 3] = 0xFF;       /* A */
     }
 }
 
@@ -256,6 +267,9 @@ function ensureWindow(id) {
 }
 
 /* ── Display rendering ────────────────────────────────────────────── */
+var fbImgData = null;
+var fbImgDst32 = null;
+
 function handleFramebuffer(buf, off) {
     ensureWindow("display");
     if (!ctx || buf.byteLength - off < 8) return;
@@ -264,6 +278,9 @@ function handleFramebuffer(buf, off) {
     var x1 = view.getUint16(0, true), y1 = view.getUint16(2, true);
     var x2 = view.getUint16(4, true), y2 = view.getUint16(6, true);
     var w = x2 - x1 + 1, h = y2 - y1 + 1;
+    if (w <= 0 || h <= 0) return;
+    var pixelCount = w * h;
+    if (buf.byteLength - (off + 8) < pixelCount * 4) return;
 
     if (displayWidth === 0 || (x1 === 0 && y1 === 0 && (x2 + 1) > displayWidth)) {
         displayWidth = x2 + 1;
@@ -273,10 +290,17 @@ function handleFramebuffer(buf, off) {
         applyDisplayScale();
     }
 
-    var pixels = new Uint8Array(buf, off + 8);
-    var imgData = ctx.createImageData(w, h);
-    convertXRGBtoRGBA(pixels, imgData.data, w * h);
-    ctx.putImageData(imgData, x1, y1);
+    if (!fbImgData || fbImgData.width !== w || fbImgData.height !== h) {
+        fbImgData = ctx.createImageData(w, h);
+        fbImgDst32 = (fbImgData.data.byteOffset & 3) === 0
+            ? new Uint32Array(fbImgData.data.buffer,
+                              fbImgData.data.byteOffset, pixelCount)
+            : null;
+    }
+
+    var pixels = new Uint8Array(buf, off + 8, pixelCount * 4);
+    convertXRGBtoRGBA(pixels, fbImgData.data, pixelCount, fbImgDst32);
+    ctx.putImageData(fbImgData, x1, y1);
 
     frameCount++;
     var now = performance.now();

@@ -75,6 +75,22 @@ var FB_OFF_DIRTY = 12;
 var FB_FILE_SIZE = 1 << 20;
 var FB_FMT_XRGB8888 = 1;             /* sim/src/ove_sim_transport_shm_guest.c */
 
+var IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+var _rgb565ToXrgb = null;
+
+function getRgb565Lut() {
+    if (_rgb565ToXrgb) return _rgb565ToXrgb;
+    var lut = new Uint32Array(65536);
+    for (var c = 0; c < 65536; c++) {
+        var r = Math.floor((c >> 11) * 255 / 31);
+        var g = Math.floor(((c >> 5) & 63) * 255 / 63);
+        var b = Math.floor((c & 31) * 255 / 31);
+        lut[c] = (0xFF000000 | (r << 16) | (g << 8) | b) >>> 0;
+    }
+    _rgb565ToXrgb = lut;
+    return lut;
+}
+
 /* ── Pointer file: magic, int16 x, int16 y, uint8 pressed ──────────── */
 var INPUT_PATH  = "/dev/shm/ove-input";
 var INPUT_MAGIC = 0x54504E49;          /* "INPT" */
@@ -125,6 +141,9 @@ function Link() {
     this._eventRpos = 0;
     this._eventDropped = 0;
     this._fbFrame = null;              /* reused FRAME_FB buffer */
+    this._fbView = null;               /* DataView over _fbFrame */
+    this._fbOut8 = null;               /* Uint8Array over _fbFrame pixels */
+    this._fbOut32 = null;              /* Uint32Array over _fbFrame pixels */
     this._stdin = [];                  /* console bytes for the firmware's UART */
     this._serial = [];
 
@@ -305,24 +324,37 @@ Link.prototype._pollFramebuffer = function () {
     if (!w || !h || f.size < FB_HDR_SIZE + (xrgb ? len : pixels * 2)) return;
     f.view.setUint32(FB_OFF_DIRTY, 0, true);
 
-    if (!this._fbFrame || this._fbFrame.byteLength !== 12 + len)
+    if (!this._fbFrame || this._fbFrame.byteLength !== 12 + len) {
         this._fbFrame = new ArrayBuffer(12 + len);
-    var out = new DataView(this._fbFrame);
+        this._fbView = new DataView(this._fbFrame);
+        this._fbOut8 = new Uint8Array(this._fbFrame, 12, len);
+        this._fbOut32 = new Uint32Array(this._fbFrame, 12, pixels);
+    }
+    var out = this._fbView;
     out.setUint32(0, FRAME_FB, true);
     out.setUint16(4, 0, true);
     out.setUint16(6, 0, true);
     out.setUint16(8, w - 1, true);
     out.setUint16(10, h - 1, true);
     if (xrgb) {
-        new Uint8Array(this._fbFrame, 12).set(
-            f.bytes.subarray(FB_HDR_SIZE, FB_HDR_SIZE + len));
+        this._fbOut8.set(f.bytes.subarray(FB_HDR_SIZE, FB_HDR_SIZE + len));
     } else {
-        for (var i = 0; i < pixels; i++) {
-            var pixel = f.view.getUint16(FB_HDR_SIZE + i * 2, true);
-            var r = Math.floor((pixel >> 11) * 255 / 31);
-            var g = Math.floor(((pixel >> 5) & 63) * 255 / 63);
-            var b = Math.floor((pixel & 31) * 255 / 31);
-            out.setUint32(12 + i * 4, 0xFF000000 | (r << 16) | (g << 8) | b, true);
+        var lut = getRgb565Lut();
+        var bytes = f.bytes;
+        if (IS_LITTLE_ENDIAN) {
+            var out32 = this._fbOut32;
+            if (((bytes.byteOffset + FB_HDR_SIZE) & 1) === 0) {
+                var src16 = new Uint16Array(bytes.buffer,
+                                            bytes.byteOffset + FB_HDR_SIZE,
+                                            pixels);
+                for (var i = 0; i < pixels; i++) out32[i] = lut[src16[i]];
+            } else {
+                for (var j = 0, off = FB_HDR_SIZE; j < pixels; j++, off += 2)
+                    out32[j] = lut[bytes[off] | (bytes[off + 1] << 8)];
+            }
+        } else {
+            for (var k = 0, pos = FB_HDR_SIZE; k < pixels; k++, pos += 2)
+                out.setUint32(12 + k * 4, lut[bytes[pos] | (bytes[pos + 1] << 8)], true);
         }
     }
     this._emit(this._fbFrame);
