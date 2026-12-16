@@ -83,7 +83,7 @@ class FreeRTOSConfigSourceTest(unittest.TestCase):
         self.assertTrue(kconf.syms["OVE_SIM_WEB"].set_value(2))
         self.assertEqual(kconf.syms["FREERTOS_ASSERT"].str_value, "n")
         self.assertEqual(kconf.syms["OVE_TRACE_STREAM"].str_value, "y")
-        self.assertEqual(kconf.syms["OVE_TRACE_MARKERS"].str_value, "n")
+        self.assertEqual(kconf.syms["OVE_TRACE_MARKERS"].str_value, "y")
 
 
 if __name__ == "__main__":
