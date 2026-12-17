@@ -44,6 +44,14 @@ NuttX, and Zephyr unless noted.
     `ulimit -d 2048` typed in the interactive shell raises the shell's own
     limit, so every later command takes a big slot.
 
+    In interactive hush on FreeRTOS, launch qtmusic with
+    `(ulimit -d 2048; exec qtmusic) & Q=$!`.
+    After `kill "$Q"`, `wait "$Q"` collects only the leader. LinuxThreads helpers
+    can briefly hold the only large slot, so the next large exec may fail with
+    `[lxp] no-slot`. Only if the job has its own process group with PGID `$Q`,
+    poll `kill -0 "-$Q"` once a second for up to four checks. Defer the exec
+    if the group still exists. Group exit does not reserve the slot.
+
 !!! note "Scope"
     This is a compatibility *personality*, not a full Linux kernel — it
     implements the syscalls the target userspace actually uses. It is enough to
