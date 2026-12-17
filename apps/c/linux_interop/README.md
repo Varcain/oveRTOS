@@ -40,6 +40,11 @@ menuconfig to restore the standard rootfs and ten ordinary slots. Explicit
 workspace keeps separate private Buildroot outputs for Qt and standard
 images. Its workspace overrides apply to both.
 
+The Qt image runs `json2lua` and `lua2json` directly with guest Lua.
+Use `curl` or `wget` for downloads because the guest shell cannot run
+`wcurl`. The minimal init omits the unused `rcK` and `S01seedrng` scripts
+and skips remounting the already writable root overlay.
+
 ## Phase 1 — bidirectional round trip
 
 The RTOS thread feeds three "sensor readings" **into** the Linux program's stdin

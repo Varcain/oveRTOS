@@ -265,6 +265,41 @@ class EnsureRootfsTest(unittest.TestCase):
         ws.config["CONFIG_OVE_LINUX_QTMUSIC"] = False
         self.assertEqual(buildroot._output(ws), str(self.private))
 
+    def test_qtmusic_post_build_commands(self):
+        target = self.root / "target"
+        hook = ROOT / "apps/c/linux_interop/qtmusic/post-build.py"
+        subprocess.run([hook, target], check=True)  # Optional packages absent.
+        scripts = target / "usr/share/lua/5.4"
+        scripts.mkdir(parents=True)
+        commands = target / "usr/bin"
+        commands.mkdir()
+        converters = ("json2lua", "lua2json")
+        for name in converters:
+            (scripts / f"{name}.lua").write_text(f"#!/usr/bin/env lua\n-- {name}\n")
+            (commands / name).write_text("#!/bin/sh\nexec /host/bin/lua\n")
+        init = target / "etc/init.d"
+        init.mkdir(parents=True)
+        obsolete = (commands / "wcurl", init / "rcK", init / "S01seedrng")
+        kept = (commands / "curl", commands / "wget", init / "rcS", init / "S11modules")
+        for path in obsolete + kept:
+            path.touch()
+        inittab = target / "etc/inittab"
+        mounts = "::sysinit:/bin/mount -a\n"
+        shutdown = "::shutdown:/bin/umount -a -r\n"
+        inittab.write_text(mounts + "::sysinit:/bin/mount -o remount,rw /\n" + shutdown)
+
+        for _ in range(2):
+            subprocess.run([hook, target], check=True)
+            for name in converters:
+                command = commands / name
+                self.assertEqual(command.read_bytes(), (scripts / f"{name}.lua").read_bytes())
+                self.assertEqual(command.stat().st_mode & 0o777, 0o755)
+            for path in obsolete:
+                self.assertFalse(path.exists())
+            for path in kept:
+                self.assertTrue(path.exists())
+            self.assertEqual(inittab.read_text(), mounts + shutdown)
+
     def test_profile_names_the_contributing_layers(self):
         self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
         self._yaml("app/app.yaml", "BR2_C=1")
