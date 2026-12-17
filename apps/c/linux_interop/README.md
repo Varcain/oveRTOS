@@ -45,6 +45,22 @@ Use `curl` or `wget` for downloads because the guest shell cannot run
 `wcurl`. The minimal init omits the unused `rcK` and `S01seedrng` scripts
 and skips remounting the already writable root overlay.
 
+## TCP loopback with iperf3
+
+On AN500 FreeRTOS, native and Web builds reserve 320 KiB for tmpfs.
+A single default TCP stream needs a 128 KiB temporary file at each end
+plus allocation overhead. When the image includes `iperf3`, run this
+one-second test in the guest shell.
+
+```sh
+iperf3 -s -1 &
+sleep 1
+iperf3 -c 127.0.0.1 -t 1
+```
+
+For smaller pools or when other files occupy tmpfs, add `-l 4K` to the
+client command to use 4 KiB blocks.
+
 ## Phase 1 — bidirectional round trip
 
 The RTOS thread feeds three "sensor readings" **into** the Linux program's stdin

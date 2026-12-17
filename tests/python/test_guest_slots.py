@@ -1,7 +1,6 @@
 # Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Linux personality memory in the rendered config: CONFIG_OVE_LINUX_GUEST_SLOTS
-becomes LXP's pool class table on AN500, and only the STM32F746 resizes the tmpfs pool."""
+"""Linux guest slots and tmpfs pool sizes in the rendered config."""
 
 import contextlib
 import io
@@ -87,13 +86,22 @@ class GuestSlotsTest(unittest.TestCase):
                 self.assertIn(f"add_compile_definitions(LXP_NREG={nreg})", text)
                 self.assertNotIn("OVE_LXP_POOL", text)
 
-    def test_tmpfs_pool_is_lxp_default_except_on_f746(self):
+    def test_tmpfs_pool_overrides(self):
+        for web in (False, True):
+            with self.subTest(web=web):
+                text = render_cmake(CONFIG_OVE_APP_LINUX_INTEROP=True, CONFIG_OVE_SIM_WEB=web)
+                self.assertIn("add_compile_definitions(LXP_WFS_POOL=0x50000u)", text)
+        for rtos in ("NUTTX", "ZEPHYR"):
+            self.assertNotIn("LXP_WFS_POOL=", render_cmake(rtos, CONFIG_OVE_APP_LINUX_INTEROP=True))
         for rtos in ("FREERTOS", "NUTTX", "ZEPHYR"):
             with self.subTest(rtos=rtos):
                 self.assertNotIn("LXP_WFS_POOL=", render_cmake(rtos))
-                f746 = render_cmake(rtos, CONFIG_OVE_BOARD_QEMU_MPS2_AN500=False,
+                f746 = render_cmake(rtos, CONFIG_OVE_APP_LINUX_INTEROP=True,
+                                    CONFIG_OVE_BOARD_QEMU_MPS2_AN500=False,
                                     CONFIG_OVE_BOARD_STM32F746G_DISCO=True)
                 self.assertIn("add_compile_definitions(LXP_WFS_POOL=0x40000u)", f746)
+        other = render_cmake(CONFIG_OVE_BOARD_QEMU_MPS2_AN500=False, CONFIG_OVE_APP_LINUX_INTEROP=True)
+        self.assertNotIn("LXP_WFS_POOL=", other)
         an521 = render_cmake("ZEPHYR", CONFIG_OVE_BOARD_QEMU_MPS2_AN500=False,
                              CONFIG_OVE_BOARD_QEMU_MPS2_AN521=True)
         self.assertNotIn("LXP_WFS_POOL=", an521)
