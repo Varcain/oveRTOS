@@ -253,6 +253,11 @@ try:
         send_command(b"uname -a\r")
         expect(b"Linux overtos")
         expect(b"/root # ")
+        if rtos == "freertos":
+            # Paste one long line and check how many bytes reached the shell.
+            send_command(b"v=" + b"x" * 950 + b"; echo RX=${#v}\r")
+            expect(b"RX=950")
+            expect(b"/root # ")
         # Give the guest CPU work and let the sim pump drain the sample batch.
         send_command(b'i=0; while [ "$i" -lt 2000 ]; do i=$((i + 1)); done; sleep 1\r')
         expect(b"/root # ")

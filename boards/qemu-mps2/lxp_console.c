@@ -17,6 +17,7 @@
 #if defined(CONFIG_OVE_BOARD_QEMU_MPS2_AN500) && defined(CONFIG_OVE_RTOS_FREERTOS)
 #define OVE_LXP_UART_IRQ_RX 1
 #include "FreeRTOS.h"
+#include "board_desc.h"
 #include "task.h"
 #endif
 
@@ -51,10 +52,10 @@
 #define NVIC_ICPR0 (*(volatile uint32_t *)0xE000E280u)
 #define NVIC_IPR ((volatile uint8_t *)0xE000E400u)
 
-#define OVE_LXP_RX_RING_SIZE 256u
+#define OVE_LXP_RX_RING_SIZE OVE_SERIAL_CONSOLE_RX_BUFFER_SIZE
 #define OVE_LXP_RX_RING_MASK (OVE_LXP_RX_RING_SIZE - 1u)
-_Static_assert((OVE_LXP_RX_RING_SIZE & OVE_LXP_RX_RING_MASK) == 0u,
-	       "UART1 RX ring size must be a power of two");
+_Static_assert(OVE_LXP_RX_RING_SIZE > 1u && (OVE_LXP_RX_RING_SIZE & OVE_LXP_RX_RING_MASK) == 0u,
+	       "UART1 RX ring size must be a power of two greater than one");
 
 static uint8_t rx_ring[OVE_LXP_RX_RING_SIZE];
 static uint32_t rx_head;
