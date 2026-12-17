@@ -79,10 +79,12 @@ target_sources(app PRIVATE
     ${SIM_QEMU_SOURCES}
 )
 
-# The Linux personality seam traps the program's svc by interposing the
-# engine's software-fault handler at link time; qemu-run.sh loads the rootfs.
+# qemu-run.sh loads the rootfs.
 if(OVE_LINUX)
-    target_link_options(app PUBLIC "-Wl,--wrap=z_do_kernel_oops")
+    # LXP handles guest SVC #0 and rejected native Zephyr syscalls separately.
+    target_link_options(app PUBLIC
+        "-Wl,--wrap=z_do_kernel_oops"
+        "-Wl,--wrap=arch_syscall_oops")
 endif()
 
 ove_zephyr_add_tflm_if_enabled()

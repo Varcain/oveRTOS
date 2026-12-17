@@ -579,9 +579,10 @@ list(APPEND OVE_BACKEND_SOURCES
 list(APPEND OVE_BACKEND_SOURCES
     "${OVE_DIR}/modules/lxp/ports/zephyr/lxp_zephyr_port.c"
     "${OVE_DIR}/backends/zephyr/zephyr_lxp_host.c")
-# The port traps lxp_run()'s guest svc #0 by interposing Zephyr's
-# software-fault handler; the board must add the link option:
-#   target_link_options(app PUBLIC "-Wl,--wrap=z_do_kernel_oops")
+# Boards must wrap guest SVC #0 and native syscall rejection separately.
+#   target_link_options(app PUBLIC
+#       "-Wl,--wrap=z_do_kernel_oops"
+#       "-Wl,--wrap=arch_syscall_oops")
 {% elif config.get("CONFIG_OVE_RTOS_FREERTOS") == True %}
 list(APPEND OVE_BACKEND_SOURCES
      "${OVE_DIR}/modules/lxp/ports/freertos/lxp_freertos_port.c"

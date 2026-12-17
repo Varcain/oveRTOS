@@ -59,9 +59,10 @@ if(OVE_LINUX AND CONFIG_NETWORKING)
 endif()
 
 if(OVE_LINUX)
-    # The seam traps the program's svc by interposing the kernel-oops handler at link time, and
-    # the host bootstrap embeds a rootfs CPIO fixture (generated at build time, not committed).
-    target_link_options(app PUBLIC "-Wl,--wrap=z_do_kernel_oops")
+    # LXP handles guest SVC #0 and rejected native Zephyr syscalls separately.
+    target_link_options(app PUBLIC
+        "-Wl,--wrap=z_do_kernel_oops"
+        "-Wl,--wrap=arch_syscall_oops")
     include(${OVE_DIR}/cmake/OveLinuxFixtures.cmake)
     ove_linux_generate_fixtures(OVE_LNX_GENDIR FIXTURES rootfs)
     ove_zephyr_add_common_includes(EXTRA ${OVE_LNX_GENDIR})

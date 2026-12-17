@@ -8,8 +8,7 @@
 #
 # A minimal USERSPACE-capable board for the Linux personality: no LVGL/display
 # or audio sim — just the kernel, the console, and the oveRTOS backend the app
-# selects. When the Linux personality is enabled (CONFIG_OVE_LINUX) it adds the
-# one engine-seam link option and the rootfs-fixture include path.
+# selects.
 
 cmake_minimum_required(VERSION 3.20.0)
 
@@ -43,10 +42,11 @@ ove_zephyr_add_mbedtls_if_enabled()
 ove_zephyr_include_app_sources()
 ove_zephyr_add_profiler_flags()
 
-# The Linux personality seam traps the program's svc by interposing the engine's
-# software-fault handler at link time. qemu-run.sh loads the rootfs into PSRAM;
-# unlike hardware targets, this board deliberately does not embed the CPIO.
+# qemu-run.sh loads the rootfs into PSRAM instead of embedding the CPIO.
 if(OVE_LINUX)
-    target_link_options(app PUBLIC "-Wl,--wrap=z_do_kernel_oops")
+    # LXP handles guest SVC #0 and rejected native Zephyr syscalls separately.
+    target_link_options(app PUBLIC
+        "-Wl,--wrap=z_do_kernel_oops"
+        "-Wl,--wrap=arch_syscall_oops")
 endif()
 ove_zephyr_add_common_includes()

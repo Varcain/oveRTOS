@@ -788,9 +788,11 @@ host-defined interval because one coordinator serializes deferred guest work:
 ## The boards
 
 **Zephyr — `qemu-mps2-an521` (Cortex-M33).** Runs the program *unprivileged* with
-its `svc` trapped via `CONFIG_USERSPACE`. A minimal M33 USERSPACE board (no
-LVGL/audio sim); when `CONFIG_OVE_LINUX` is set it adds the one engine-seam link
-option (`-Wl,--wrap=z_do_kernel_oops`) and the rootfs-fixture include path. The
+`CONFIG_USERSPACE`. This board omits LVGL and audio simulation.
+When `CONFIG_OVE_LINUX` is set, the board adds
+`-Wl,--wrap=z_do_kernel_oops` for guest `svc #0` and
+`-Wl,--wrap=arch_syscall_oops` for native Zephyr syscall rejection.
+`qemu-run.sh` loads the rootfs into PSRAM. The
 `CONFIG_USERSPACE` knobs come from `config/templates/prj.conf.j2`; LXP's Zephyr
 port (`modules/lxp/ports/zephyr/lxp_zephyr_port.c`) owns the native K_USER
 thread, memory-domain and fatal-error hooks, so illegal guest accesses terminate
