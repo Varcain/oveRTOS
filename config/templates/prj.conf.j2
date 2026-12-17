@@ -323,6 +323,10 @@ CONFIG_ARM_MPU=y
 CONFIG_USERSPACE=y
 CONFIG_EXTRA_EXCEPTION_INFO=y
 CONFIG_THREAD_CUSTOM_DATA=y
+{% if get_bool("CONFIG_OVE_BOARD_QEMU_MPS2_AN521") %}
+# Only Secure firmware supplies vectors on AN521. Keep guest BusFaults there.
+CONFIG_ARM_SECURE_BUSFAULT_HARDFAULT_NMI=y
+{% endif %}
 # Zephyr decodes an Arm fault and writes a long register dump before the
 # personality's fatal-error hook can contain an unprivileged guest. Route those
 # prints through the seam: it discards only guest-fault output (the coordinator
