@@ -173,7 +173,12 @@ this administration-focused demo.
 
 ### Mount semantics and deliberate limits
 
-The guest accepts `vfat`, `msdos`, `fat`, or `auto` and rejects any other
+`/proc/mounts` reports the merged root as writable. New files live in RAM
+and disappear on reboot. Files packaged in the CPIO archive remain read-only.
+`/tmp` is part of that same root. The read-only `/proc` mount is permanent.
+Boot scripts can mount it again, and `umount /proc` returns `EBUSY`.
+
+For block volumes, the guest accepts `vfat`, `msdos`, `fat`, or `auto` and rejects any other
 filesystem type with `ENODEV`. It understands `ro`/`rw`, `remount`, `nosuid`,
 `nodev`, `noexec`, `noatime`, `nodiratime`, and `relatime`; unknown options and
 unsupported flag bits fail with `EOPNOTSUPP` rather than being silently
