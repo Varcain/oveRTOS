@@ -38,6 +38,16 @@ UART RX readiness as a run-scoped coordinator event; NuttX and QEMU retain the
 bounded polling fallback because their current console transports expose no
 native readiness subscription.
 
+If you start a background command inside a loop, BusyBox hush can reap it
+before `wait` runs. In that case, `wait` can return 0 even if the command
+failed. To preserve the exit status, run the command and `wait` together
+at the top level of a fresh `sh -c` on each iteration. Use the status of
+`sh -c`. This example prints `CHILD_EXIT=1` twice.
+
+```sh
+for i in 1 2; do sh -c 'false & P=$!; sleep 1; wait $P'; echo CHILD_EXIT=$?; done
+```
+
 ## Writable storage
 
 The STM32F746G-DISCO Full profile exposes two writable trees while retaining the
