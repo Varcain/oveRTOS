@@ -8,6 +8,7 @@
 
 #include "ove/ove.h"
 #include "ove_backend_common.h"
+#include "ove_net_dgram.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -463,6 +464,23 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 		*sent = (size_t)n;
 	return OVE_OK;
 }
+
+#if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,
+		       int peek)
+{
+	struct sockaddr_storage ss;
+	socklen_t slen = sizeof(ss);
+	int flags = MSG_DONTWAIT | MSG_TRUNC | (peek ? MSG_PEEK : 0);
+	ssize_t n = recvfrom(sock->fd, buf, len, flags, (struct sockaddr *)&ss, &slen);
+	if (n < 0)
+		return errno_to_ove(errno);
+	*full = (size_t)n;
+	if (src)
+		posix_to_sockaddr(&ss, src);
+	return OVE_OK;
+}
+#endif
 
 int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *received,
 			ove_sockaddr_t *src, uint64_t timeout_ns)

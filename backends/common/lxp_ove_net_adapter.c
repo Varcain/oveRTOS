@@ -23,7 +23,7 @@
 
 #if defined(CONFIG_OVE_LINUX_NET)
 
-#include "ove/net.h"
+#include "ove_net_dgram.h"
 #include "lxp_ove_err.h"
 #if defined(CONFIG_OVE_NET_RX_READY_NOTIFY)
 #include "ove_net_ready.h"
@@ -276,6 +276,18 @@ static int a_recvfrom(lxp_socket_t s, void *b, size_t n, size_t *got, lxp_sockad
 		from_ove(&oa, src);
 	return lxp_err_from_ove(r);
 }
+static int a_recv_dgram(lxp_socket_t s, void *b, size_t n, size_t *full, lxp_sockaddr_t *src,
+			int peek)
+{
+	struct lxp_socket *socket = slot_lookup(s);
+	if (!socket || !b || !n || !full)
+		return LXP_ERR_INVALID_PARAM;
+	ove_sockaddr_t oa;
+	int r = ove_net_recv_dgram(socket->h, b, n, full, src ? &oa : NULL, peek);
+	if (r == OVE_OK && src)
+		from_ove(&oa, src);
+	return lxp_err_from_ove(r);
+}
 static int a_set_nonblock(lxp_socket_t s, int nb)
 {
 	struct lxp_socket *socket = slot_lookup(s);
@@ -386,6 +398,7 @@ const struct lxp_net_ops g_lxp_host_net_ops = {
 	.sock_recv = a_recv,
 	.sock_sendto = a_sendto,
 	.sock_recvfrom = a_recvfrom,
+	.sock_recv_dgram = a_recv_dgram,
 	.sock_set_nonblock = a_set_nonblock,
 	.sock_poll = a_poll,
 	.sock_shutdown = a_shutdown,

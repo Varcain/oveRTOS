@@ -12,6 +12,7 @@
 
 #include "ove/ove.h"
 #include "ove_backend_common.h"
+#include "ove_net_dgram.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -615,6 +616,34 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 		*sent = (size_t)n;
 	return OVE_OK;
 }
+
+#if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,
+		       int peek)
+{
+	if (!psock_ok(PSOCK(sock)))
+		return OVE_ERR_NET_CLOSED;
+	/* FIONREAD sees only the first packet. Keep the queue stable until
+	 * recvfrom distinguishes an empty packet from an empty queue. */
+	if ((in_handler() ? net_trylock() : net_lock()) < 0)
+		return OVE_ERR_TIMEOUT;
+	int size = 0;
+	ssize_t n = psock_ioctl(PSOCK(sock), FIONREAD, (unsigned long)&size);
+	struct sockaddr_in sin;
+	socklen_t slen = sizeof(sin);
+	if (n >= 0) {
+		int flags = MSG_DONTWAIT | (peek ? MSG_PEEK : 0);
+		n = psock_recvfrom(PSOCK(sock), buf, len, flags, (struct sockaddr *)&sin, &slen);
+	}
+	net_unlock();
+	if (n < 0)
+		return psockerr((int)n);
+	*full = (size_t)size;
+	if (src)
+		nuttx_to_sockaddr(&sin, src);
+	return OVE_OK;
+}
+#endif
 
 int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *received,
 			ove_sockaddr_t *src, uint64_t timeout_ns)

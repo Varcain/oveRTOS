@@ -15,6 +15,7 @@
 
 #include "ove/ove.h"
 #include "ove_backend_common.h"
+#include "ove_net_dgram.h"
 #include "ove_freertos_priority.h"
 #include "ove_ns_to_ticks.h"
 #if defined(CONFIG_OVE_NET_RX_READY_NOTIFY)
@@ -723,6 +724,29 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 		*sent = (size_t)n;
 	return OVE_OK;
 }
+
+#if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,
+		       int peek)
+{
+	struct sockaddr_in sin;
+	struct iovec iov = {.iov_base = buf, .iov_len = len};
+	struct msghdr msg = {
+		.msg_name = &sin,
+		.msg_namelen = sizeof(sin),
+		.msg_iov = &iov,
+		.msg_iovlen = 1,
+	};
+	/* lwIP recvmsg returns the entire datagram length without input MSG_TRUNC. */
+	ssize_t n = lwip_recvmsg(sock->fd, &msg, MSG_DONTWAIT | (peek ? MSG_PEEK : 0));
+	if (n < 0)
+		return lwip_errno_to_ove(errno);
+	*full = (size_t)n;
+	if (src)
+		lwip_to_sockaddr(&sin, src);
+	return OVE_OK;
+}
+#endif
 
 int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *received,
 			ove_sockaddr_t *src, uint64_t timeout_ns)

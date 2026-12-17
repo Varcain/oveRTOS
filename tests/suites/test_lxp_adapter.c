@@ -586,6 +586,44 @@ static void test_fs_adapter_async_transfer_owns_one_chunk(void **state)
 	ops->run_end();
 }
 
+static void test_adapter_udp_peek(void **state)
+{
+	(void)state;
+	const struct lxp_net_ops *ops = &g_lxp_host_net_ops;
+	assert_non_null(ops->sock_recv_dgram);
+	assert_int_equal(ops->run_begin(test_socket_ready, NULL), LXP_OK);
+	lxp_socket_t s;
+	int rc = ops->sock_open(LXP_AF_INET, LXP_SOCK_DGRAM, 0, &s);
+	if (rc == LXP_ERR_NOT_SUPPORTED) {
+		ops->run_end();
+		skip();
+	}
+	assert_int_equal(rc, LXP_OK);
+	lxp_sockaddr_t addr = {.family = LXP_AF_INET, .addr = {127, 0, 0, 1}};
+	assert_int_equal(ops->sock_bind(s, &addr), LXP_OK);
+	assert_int_equal(ops->sock_getsockname(s, &addr), LXP_OK);
+	size_t n;
+	assert_int_equal(ops->sock_sendto(s, "hello", 5, &n, &addr), LXP_OK);
+	assert_int_equal(ops->sock_sendto(s, "", 0, &n, &addr), LXP_OK);
+
+	char buf[5] = {0};
+	lxp_sockaddr_t src = {0};
+	assert_int_equal(ops->sock_recv_dgram(s, buf, 1, &n, NULL, 1), LXP_OK);
+	assert_int_equal(n, 5);
+	assert_memory_equal(buf, "h\0", 2);
+	assert_int_equal(ops->sock_recv_dgram(s, buf, sizeof(buf), &n, &src, 0), LXP_OK);
+	assert_int_equal(n, 5);
+	assert_memory_equal(buf, "hello", 5);
+	assert_int_equal(src.port, addr.port);
+	src.port = 0;
+	assert_int_equal(ops->sock_recv_dgram(s, buf, 1, &n, &src, 0), LXP_OK);
+	assert_int_equal(n, 0);
+	assert_int_equal(src.port, addr.port);
+	assert_int_equal(ops->sock_recv_dgram(s, buf, 1, &n, NULL, 0), LXP_ERR_TIMEOUT);
+	ops->run_end();
+	assert_int_equal(ops->sock_recv_dgram(s, buf, 1, &n, NULL, 0), LXP_ERR_INVALID_PARAM);
+}
+
 /* open -> close through the adapter reaches the ove_net backend (posix_net):
  * exercises the storage-pool slot alloc/free and the ove_socket_open_ex bridge.
  * Readiness remains subscribed until the last concurrently owned socket closes. */
@@ -1344,6 +1382,7 @@ int test_lxp_adapter_run(void)
 		cmocka_unit_test(test_fs_adapter_async_cancel_retires_owner),
 		cmocka_unit_test(test_fs_adapter_async_transfer_owns_one_chunk),
 		cmocka_unit_test(test_adapter_open_close),
+		cmocka_unit_test(test_adapter_udp_peek),
 		cmocka_unit_test(test_host_facade_owns_composition),
 		cmocka_unit_test(test_host_facade_configured_bootstrap),
 		cmocka_unit_test(test_observability_facade_copies_contract),
