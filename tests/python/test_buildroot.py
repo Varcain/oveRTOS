@@ -248,6 +248,23 @@ class EnsureRootfsTest(unittest.TestCase):
         self.ws.config = {}
         self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
 
+    def test_qtmusic_app_layer(self):
+        ws = self.ws
+        ws.app_name = "linux_interop"
+        ws.app_dir = str(ROOT / "apps/c/linux_interop")
+        self.assertEqual(buildroot.profile(ws), "overtos_fdpic")
+        ws.config["CONFIG_OVE_LINUX_QTMUSIC"] = True
+        self.assertEqual(buildroot.profile(ws), "overtos_fdpic-linux_interop")
+        app = buildroot._layers(ws)["app"]
+        self.assertIn("BR2_PACKAGE_OVERTOS_QTMUSIC=y", app)
+        self.assertNotIn("# BR2_PACKAGE_MICROPYTHON is not set", app)
+        self._ws_config("# BR2_PACKAGE_OVERTOS_QTMUSIC is not set")
+        self.assertEqual(buildroot._output(ws), str(self.private.parent / "overtos_fdpic-linux_interop"))
+        self.assertEqual(buildroot._layers(ws)["workspace"],
+                         ["# BR2_PACKAGE_OVERTOS_QTMUSIC is not set"])
+        ws.config["CONFIG_OVE_LINUX_QTMUSIC"] = False
+        self.assertEqual(buildroot._output(ws), str(self.private))
+
     def test_profile_names_the_contributing_layers(self):
         self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
         self._yaml("app/app.yaml", "BR2_C=1")

@@ -26,7 +26,7 @@ NuttX, and Zephyr unless noted.
 | Simplification | Consequence |
 |----------------|-------------|
 | **No MMU** | NOMMU FDPIC only (bFLT retired); `vfork` has no copy-on-write; shared-library text is XIP from the rootfs backing store |
-| **Fixed MPU region pool** | concurrency is bounded by compile-time `NREG` (current QEMU defaults: an521 = 6, FreeRTOS/an500 = 10 or 7 with 256 MiB PSRAM, NuttX and Zephyr/an500 = 6); `/proc/lxp_resources` reports live capacity |
+| **Fixed MPU region pool** | concurrency is bounded by compile-time `NREG` (current QEMU defaults: an521 = 6, FreeRTOS/an500 = 8 with qtmusic, 10 without it or 7 with 256 MiB PSRAM, NuttX and Zephyr/an500 = 6); `/proc/lxp_resources` reports live capacity |
 | **Read-only system root** | the CPIO rootfs remains RO and is not overlaid; `/tmp` is volatile and bounded, while STM32 Full profiles mount persistent microSD/FAT as the separate `/data` subtree |
 | **FAT `/data` semantics** | no symlinks or persistent Unix uid/gid/mode bits; native volume operations are serialized and synchronously block the calling guest during SD I/O |
 | **Ring-buffer pipes** | pipes are small (< 4 KiB) blocking ring buffers with backpressure — not POSIX-atomic for large writes |
@@ -44,7 +44,11 @@ NuttX, and Zephyr unless noted.
     `ulimit -d 2048` typed in the interactive shell raises the shell's own
     limit, so every later command takes a big slot.
 
-    In interactive hush on FreeRTOS, launch qtmusic with
+    On the default FreeRTOS AN500 `linux_interop` image (web or native QEMU),
+    use `qtmusic` or `qtmusic & Q=$!` in interactive hush. The launcher
+    starts in a 512 KiB slot and raises its own limit before executing
+    `/usr/libexec/qtmusic` in the only 2 MiB slot. Keep the shell limit at
+    512 KiB. For the unwrapped ELF in `linux_qt`, use
     `(ulimit -d 2048; exec qtmusic) & Q=$!`.
     After `kill "$Q"`, `wait "$Q"` collects only the leader. LinuxThreads helpers
     can briefly hold the only large slot, so the next large exec may fail with

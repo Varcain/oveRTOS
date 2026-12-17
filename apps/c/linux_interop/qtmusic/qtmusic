@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+[ -n "$QT_QPA_PLATFORM" ] || . /etc/profile.d/qt.sh
+ulimit -d 2048 || exit 1
+exec /usr/libexec/qtmusic "$@"

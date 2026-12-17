@@ -121,17 +121,21 @@ jobs:
             echo "Zephyr workspace restored from cache"
           fi
 
-      - name: Download the Linux rootfs
+      - name: Restore the FreeRTOS Qt rootfs
         uses: actions/download-artifact@v4
         with:
-          name: linux-rootfs
-          path: output/linux-rootfs
+          name: linux-rootfs-overtos_fdpic-linux_interop
+          path: output/buildroot/overtos_fdpic-linux_interop
+
+      - name: Restore the NuttX and Zephyr rootfs
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-rootfs-overtos_fdpic
+          path: output/buildroot/overtos_fdpic
 
       # The configurations docs-site/demos.yml lists whose firmware starts;
       # the same step 'make docs-serve' runs for a local preview.
       - name: Build and deploy the browser demos
-        env:
-          OVE_LINUX_ROOTFS: ${{ github.workspace }}/output/linux-rootfs/rootfs.cpio
         run: make docs-demos
 
       - name: Upload Pages artifact

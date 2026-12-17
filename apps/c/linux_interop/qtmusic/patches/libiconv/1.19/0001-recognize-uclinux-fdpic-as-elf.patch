@@ -1,0 +1,22 @@
+Subject: [PATCH] configure: recognize uClinux FDPIC as Linux ELF
+
+The FDPIC toolchain supports shared libraries. Give libtool the Linux
+dependency checks and SONAME conventions so iconv and fsck.fat can
+share one copy of the encoding tables.
+
+Upstream: Inappropriate [specific to the oveRTOS toolchain]
+
+--- a/configure
++++ b/configure
+@@ -9391,4 +9391,4 @@
+ # This must be glibc/ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++linux* | uclinuxfdpiceabi | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+@@ -15401,4 +15401,4 @@
+ # This must be glibc/ELF.
+-linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
++linux* | uclinuxfdpiceabi | k*bsd*-gnu | kopensolaris*-gnu | gnu*)
+   version_type=linux # correct to gnu/linux during the next big refactor
+   need_lib_prefix=no

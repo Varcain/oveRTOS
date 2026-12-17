@@ -16,6 +16,30 @@ personality core:
 | **FreeRTOS** | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`ARM_CM4_MPU`) |
 | **NuttX**    | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`CONTROL.nPRIV` + `PRIVDEFENA`, programmed by LXP's port in `BUILD_FLAT`) |
 
+## Qt music player on FreeRTOS
+
+Run either command, then type `qtmusic` in the guest shell to display the
+player on the dashboard LCD. Use `qtmusic &` to keep using the shell.
+
+```sh
+make web.freertos.linux_interop && make && make run
+make qemu.freertos.linux_interop && make && make run
+```
+
+Both use the same `overtos_fdpic-linux_interop` Buildroot output. The first
+build compiles Qt 5. On the 24 MiB AN500 soft-float configuration, seven
+512 KiB guest slots serve ordinary commands and system tasks. The launcher
+raises its own data limit to use the single 2 MiB slot. Start it directly
+from the default shell without raising the shell's limit.
+
+To fit the 16 MiB rootfs, iconv and fsck.fat share libiconv. Some MicroPython
+libraries ship as `.mpy` files. Import them by module name because their
+original `.py` paths are absent. Disable `CONFIG_OVE_LINUX_QTMUSIC` in
+menuconfig to restore the standard rootfs and ten ordinary slots. Explicit
+`CONFIG_OVE_LINUX_GUEST_SLOTS` settings take precedence. A customized
+workspace keeps separate private Buildroot outputs for Qt and standard
+images. Its workspace overrides apply to both.
+
 ## Phase 1 — bidirectional round trip
 
 The RTOS thread feeds three "sensor readings" **into** the Linux program's stdin
@@ -705,7 +729,7 @@ ove build
 
 All three engines have an independent Linux guest ABI choice under
 `ove menuconfig`: `Linux guest floating-point calling convention`. The
-soft-float guest uses the pinned Buildroot fork's `overtos_fdpic` profile; the
+soft-float guest uses the pinned Buildroot fork's `overtos_fdpic` base. The
 Cortex-M7 hard-float guest uses its `overtos_fdpic_hardfloat` profile and
 enables full `s0-s31`/`FPSCR` preservation across parked syscalls. `ove build`
 builds the profile on first use, and `make buildroot` rebuilds it. This does

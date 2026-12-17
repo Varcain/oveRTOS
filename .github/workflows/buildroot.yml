@@ -1,8 +1,7 @@
 name: Buildroot rootfs
 
-# Builds the Linux personality rootfs from the pinned Buildroot fork, for
-# the browser demos' an500 workspace. The image is cached under ove's
-# cache key, so only a change to its inputs rebuilds it.  docs.yml calls
+# Build each AN500 browser rootfs once per ove cache key. FreeRTOS uses
+# the Qt profile. NuttX and Zephyr share the standard image. docs.yml calls
 # it on pushes to main, so its own push trigger covers devel only.
 on:
   push:
@@ -12,6 +11,8 @@ on:
       - modules/lxp
       - boards/qemu-mps2-an500/board.yaml
       - apps/c/linux_interop/app.yaml
+      - apps/c/linux_interop/qtmusic/**
+      - config/Config.in.modules
       - config/ove-cli/ove/buildroot.py
       - .github/workflows/buildroot.yml
   pull_request:
@@ -21,6 +22,8 @@ on:
       - modules/lxp
       - boards/qemu-mps2-an500/board.yaml
       - apps/c/linux_interop/app.yaml
+      - apps/c/linux_interop/qtmusic/**
+      - config/Config.in.modules
       - config/ove-cli/ove/buildroot.py
       - .github/workflows/buildroot.yml
   workflow_dispatch:
@@ -31,12 +34,22 @@ permissions:
 
 jobs:
   rootfs:
-    name: Linux rootfs
+    name: Linux rootfs (${{ matrix.profile }})
+    strategy:
+      matrix:
+        include:
+          - rtos: freertos
+            profile: overtos_fdpic-linux_interop
+          - rtos: nuttx
+            profile: overtos_fdpic
     # Buildroot's dependency check rejects the uutils install 26.04 ships.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      IMAGE: output/linux-rootfs/rootfs.cpio
+      IMAGE: |
+        output/buildroot/${{ matrix.profile }}/images/rootfs.cpio
+        output/buildroot/${{ matrix.profile }}/.ove-build
+        output/buildroot/${{ matrix.profile }}/.ove-inputs
     steps:
       - uses: actions/checkout@v5
         with:
@@ -53,7 +66,7 @@ jobs:
 
       - name: Configure and download
         run: |
-          make web.freertos.linux_interop
+          make web.${{ matrix.rtos }}.linux_interop
           .venv/bin/ove download
 
       - name: Compute cache keys
@@ -83,17 +96,14 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: dl/br2-downloads
-          key: buildroot-dl-${{ steps.key.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: buildroot-dl-${{ steps.key.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.profile }}
           restore-keys: |
             buildroot-dl-${{ steps.key.outputs.sha }}-
             buildroot-dl-
 
       - name: Build the rootfs
         if: steps.image.outputs.cache-hit != 'true'
-        run: |
-          .venv/bin/ove buildroot
-          mkdir -p "$(dirname "$IMAGE")"
-          cp output/buildroot/*/images/rootfs.cpio "$IMAGE"
+        run: .venv/bin/ove buildroot
 
       # Also after a failed build. Cache entries are immutable, so each run
       # saves under its own key and the next one restores the newest.
@@ -102,7 +112,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: dl/br2-downloads
-          key: buildroot-dl-${{ steps.key.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: buildroot-dl-${{ steps.key.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.profile }}
 
       - name: Save the rootfs image
         if: steps.image.outputs.cache-hit != 'true'
@@ -115,13 +125,14 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: buildroot-log
-          path: output/buildroot/*/br.log
+          name: buildroot-log-${{ matrix.profile }}
+          path: output/buildroot/${{ matrix.profile }}/br.log
           if-no-files-found: ignore
 
       - name: Upload the rootfs
         uses: actions/upload-artifact@v4
         with:
-          name: linux-rootfs
+          name: linux-rootfs-${{ matrix.profile }}
+          include-hidden-files: true
           path: ${{ env.IMAGE }}
           if-no-files-found: error

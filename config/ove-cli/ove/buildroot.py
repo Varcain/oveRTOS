@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import yaml
 
@@ -124,8 +125,13 @@ def _workspace_lines(path, pattern=_LINE, what="BR2_"):
 
 def _layers(ws):
     """The board, app and workspace (buildroot.config) lines, in that order."""
+    app = _lines(ws.app_dir, "app.yaml")
+    if get_bool(ws.config, "CONFIG_OVE_LINUX_QTMUSIC"):
+        root = Path(ws.app_dir) / "qtmusic"
+        app.extend(line.replace("@QTMUSIC@", str(root))
+                   for line in _workspace_lines(root / "buildroot.config"))
     return {"board": _lines(ws.board_dir, "board.yaml"),
-            "app": _lines(ws.app_dir, "app.yaml"),
+            "app": app,
             "workspace": _workspace_lines(_workspace_config(ws))}
 
 
@@ -169,11 +175,12 @@ def _is_dev(out):
 
 
 def _private(ws):
-    return os.path.abspath(os.path.join(ws.build_dir, _tree(ws), base(ws)))
+    name = profile(ws) if get_bool(ws.config, "CONFIG_OVE_LINUX_QTMUSIC") else base(ws)
+    return os.path.abspath(os.path.join(ws.build_dir, _tree(ws), name))
 
 
 def _output(ws):
-    """A customised workspace builds in its own output, per ABI."""
+    """A customised workspace has separate outputs per ABI and Qt selection."""
     if _customised(ws):
         return _private(ws)
     return os.path.abspath(os.path.join(ws.output_dir, _tree(ws), profile(ws)))
@@ -246,6 +253,12 @@ def _inputs_digest(ws, src, lvgl_tag, uapi, dev=False):
     if any(any(k.values()) for k in kconfig.values()):
         layers["kconfig"] = kconfig
     digest.update(repr((layers, lvgl_tag)).encode())
+    if get_bool(ws.config, "CONFIG_OVE_LINUX_QTMUSIC"):
+        qt = Path(ws.app_dir) / "qtmusic"
+        for path in sorted(qt.rglob("*")):
+            if path.is_file():
+                digest.update(str(path.relative_to(qt)).encode() + b"\0")
+                digest.update(path.read_bytes())
     for root, dirs, files in os.walk(uapi):
         dirs.sort()
         for name in sorted(files):

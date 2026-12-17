@@ -124,8 +124,10 @@ def generate_configs(ws):
                 board = yaml.safe_load(f) or {}
     env.globals["board"] = board
     # Kept out of `config`, whose every key ove_config.h defines.
-    env.globals["lxp_slots"] = guest_slots(
-        get_str(config, "CONFIG_OVE_LINUX_GUEST_SLOTS"))
+    slots = get_str(config, "CONFIG_OVE_LINUX_GUEST_SLOTS")
+    if not slots and get_bool(config, "CONFIG_OVE_LINUX_QTMUSIC"):
+        slots = "1x2M 7x512K"
+    env.globals["lxp_slots"] = guest_slots(slots)
 
     # NuttX + C++/inference: discover GCC C++ sysroot paths so cmake
     # doesn't have to introspect the compiler on every invocation.

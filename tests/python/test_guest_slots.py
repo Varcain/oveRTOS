@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import kconfiglib
 from ove.configure.templates import generate_configs, guest_slots
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +47,36 @@ class GuestSlotsTest(unittest.TestCase):
                 self.assertEqual(text.count("LXP_NREG="), 1)
                 self.assertIn("LXP_NREG=8 LXP_DYN_POOL_SIZE=0x200000u OVE_LXP_POOL_BYTES=0x580000u", text)
                 self.assertIn("[==[OVE_LXP_POOL_CLASSES={0x200000u, 1u}, {0x80000u, 7u}]==]", text)
+
+    def test_qtmusic_eligibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Config.in"
+            path.write_text("".join(f'config OVE_{name}\n    bool "enable"\n    default y\n'
+                                    for name in ("APP_LINUX_INTEROP", "BOARD_QEMU_MPS2_AN500",
+                                                 "RTOS_FREERTOS", "SIM_WEB"))
+                            + f'source "{ROOT}/config/Config.in.modules"\n')
+            syms = kconfiglib.Kconfig(str(path), warn=False).syms
+        syms["OVE_LINUX"].set_value(2)
+        self.assertIn("OVE_LINUX_QTMUSIC", syms)
+        qt = syms["OVE_LINUX_QTMUSIC"]
+        for name in ("APP_LINUX_INTEROP", "BOARD_QEMU_MPS2_AN500", "RTOS_FREERTOS"):
+            self.assertEqual(qt.str_value, "y")
+            syms["OVE_" + name].set_value(0)
+            self.assertEqual(qt.str_value, "n")
+            syms["OVE_" + name].set_value(2)
+        syms["OVE_SIM_WEB"].set_value(0)
+        self.assertEqual(qt.str_value, "y")
+        syms["OVE_LINUX_QEMU_PSRAM_256M"].set_value(2)
+        self.assertEqual(qt.str_value, "n")
+        syms["OVE_LINUX_QEMU_PSRAM_256M"].set_value(0)
+        syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].set_value(2)
+        self.assertEqual(qt.str_value, "n")
+
+    def test_qtmusic_slot_defaults(self):
+        qt = dict(CONFIG_OVE_LINUX_QTMUSIC=True, CONFIG_OVE_LINUX_GUEST_SLOTS="")
+        self.assertIn("LXP_NREG=8 LXP_DYN_POOL_SIZE=0x200000u", render_cmake(**qt))
+        qt["CONFIG_OVE_LINUX_GUEST_SLOTS"] = "1x2M 5x512K"
+        self.assertIn("LXP_NREG=6 LXP_DYN_POOL_SIZE=0x200000u", render_cmake(**qt))
 
     def test_empty_string_keeps_the_board_layout(self):
         for rtos, nreg in (("FREERTOS", 10), ("NUTTX", 6), ("ZEPHYR", 6)):
