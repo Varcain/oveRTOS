@@ -136,6 +136,9 @@ The class driver implements 64-bit byte offsets plus `BLKSSZGET`,
 the BusyBox `fdisk` and `mkfs.vfat` applets can use their normal block-device
 paths even on cards larger than 2 GiB.
 
+With block support disabled, `/proc/partitions` contains only the table header
+and `fdisk -l` lists no devices.
+
 Raw media and the external FAT mount share the same serialized storage worker
 and the engine-neutral media lease in `include/ove/media.h`. The lease is below
 LXP: native RTOS callers of `ove_fs` and `ove_block` participate in the same
