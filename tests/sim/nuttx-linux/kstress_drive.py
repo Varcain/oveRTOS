@@ -44,9 +44,8 @@ udf_ran     = "[kstress] udf: executing an undefined instruction" in text
 udf_ok      = "URC=139" in text and "[kstress] udf: NOT CONTAINED" not in text  # UsageFault contained
 div0_ok     = ("DRC=0" in text or "DRC=139" in text)             # trapped(139) OR benign(0): either policy
 rsrc_ok     = "[kstress] rsrc: PASS" in text and "RRC=0" in text # fd table exhausted -> EMFILE, no OOB
-# execve of a non-ELF either returns -ENOEXEC (-> "elf: PASS", ERC=0) or the personality tears the
-# caller down as a rejected load (ERC=127); both leave the kernel + shell intact.
-elf_ok      = ("[kstress] elf: PASS" in text and "ERC=0" in text) or ("ERC=127" in text)
+# A refused exec returns ENOEXEC to its caller; ERC=127 would mean it tore the caller down.
+elf_ok      = "[kstress] elf: PASS" in text and "ERC=0" in text
 shell_alive = "Linux overtos" in text                            # uname ran after all -> survived
 # Kernel-console panic markers differ per engine (Zephyr's go to a null UART); shell_alive + the RCs
 # are the definitive signal — a crash shows as shell_alive=False + missing RCs (QEMU timed out).
