@@ -50,4 +50,9 @@ rtos_defconfig:
     - CONFIG_OVE_ZEPHYR_NET_BUF_DATA_SIZE=512
     - CONFIG_OVE_ZEPHYR_NET_BUF_RX_COUNT=36
     - CONFIG_OVE_ZEPHYR_NET_BUF_TX_COUNT=12
+  zephyr@qemu-mps2-an500:
+    # Allow a 24-connection loopback burst with overlap during TCP teardown.
+    # DHCP needs one extra registration without a socket context.
+    - CONFIG_OVE_ZEPHYR_NET_MAX_CONTEXTS=32
+    - CONFIG_OVE_ZEPHYR_NET_MAX_CONN=33
 # Supported QEMU and STM32F746 engine combinations are documented in README.md.
