@@ -16,26 +16,27 @@ personality core:
 | **FreeRTOS** | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`ARM_CM4_MPU`) |
 | **NuttX**    | `qemu-mps2-an500` | Cortex-M7  | unprivileged + MPU (`CONTROL.nPRIV` + `PRIVDEFENA`, programmed by LXP's port in `BUILD_FLAT`) |
 
-## Qt music player on FreeRTOS
+## Qt music player on AN500
 
-Run either command, then type `qtmusic` in the guest shell to display the
-player on the dashboard LCD. Use `qtmusic &` to keep using the shell.
+Run any of these commands (replacing `freertos` with `nuttx` or `zephyr` as
+desired), then type `qtmusic` in the guest shell to display the player on the
+dashboard LCD. Use `qtmusic &` to keep using the shell.
 
 ```sh
 make web.freertos.linux_interop && make && make run
 make qemu.freertos.linux_interop && make && make run
 ```
 
-Both use the same `overtos_fdpic-linux_interop` Buildroot output. The first
-build compiles Qt 5. On the 24 MiB AN500 soft-float configuration, seven
-512 KiB guest slots serve ordinary commands and system tasks. The launcher
-raises its own data limit to use the single 2 MiB slot. Start it directly
-from the default shell without raising the shell's limit.
+All three RTOS engines on AN500 share the same `overtos_fdpic-linux_interop`
+Buildroot output. The first build compiles Qt 5. On the 24 MiB AN500 soft-float
+configuration, seven 512 KiB guest slots serve ordinary commands and system
+tasks. The launcher raises its own data limit to use the single 2 MiB slot.
+Start it directly from the default shell without raising the shell's limit.
 
 To fit the 16 MiB rootfs, iconv and fsck.fat share libiconv. Some MicroPython
 libraries ship as `.mpy` files. Import them by module name because their
 original `.py` paths are absent. Disable `CONFIG_OVE_LINUX_QTMUSIC` in
-menuconfig to restore the standard rootfs and ten ordinary slots. Explicit
+menuconfig to restore the standard rootfs and default uniform slots. Explicit
 `CONFIG_OVE_LINUX_GUEST_SLOTS` settings take precedence. A customized
 workspace keeps separate private Buildroot outputs for Qt and standard
 images. Its workspace overrides apply to both.
@@ -47,19 +48,25 @@ and skips remounting the already writable root overlay.
 
 ## TCP loopback with iperf3
 
-On AN500 FreeRTOS, native and Web builds reserve 320 KiB for tmpfs.
-A single default TCP stream needs a 128 KiB temporary file at each end
-plus allocation overhead. When the image includes `iperf3`, run this
-one-second test in the guest shell.
+On AN500 (FreeRTOS, NuttX, and Zephyr), native and Web builds reserve 320 KiB
+for tmpfs. A single default TCP stream needs a 128 KiB temporary file at each
+end plus allocation overhead. When the image includes `iperf3`, run this
+one-second test in the guest shell:
 
 ```sh
 iperf3 -s -1 &
 sleep 1
+# FreeRTOS
 iperf3 -c 127.0.0.1 -t 1
+# NuttX
+iperf3 -c 127.0.0.1 -t 1 -l 4K
+# Zephyr (no loopback interface; use eth0)
+iperf3 -c 172.1.1.2 -t 1 -l 4K
 ```
 
-For smaller pools or when other files occupy tmpfs, add `-l 4K` to the
-client command to use 4 KiB blocks.
+On NuttX and Zephyr (or for smaller pools / when other files occupy tmpfs),
+`-l 4K` selects 4 KiB blocks, and Zephyr uses `172.1.1.2` instead of
+`127.0.0.1`.
 
 ## Phase 1 — bidirectional round trip
 

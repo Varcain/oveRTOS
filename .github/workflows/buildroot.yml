@@ -1,8 +1,8 @@
 name: Buildroot rootfs
 
-# Build each AN500 browser rootfs once per ove cache key. FreeRTOS uses
-# the Qt profile. NuttX and Zephyr share the standard image. docs.yml calls
-# it on pushes to main, so its own push trigger covers devel only.
+# Build the shared AN500 browser rootfs (Qt profile) once per ove cache key.
+# FreeRTOS, NuttX and Zephyr all use overtos_fdpic-linux_interop. docs.yml
+# calls it on pushes to main, so its own push trigger covers devel only.
 on:
   push:
     branches: [devel]
@@ -40,8 +40,6 @@ jobs:
         include:
           - rtos: freertos
             profile: overtos_fdpic-linux_interop
-          - rtos: nuttx
-            profile: overtos_fdpic
     # Buildroot's dependency check rejects the uutils install 26.04 ships.
     runs-on: ubuntu-24.04
     timeout-minutes: 120

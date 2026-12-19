@@ -121,17 +121,11 @@ jobs:
             echo "Zephyr workspace restored from cache"
           fi
 
-      - name: Restore the FreeRTOS Qt rootfs
+      - name: Restore the shared AN500 Qt rootfs
         uses: actions/download-artifact@v4
         with:
           name: linux-rootfs-overtos_fdpic-linux_interop
           path: output/buildroot/overtos_fdpic-linux_interop
-
-      - name: Restore the NuttX and Zephyr rootfs
-        uses: actions/download-artifact@v4
-        with:
-          name: linux-rootfs-overtos_fdpic
-          path: output/buildroot/overtos_fdpic
 
       # The configurations docs-site/demos.yml lists whose firmware starts;
       # the same step 'make docs-serve' runs for a local preview.

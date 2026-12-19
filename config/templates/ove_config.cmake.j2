@@ -337,7 +337,6 @@ add_compile_definitions(LXP_PROG_REGION_SIZE=0x40000u LXP_PIPE_BUF=2048 LXP_PTY_
 # All three engines place the 256 KiB tmpfs pool in external SDRAM.
 add_compile_definitions(LXP_WFS_POOL=0x40000u)
 {% elif config.get("CONFIG_OVE_BOARD_QEMU_MPS2_AN500") == True and
-        config.get("CONFIG_OVE_RTOS_FREERTOS") == True and
         config.get("CONFIG_OVE_APP_LINUX_INTEROP") == True %}
 # iperf3 loopback needs two 128 KiB tmpfs files plus allocation overhead.
 add_compile_definitions(LXP_WFS_POOL=0x50000u)

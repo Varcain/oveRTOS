@@ -228,7 +228,7 @@ config OVE_LINUX_GUEST_POOL_SIZE
 config OVE_LINUX_QTMUSIC
     bool "Include the Qt music player in linux_interop"
     depends on OVE_APP_LINUX_INTEROP && OVE_BOARD_QEMU_MPS2_AN500
-    depends on OVE_RTOS_FREERTOS && OVE_LINUX_GUEST_FLOAT_ABI_SOFT
+    depends on (OVE_RTOS_FREERTOS || OVE_RTOS_NUTTX || OVE_RTOS_ZEPHYR) && OVE_LINUX_GUEST_FLOAT_ABI_SOFT
     depends on !OVE_LINUX_QEMU_PSRAM_256M
     default y
     help

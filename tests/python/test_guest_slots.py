@@ -50,32 +50,71 @@ class GuestSlotsTest(unittest.TestCase):
     def test_qtmusic_eligibility(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Config.in"
-            path.write_text("".join(f'config OVE_{name}\n    bool "enable"\n    default y\n'
+            path.write_text("".join(f'config OVE_{name}\n    bool "enable"\n    default n\n'
                                     for name in ("APP_LINUX_INTEROP", "BOARD_QEMU_MPS2_AN500",
-                                                 "RTOS_FREERTOS", "SIM_WEB"))
+                                                 "RTOS_FREERTOS", "RTOS_NUTTX", "RTOS_ZEPHYR",
+                                                 "SIM_WEB"))
+                            + 'config ZEPHYR_FPU\n    bool "fpu"\n    default y\n'
                             + f'source "{ROOT}/config/Config.in.modules"\n')
             syms = kconfiglib.Kconfig(str(path), warn=False).syms
+        syms["OVE_APP_LINUX_INTEROP"].set_value(2)
+        syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         syms["OVE_LINUX"].set_value(2)
         self.assertIn("OVE_LINUX_QTMUSIC", syms)
         qt = syms["OVE_LINUX_QTMUSIC"]
-        for name in ("APP_LINUX_INTEROP", "BOARD_QEMU_MPS2_AN500", "RTOS_FREERTOS"):
+
+        # Without any RTOS selected, qtmusic is ineligible.
+        self.assertEqual(qt.str_value, "n")
+
+        # Eligible by default on FreeRTOS, NuttX, and Zephyr (native and web),
+        # and disabled by hard-float guest ABI on every engine.
+        for rtos in ("RTOS_FREERTOS", "RTOS_NUTTX", "RTOS_ZEPHYR"):
+            with self.subTest(rtos=rtos):
+                syms["OVE_" + rtos].set_value(2)
+                self.assertEqual(qt.str_value, "y")
+                syms["OVE_SIM_WEB"].set_value(2)
+                self.assertEqual(qt.str_value, "y")
+                syms["OVE_SIM_WEB"].set_value(0)
+                syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].set_value(2)
+                self.assertEqual(qt.str_value, "n")
+                syms["OVE_LINUX_GUEST_FLOAT_ABI_SOFT"].set_value(2)
+                self.assertEqual(qt.str_value, "y")
+                syms["OVE_" + rtos].set_value(0)
+
+        syms["OVE_RTOS_FREERTOS"].set_value(2)
+        for name in ("APP_LINUX_INTEROP", "BOARD_QEMU_MPS2_AN500"):
             self.assertEqual(qt.str_value, "y")
             syms["OVE_" + name].set_value(0)
             self.assertEqual(qt.str_value, "n")
             syms["OVE_" + name].set_value(2)
-        syms["OVE_SIM_WEB"].set_value(0)
-        self.assertEqual(qt.str_value, "y")
         syms["OVE_LINUX_QEMU_PSRAM_256M"].set_value(2)
         self.assertEqual(qt.str_value, "n")
         syms["OVE_LINUX_QEMU_PSRAM_256M"].set_value(0)
-        syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].set_value(2)
-        self.assertEqual(qt.str_value, "n")
+        self.assertEqual(qt.str_value, "y")
 
     def test_qtmusic_slot_defaults(self):
-        qt = dict(CONFIG_OVE_LINUX_QTMUSIC=True, CONFIG_OVE_LINUX_GUEST_SLOTS="")
-        self.assertIn("LXP_NREG=8 LXP_DYN_POOL_SIZE=0x200000u", render_cmake(**qt))
-        qt["CONFIG_OVE_LINUX_GUEST_SLOTS"] = "1x2M 5x512K"
-        self.assertIn("LXP_NREG=6 LXP_DYN_POOL_SIZE=0x200000u", render_cmake(**qt))
+        for rtos in ("FREERTOS", "NUTTX", "ZEPHYR"):
+            with self.subTest(rtos=rtos):
+                qt = dict(CONFIG_OVE_LINUX_QTMUSIC=True, CONFIG_OVE_LINUX_GUEST_SLOTS="")
+                default_cmake = render_cmake(rtos, **qt)
+                self.assertIn(
+                    "LXP_NREG=8 LXP_DYN_POOL_SIZE=0x200000u OVE_LXP_POOL_BYTES=0x580000u",
+                    default_cmake,
+                )
+                self.assertIn(
+                    "[==[OVE_LXP_POOL_CLASSES={0x200000u, 1u}, {0x80000u, 7u}]==]",
+                    default_cmake,
+                )
+                qt["CONFIG_OVE_LINUX_GUEST_SLOTS"] = "1x2M 5x512K"
+                override_cmake = render_cmake(rtos, **qt)
+                self.assertIn(
+                    "LXP_NREG=6 LXP_DYN_POOL_SIZE=0x200000u OVE_LXP_POOL_BYTES=0x480000u",
+                    override_cmake,
+                )
+                self.assertIn(
+                    "[==[OVE_LXP_POOL_CLASSES={0x200000u, 1u}, {0x80000u, 5u}]==]",
+                    override_cmake,
+                )
 
     def test_empty_string_keeps_the_board_layout(self):
         for rtos, nreg in (("FREERTOS", 10), ("NUTTX", 6), ("ZEPHYR", 6)):
@@ -87,12 +126,12 @@ class GuestSlotsTest(unittest.TestCase):
                 self.assertNotIn("OVE_LXP_POOL", text)
 
     def test_tmpfs_pool_overrides(self):
-        for web in (False, True):
-            with self.subTest(web=web):
-                text = render_cmake(CONFIG_OVE_APP_LINUX_INTEROP=True, CONFIG_OVE_SIM_WEB=web)
-                self.assertIn("add_compile_definitions(LXP_WFS_POOL=0x50000u)", text)
-        for rtos in ("NUTTX", "ZEPHYR"):
-            self.assertNotIn("LXP_WFS_POOL=", render_cmake(rtos, CONFIG_OVE_APP_LINUX_INTEROP=True))
+        for rtos in ("FREERTOS", "NUTTX", "ZEPHYR"):
+            for web in (False, True):
+                with self.subTest(rtos=rtos, web=web):
+                    text = render_cmake(rtos, CONFIG_OVE_APP_LINUX_INTEROP=True,
+                                        CONFIG_OVE_SIM_WEB=web)
+                    self.assertIn("add_compile_definitions(LXP_WFS_POOL=0x50000u)", text)
         for rtos in ("FREERTOS", "NUTTX", "ZEPHYR"):
             with self.subTest(rtos=rtos):
                 self.assertNotIn("LXP_WFS_POOL=", render_cmake(rtos))
