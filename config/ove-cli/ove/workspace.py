@@ -7,6 +7,7 @@
 """Workspace resolution, .config parsing, and directory management."""
 
 import contextlib
+import hashlib
 import json
 import os
 
@@ -15,6 +16,14 @@ from . import venv
 
 WORKSPACE_DIR_ENV = "OVE_WORKSPACE_DIR"
 APP_PATH_FILE = ".ove-app-path"
+
+
+class MissingConfigError(FileNotFoundError):
+    """Raised when no .config file exists for the workspace."""
+
+
+class ConfigError(ValueError):
+    """Raised when a .config file cannot be decoded or parsed."""
 
 
 def write_app_path(workspace_dir, app_dir):
@@ -50,39 +59,44 @@ def find_ove_dir():
         os.path.dirname(os.path.abspath(__file__)))))
 
 
+def parse_dotconfig_text(text):
+    """Parse Kconfig .config text into a dict."""
+    config = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            if line.startswith("# CONFIG_") and line.endswith(" is not set"):
+                key = line.split()[1]
+                config[key] = False
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if value == "y":
+            config[key] = True
+        elif value == "n":
+            config[key] = False
+        elif value.startswith('"') and value.endswith('"'):
+            config[key] = value[1:-1]
+        elif value.startswith("0x") or value.startswith("0X"):
+            config[key] = int(value, 16)
+        else:
+            try:
+                config[key] = int(value)
+            except ValueError:
+                config[key] = value
+    return config
+
+
 def parse_dotconfig(path):
     """Parse a Kconfig .config file into a dict.
 
     Values: bool (y/n), int, hex->int, or string (quotes stripped).
     """
-    config = {}
     with open(path, "r") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                if line.startswith("# CONFIG_") and line.endswith(" is not set"):
-                    key = line.split()[1]
-                    config[key] = False
-                continue
-            if "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            key = key.strip()
-            value = value.strip()
-            if value == "y":
-                config[key] = True
-            elif value == "n":
-                config[key] = False
-            elif value.startswith('"') and value.endswith('"'):
-                config[key] = value[1:-1]
-            elif value.startswith("0x") or value.startswith("0X"):
-                config[key] = int(value, 16)
-            else:
-                try:
-                    config[key] = int(value)
-                except ValueError:
-                    config[key] = value
-    return config
+        return parse_dotconfig_text(f.read())
 
 
 def get_bool(config, key, default=False):
@@ -122,6 +136,7 @@ class Workspace:
         self.venv_dir = venv.path(self.ove_dir)
 
         self._config = None
+        self._config_sha256 = None
         self.build_log = None
         self.is_isolated = False
         self._resolve_workspace()
@@ -133,10 +148,12 @@ class Workspace:
             self.workspace_dir = os.path.realpath(
                 os.path.abspath(os.path.expanduser(explicit)))
             self.config_path = os.path.join(self.workspace_dir, ".config")
+            self.workspace_config_path = self.config_path
             self.is_isolated = True
         elif os.path.islink(self.config_path):
             real = os.path.realpath(self.config_path)
             self.workspace_dir = os.path.dirname(real)
+            self.workspace_config_path = real
         else:
             if os.path.isfile(self.config_path):
                 import logging
@@ -144,6 +161,7 @@ class Workspace:
                     ".config is a regular file, not a symlink — "
                     "workspace may be misconfigured")
             self.workspace_dir = self.output_dir
+            self.workspace_config_path = self.config_path
 
         self.build_dir = os.path.join(self.workspace_dir, "build")
         self.gen_dir = os.path.join(self.workspace_dir, "generated")
@@ -155,12 +173,34 @@ class Workspace:
     def config(self):
         """Lazy-loaded parsed .config dict."""
         if self._config is None:
-            if not os.path.isfile(self.config_path):
-                raise FileNotFoundError(
+            cfg_path = self.workspace_config_path
+            if not os.path.isfile(cfg_path):
+                raise MissingConfigError(
                     ".config not found. Run 'make menuconfig' or "
                     "'make <name>_defconfig' first.")
-            self._config = parse_dotconfig(self.config_path)
+            with open(cfg_path, "rb") as f:
+                raw = f.read()
+            try:
+                text = raw.decode("utf-8")
+                parsed = parse_dotconfig_text(text)
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ConfigError(
+                    f"invalid .config ({cfg_path}): {exc}") from exc
+            self._config_sha256 = hashlib.sha256(raw).hexdigest()
+            self._config = parsed
         return self._config
+
+    def reload_config(self):
+        """Drop any cached .config dict and re-read from disk."""
+        self._config = None
+        self._config_sha256 = None
+        return self.config
+
+    @property
+    def config_sha256(self):
+        """SHA-256 hex digest of the exact .config bytes currently loaded."""
+        _ = self.config
+        return self._config_sha256
 
     def require_config(self):
         """Ensure .config exists, raise if not."""
@@ -323,13 +363,16 @@ class Workspace:
         Always closes the file on exit, even if the build raises.
         """
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        f = open(path, "w")
+        f = open(path, "w", encoding="utf-8", errors="replace")
         self.build_log = f
         try:
             yield f
         finally:
             self.build_log = None
-            f.close()
+            try:
+                f.close()
+            except BrokenPipeError as err:
+                raise RuntimeError(f"build log write failed: {err}") from err
 
     def validate(self):
         """Verify all resolved workspace paths exist."""

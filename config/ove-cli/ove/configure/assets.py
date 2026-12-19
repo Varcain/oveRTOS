@@ -91,8 +91,10 @@ def _image_symbol_name(path):
 def _process_app_images(ws, app, app_dir):
     """Convert every image listed in app.yaml to a C array.
 
-    Returns a list of absolute paths to the generated .c files (to be
-    emitted as APP_GENERATED_SOURCES in app_sources.cmake).
+    Returns ``(generated_c, generated_files)`` — the generated ``.c`` paths
+    (for ``APP_GENERATED_IMAGE_SOURCES``) and all generated image files (``.c``,
+    ``.h``, aggregate header, and Rust glue) — or ``[]`` when no images are
+    configured or the converter script is missing.
     """
     images = app.get("images") or []
     if not images:
@@ -105,37 +107,64 @@ def _process_app_images(ws, app, app_dir):
     gen_images_dir = os.path.join(ws.gen_dir, "generated_images")
     os.makedirs(gen_images_dir, exist_ok=True)
 
+    from ..ui import current_ui, decode_stream_bytes, rel_path, sanitize_text, write_stdout_safe
+
+    ui = current_ui()
     convert_script = os.path.join(
         ws.ove_dir, "scripts", "lvgl_img_conv.py")
     if not os.path.isfile(convert_script):
-        print(f"Warning: image converter missing at {convert_script}")
+        msg = f"image converter missing at {convert_script}"
+        if ui is not None:
+            ui.warn(msg)
+        else:
+            write_stdout_safe(f"Warning: {sanitize_text(msg)}\n")
         return []
 
-    print("=== Generating image assets ===")
-    print(f"  Format: {fmt} (LV_COLOR_DEPTH={color_depth})")
+    if ui is not None:
+        ui.set_task(f"Generating {len(images)} image assets ({fmt})")
+    else:
+        print("=== Generating image assets ===")
+        print(f"  Format: {fmt} (LV_COLOR_DEPTH={color_depth})")
 
     generated_c = []
     h_symbols = []
-    for rel_path in images:
-        abs_path = rel_path if os.path.isabs(rel_path) else \
-            os.path.join(app_dir, rel_path)
+    conv_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    for rel_path_img in images:
+        abs_path = rel_path_img if os.path.isabs(rel_path_img) else \
+            os.path.join(app_dir, rel_path_img)
         if not os.path.isfile(abs_path):
-            print(f"  Error: image not found: {abs_path}")
+            if ui is not None:
+                ui.error(f"image not found: {abs_path}")
+            else:
+                write_stdout_safe(
+                    f"  Error: image not found: {sanitize_text(abs_path)}\n"
+                )
             sys.exit(1)
-        sym = _image_symbol_name(rel_path)
+        sym = _image_symbol_name(rel_path_img)
         result = subprocess.run(
             [sys.executable, convert_script,
              "--input", abs_path,
              "--output-dir", gen_images_dir,
              "--format", fmt,
              "--name", sym],
-            capture_output=True, text=True)
+            capture_output=True, env=conv_env)
+        stdout, stderr = result.stdout, result.stderr
+        stdout = decode_stream_bytes(stdout) if isinstance(stdout, bytes) else (stdout or "")
+        stderr = decode_stream_bytes(stderr) if isinstance(stderr, bytes) else (stderr or "")
         if result.returncode != 0:
-            print(f"  Error converting {abs_path}:")
-            print(result.stderr.strip())
+            if ui is not None:
+                ui.error(f"error converting {abs_path}: {stderr.strip()}")
+            else:
+                write_stdout_safe(
+                    f"  Error converting {sanitize_text(abs_path)}:\n"
+                    f"{sanitize_text(stderr.strip())}\n"
+                )
             sys.exit(1)
-        if result.stdout:
-            print(result.stdout.rstrip())
+        if stdout:
+            if ui is None:
+                write_stdout_safe(sanitize_text(stdout.rstrip()) + "\n")
+            elif ui.enabled and ui.verbose:
+                ui.note(stdout.rstrip())
         generated_c.append(os.path.join(gen_images_dir, f"{sym}.c"))
         h_symbols.append(sym)
 
@@ -166,23 +195,36 @@ def _process_app_images(ws, app, app_dir):
             f.write(f"    pub static {sym}: ImageDsc;\n")
         f.write("}\n")
 
-    print(f"  Generated: {gen_images_dir}/ ({len(images)} images)")
-    return generated_c
+    if ui is None:
+        shown = sanitize_text(rel_path(gen_images_dir, ws.ove_dir))
+        write_stdout_safe(f"  Generated: {shown}/ ({len(images)} images)\n")
+    return generated_c, [
+        *generated_c,
+        *(os.path.join(gen_images_dir, f"{sym}.h") for sym in h_symbols),
+        agg_h,
+        agg_rs,
+    ]
 
 
 # ── app.yaml -> app_sources.cmake ────────────────────────────────────────
 
 def generate_app_sources(ws):
     """Generate app_sources.cmake from app.yaml."""
+    from ..ui import current_ui, rel_path
+
     app_dir = ws.app_dir
     if not app_dir:
-        return
+        return []
 
     app_yaml_path = os.path.join(app_dir, "app.yaml")
     if not os.path.isfile(app_yaml_path):
-        return
+        return []
 
-    print("=== Generating app build files ===")
+    ui = current_ui()
+    if ui is not None:
+        ui.set_task("Generating app build files")
+    else:
+        print("=== Generating app build files ===")
     with open(app_yaml_path) as f:
         app = yaml.safe_load(f)
 
@@ -195,7 +237,10 @@ def generate_app_sources(ws):
         try:
             jsonschema.validate(instance=app, schema=schema)
         except jsonschema.ValidationError as e:
-            print(f"App YAML validation error: {e.message}")
+            if ui is not None:
+                ui.error(f"App YAML validation error: {e.message}")
+            else:
+                print(f"App YAML validation error: {e.message}")
             sys.exit(1)
 
     # Resolve platform/board-specific sources
@@ -228,7 +273,12 @@ def generate_app_sources(ws):
         app["zig"].setdefault("src_dir", "src")
 
     # Process images → generated lv_image_dsc_t C arrays
-    generated_image_sources = _process_app_images(ws, app, app_dir)
+    image_result = _process_app_images(ws, app, app_dir)
+    if isinstance(image_result, tuple):
+        generated_image_sources, generated_image_files = image_result
+    else:
+        generated_image_sources = image_result
+        generated_image_files = list(image_result)
     if generated_image_sources:
         app["generated_image_sources"] = generated_image_sources
 
@@ -246,4 +296,6 @@ def generate_app_sources(ws):
     cmake_path = os.path.join(ws.gen_dir, "app_sources.cmake")
     with open(cmake_path, "w") as f:
         f.write(cmake_content)
-    print(f"  Generated: {cmake_path}")
+    if ui is None:
+        print(f"  Generated: {rel_path(cmake_path, ws.ove_dir)}")
+    return [cmake_path, *generated_image_files]

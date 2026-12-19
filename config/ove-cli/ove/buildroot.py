@@ -24,8 +24,12 @@ from pathlib import Path
 import yaml
 
 from .manifest import get_component, load_manifest
+from .ui import (AnsiStreamFilter, BuildUI, current_ui, decode_stream_bytes,
+                 ensure_open_stdio_fds, format_size, silence_broken_stdout,
+                 target_header, write_stdout_safe)
 from .utils import (apply_defconfig_overlay, config_assignments, diff_configs,
-                    hashed_dir, update_symlink)
+                    hashed_dir, run as ove_run, signal_guard,
+                    terminate_process_group, update_symlink)
 from .workspace import Workspace, get_bool
 
 logger = logging.getLogger("ove")
@@ -408,9 +412,16 @@ def _configure(ws, src, out, args, env, layers):
         with open(overlay, "w") as f:
             f.writelines(fragments)
         apply_defconfig_overlay(merged, overlay, prefix="BR2_")
-    if subprocess.run(["make", "-C", src, *args, f"BR2_DEFCONFIG={merged}",
-                       "defconfig"], env=env).returncode:
-        logger.error(f"Buildroot defconfig failed for {out}")
+    res = ove_run(["make", "-C", src, *args, f"BR2_DEFCONFIG={merged}",
+                   "defconfig"], env=env, check=False)
+    if res.returncode:
+        tail = res.stdout.splitlines() if res.stdout else None
+        ui = current_ui()
+        if ui is not None and (not ui.verbose or ui.json_mode or ui.quiet) and tail:
+            ui.fail_phase(f"defconfig exit {res.returncode}", tail=tail)
+        else:
+            suffix = f":\n{res.stdout}" if res.stdout else ""
+            logger.error(f"Buildroot defconfig failed for {out}{suffix}")
         sys.exit(1)
     return files
 
@@ -418,12 +429,16 @@ def _configure(ws, src, out, args, env, layers):
 def _package_dirs(src, out, args, env, pkgs):
     """The packages' build directories, from one Buildroot printvars."""
     names = [f"{pkg.upper().replace('-', '_').replace('.', '_')}_DIR" for pkg in pkgs]
-    run = subprocess.run(["make", "-s", "-C", src, *args, "printvars",
-                          f"VARS={' '.join(names)}"],
-                         env=env, stdout=subprocess.PIPE, text=True)
+    run = ove_run(["make", "-s", "-C", src, *args, "printvars",
+                   f"VARS={' '.join(names)}"],
+                  env=env, capture=True, check=False)
+    err = (run.stderr or "").strip()
     if run.returncode:
-        logger.error(f"Buildroot printvars failed for {out}")
+        suffix = f":\n{err}" if err else ""
+        logger.error(f"Buildroot printvars failed for {out}{suffix}")
         sys.exit(1)
+    if err:
+        logger.warning(f"Buildroot printvars stderr:\n{err}")
     dirs = dict(line.partition("=")[::2] for line in run.stdout.splitlines())
     return [dirs.get(name, "") for name in names]
 
@@ -526,9 +541,16 @@ def _dirclean_changed(src, out, args, env):
                        f"({', '.join(other[:5])}{more}); delete {out} for a clean rebuild")
     if built:
         logger.info(f"Rebuilding changed packages: {' '.join(built)}")
-        if subprocess.run(["make", "-C", src, *(f"{v}-dirclean" for v in built), *args],
-                          env=env).returncode:
-            logger.error(f"Buildroot dirclean failed for {out}")
+        res = ove_run(["make", "-C", src, *(f"{v}-dirclean" for v in built), *args],
+                      env=env, check=False)
+        if res.returncode:
+            tail = res.stdout.splitlines() if res.stdout else None
+            ui = current_ui()
+            if ui is not None and (not ui.verbose or ui.json_mode or ui.quiet) and tail:
+                ui.fail_phase(f"dirclean exit {res.returncode}", tail=tail)
+            else:
+                suffix = f":\n{res.stdout}" if res.stdout else ""
+                logger.error(f"Buildroot dirclean failed for {out}{suffix}")
             sys.exit(1)
     _record(src, out, state)
 
@@ -572,6 +594,9 @@ def ensure_rootfs(ws, force=False, words=()):
                     f"or removes packages, delete {out} first.")
             return image
 
+        ui = current_ui()
+        if ui is not None:
+            ui.set_task(f"Configuring Buildroot ({os.path.basename(out)})")
         layers = _configure(ws, src, out, args, env, _layers(ws))
         from .build import _check_config_landed
         _check_config_landed("Buildroot", layers,
@@ -588,8 +613,11 @@ def ensure_rootfs(ws, force=False, words=()):
         if sha == "dev":
             _dirclean_changed(src, out, [*words, *args], env)
         at = f"from the dev copy {src}" if sha == "dev" else f"at {sha[:8]}"
-        logger.info(f"Building Buildroot {out} {at}, this takes a while "
-                    f"(log: {log})")
+        if ui is not None:
+            ui.set_task(f"Building Buildroot {os.path.basename(out)} {at}")
+        else:
+            logger.info(f"Building Buildroot {out} {at}, this takes a while "
+                        f"(log: {log})")
         # Until this build passes its checks, the image is out of date.
         with contextlib.suppress(FileNotFoundError):
             os.unlink(inputs)
@@ -597,21 +625,72 @@ def ensure_rootfs(ws, force=False, words=()):
         # Explicit goals turn off Buildroot's package dependency check.
         # brmake writes br.log through a pipeline it does not wait for; the
         # pipe reaches EOF only once that pipeline has finished the log.
-        with subprocess.Popen([os.path.join(src, "utils", "brmake"), "-C",
-                               src, *words, *args,
-                               "BR_FORCE_CHECK_DEPENDENCIES=YES",
-                               "overtos-lvbench-dirclean", "all"],
-                              cwd=out, env=env, stdout=subprocess.PIPE,
-                              text=True) as brmake:
-            for line in brmake.stdout:
-                print(line, end="", flush=True)
+        log_offset = os.path.getsize(log) if os.path.isfile(log) else 0
+        brmake_tail: collections.deque[str] = collections.deque(maxlen=25)
+        tail_filter = AnsiStreamFilter()
+        stdout_broken = False
+        with signal_guard() as arm_signals:
+            ensure_open_stdio_fds()
+            with subprocess.Popen([os.path.join(src, "utils", "brmake"), "-C",
+                                   src, *words, *args,
+                                   "BR_FORCE_CHECK_DEPENDENCIES=YES",
+                                   "overtos-lvbench-dirclean", "all"],
+                                  cwd=out, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT,
+                                  start_new_session=(os.name == "posix")) as brmake:
+                try:
+                    arm_signals()
+                    for raw_line in brmake.stdout:
+                        line = decode_stream_bytes(raw_line)
+                        stripped = tail_filter.feed(line).rstrip("\n")
+                        if stripped:
+                            brmake_tail.append(stripped)
+                        # brmake greps for >>> and can omit control string delimiters.
+                        if not stdout_broken and (
+                            ui is None or ui.consume_line(
+                                line, extract_warnings=False, milestones_only=True
+                            )
+                        ):
+                            try:
+                                write_stdout_safe(line)
+                            except BrokenPipeError:
+                                stdout_broken = True
+                                silence_broken_stdout()
+                    brmake.wait()
+                except BaseException:
+                    terminate_process_group(brmake)
+                    raise
+                finally:
+                    if ui is not None:
+                        ui.reset_stream_filter()
         if brmake.returncode:
-            tail = ""
+            tail_lines: list[str] = []
             if os.path.isfile(log):
-                with open(log, errors="replace") as f:
-                    tail = "".join(collections.deque(f, 20))
-            logger.error(f"Buildroot build failed, see {log}:\n{tail}")
+                size = os.path.getsize(log)
+                log_filter = AnsiStreamFilter()
+                with open(log, "rb") as raw:
+                    if size >= log_offset:
+                        raw.seek(log_offset)
+                    tail_dq: collections.deque[str] = collections.deque(maxlen=20)
+                    for raw_ln in raw:
+                        cleaned = log_filter.feed(decode_stream_bytes(raw_ln))
+                        if cleaned.strip():
+                            tail_dq.append(cleaned if cleaned.endswith("\n") else cleaned + "\n")
+                    tail_lines = list(tail_dq)
+            if not tail_lines:
+                tail_lines = [f"{ln}\n" for ln in brmake_tail]
+            if ui is not None and (not ui.verbose or ui.json_mode or ui.quiet):
+                ui.fail_phase(
+                    f"exit {brmake.returncode}",
+                    tail=[ln.rstrip("\n") for ln in tail_lines],
+                    log_path=log if os.path.isfile(log) else None,
+                )
+            else:
+                logger.error(
+                    f"Buildroot build failed, see {log}:\n{''.join(tail_lines)}")
             sys.exit(1)
+        if ui is not None:
+            ui.set_task("Verifying Buildroot packages")
         _check_packages(ws, src, out, [*words, *args], env)
         with open(inputs, "w") as f:
             f.write(digest)
@@ -901,4 +980,20 @@ def cmd_buildroot(args):
             sys.exit(1)
         edit_config(ws, goals[0], [t for t in args.targets if "=" in t])
         return
-    ensure_rootfs(ws, force=not goals, words=args.targets)
+    if goals:
+        ensure_rootfs(ws, force=False, words=args.targets)
+        return
+    title, tags = target_header(ws)
+    verbose = getattr(args, "verbose", False) or "V=1" in args.targets
+    with BuildUI(
+        ["Linux Rootfs"],
+        title=title,
+        tags=tags,
+        verbose=verbose,
+        quiet=getattr(args, "quiet", False),
+        ove_dir=ws.ove_dir,
+    ) as ui:
+        ui.start_phase("Linux Rootfs", profile(ws))
+        image = ensure_rootfs(ws, force=True, words=args.targets)
+        size = f" ({format_size(os.path.getsize(image))})" if os.path.isfile(image) else ""
+        ui.finish_phase(f"rootfs.cpio{size}")

@@ -25,7 +25,7 @@ from .test import TEST_TARGETS
 
 _SUBCOMMANDS = [
     "defconfig", "defconfig-fragments", "menuconfig", "rtos-menuconfig",
-    "savedefconfig", "download", "ensure-toolchain", "configure", "build",
+    "savedefconfig", "download", "ensure-toolchain", "configure", "build", "all",
     "buildroot", "allconfigs", "alldefconfigs", "docs-demos", "run", "flash",
     "test", "benchmarks", "clean", "lint", "format", "ci",
     "manifest", "doctor", "board", "completion", "vscode", "app",
@@ -64,8 +64,11 @@ _ove_complete() {
         manifest)
             COMPREPLY=( $(compgen -W "--check" -- "$cur") )
             ;;
-        doctor|build|test)
+        doctor|test)
             COMPREPLY=( $(compgen -W "--json" -- "$cur") )
+            ;;
+        build|all)
+            COMPREPLY=( $(compgen -W "--json --dry-run" -- "$cur") )
             ;;
         board)
             COMPREPLY=( $(compgen -W "list import" -- "$cur") )
@@ -119,8 +122,11 @@ _ove() {
         manifest)
             _values 'option' '--check'
             ;;
-        doctor|build|test)
+        doctor|test)
             _values 'option' '--json'
+            ;;
+        build|all)
+            _values 'option' '--json' '--dry-run'
             ;;
         board)
             _values 'subcommand' 'list' 'import'
@@ -149,7 +155,8 @@ complete -c ove -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 complete -c ove -n '__fish_seen_subcommand_from clean' -l all -d 'Clean all workspaces'
 complete -c ove -n '__fish_seen_subcommand_from clean' -l dist -d 'Full reset'
 complete -c ove -n '__fish_seen_subcommand_from manifest' -l check
-complete -c ove -n '__fish_seen_subcommand_from doctor build test' -l json
+complete -c ove -n '__fish_seen_subcommand_from doctor build all test' -l json
+complete -c ove -n '__fish_seen_subcommand_from download configure build all' -l dry-run
 complete -c ove -n '__fish_seen_subcommand_from board' -a 'list import'
 complete -c ove -n '__fish_seen_subcommand_from app' -a 'new'
 complete -c ove -n '__fish_seen_subcommand_from app' -l lang -a '%(app_langs)s'

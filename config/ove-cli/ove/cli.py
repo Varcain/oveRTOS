@@ -11,11 +11,27 @@ import logging
 import os
 import shutil
 import sys
+import traceback
 
 from .test import SIM_TESTS, cmd_test
 
 
+def _ensure_stdio_fd(fd: int, attr: str) -> None:
+    if getattr(sys, attr) is None:
+        null_fd = os.open(os.devnull, os.O_WRONLY)
+        if null_fd != fd:
+            try:
+                os.dup2(null_fd, fd)
+            finally:
+                os.close(null_fd)
+        os.set_inheritable(fd, True)
+        setattr(sys, attr, os.fdopen(fd, "w", closefd=False))
+
+
 def main():
+    _ensure_stdio_fd(1, "stdout")
+    _ensure_stdio_fd(2, "stderr")
+
     parser = argparse.ArgumentParser(
         prog="ove",
         description=(
@@ -85,6 +101,14 @@ def main():
     p.add_argument("--dry-run", action="store_true",
                    help="Print the build target and exit without invoking "
                         "cmake/ninja")
+
+    # ── all ────────────────────────────────────────────────────────────
+    p = sub.add_parser("all",
+                       help="Run full pipeline (download + configure + build)")
+    p.add_argument("--json", action="store_true",
+                   help="Emit JSON build summary on stdout")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Print planned download/configure/build steps and exit")
 
     # ── buildroot ──────────────────────────────────────────────────────
     p = sub.add_parser("buildroot",
@@ -267,22 +291,81 @@ def main():
                        help="Overwrite a non-empty destination directory")
 
     # ── Parse and dispatch ─────────────────────────────────────────────
-    args = parser.parse_args()
+    from .ui import (OveLogHandler, _write_stderr, sanitize_text,
+                     silence_broken_stderr, silence_broken_stdout, stdio_pipe_broken)
+    from .workspace import ConfigError, MissingConfigError
 
-    if args.verbose:
-        level = logging.DEBUG
-    elif args.quiet:
-        level = logging.WARNING
-    else:
-        level = logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="[ove] %(levelname)s: %(message)s",
-    )
+    def _flush_stdio(*, post_dispatch=False):
+        for stream, silencer in (
+            (sys.stdout, silence_broken_stdout),
+            (sys.stderr, silence_broken_stderr),
+        ):
+            if stream is None:
+                continue
+            try:
+                stream.flush()
+            except OSError as exc:
+                if post_dispatch and isinstance(exc, BrokenPipeError):
+                    silence_broken_stdout()
+                    silence_broken_stderr()
+                    sys.exit(0)
+                silencer()
 
-    if not args.command:
-        parser.print_help()
-        sys.exit(0)
+    try:
+        args = parser.parse_args()
+
+        if args.verbose:
+            level = logging.DEBUG
+        elif args.quiet:
+            level = logging.WARNING
+        else:
+            level = logging.INFO
+        logging.basicConfig(level=level, handlers=[OveLogHandler()])
+
+        if not args.command:
+            parser.print_help()
+            sys.stdout.flush()
+            sys.exit(0)
+
+        _dispatch(parser, args)
+        _flush_stdio(post_dispatch=True)
+    except (ConfigError, MissingConfigError) as e:
+        _write_stderr(f"[ove] ERROR: {sanitize_text(str(e))}\n")
+        _flush_stdio()
+        sys.exit(1)
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            try:
+                sys.stderr.write(e.code + "\n")
+                sys.stderr.flush()
+            except BrokenPipeError:
+                silence_broken_stderr()
+            _flush_stdio()
+            sys.exit(1)
+        _flush_stdio()
+        raise
+    except KeyboardInterrupt:
+        try:
+            traceback.print_exc(file=sys.stderr)
+            sys.stderr.flush()
+        except BrokenPipeError:
+            silence_broken_stderr()
+        _flush_stdio()
+        sys.exit(130)
+    except Exception as exc:
+        if (isinstance(exc, BrokenPipeError)
+                and exc.__context__ is None and exc.__cause__ is None
+                and stdio_pipe_broken()):
+            silence_broken_stdout()
+            silence_broken_stderr()
+            sys.exit(0)
+        _write_stderr(traceback.format_exc())
+        _flush_stdio()
+        sys.exit(1)
+
+
+def _dispatch(parser, args):
+    """Dispatch parsed CLI arguments to the selected subcommand."""
 
     if args.command == "defconfig":
         from .kconfig import cmd_defconfig
@@ -321,6 +404,10 @@ def main():
     elif args.command == "build":
         from .build import cmd_build
         cmd_build(args)
+
+    elif args.command == "all":
+        from .build import cmd_all
+        cmd_all(args)
 
     elif args.command == "buildroot":
         from .buildroot import cmd_buildroot

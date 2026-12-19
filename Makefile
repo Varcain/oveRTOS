@@ -67,7 +67,7 @@ $(VENV_STAMP): $(REQUIREMENTS) $(CLI_DIR)/pyproject.toml
 		echo "  Fedora:         sudo dnf install python3-libs"; \
 		exit 1; \
 	}; \
-	echo "=== Setting up Python virtual environment ==="; \
+	echo "=== Setting up Python virtual environment ===" >&2; \
 	version='import sys; print(sys.version_info[:2])'; \
 	if [ "$$("$(VENV_PYTHON)" -c "$$version" 2>/dev/null)" = "$$("$$python" -c "$$version")" ]; then \
 		"$$python" -m venv "$(VENV_DIR)"; \
@@ -144,21 +144,19 @@ zephyr-menuconfig: $(VENV_STAMP)
 
 .PHONY: download
 download: $(VENV_STAMP)
-	@$(OVE) download $(if $(filter 1,$(DRYRUN)),--dry-run)
+	@$(OVE) $(if $(filter 1,$(V)),-v) download $(if $(filter 1,$(DRYRUN)),--dry-run)
 
 .PHONY: configure
 configure: $(VENV_STAMP)
-	@$(OVE) configure $(if $(filter 1,$(DRYRUN)),--dry-run)
+	@$(OVE) $(if $(filter 1,$(V)),-v) configure $(if $(filter 1,$(DRYRUN)),--dry-run)
 
 .PHONY: build
 build: $(VENV_STAMP)
-	@$(OVE) build $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(DRYRUN)),--dry-run)
+	@$(OVE) $(if $(filter 1,$(V)),-v) build $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(DRYRUN)),--dry-run)
 
 .PHONY: all
 all: $(VENV_STAMP)
-	@$(OVE) download
-	@$(OVE) configure
-	@$(OVE) build $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(DRYRUN)),--dry-run)
+	@$(OVE) $(if $(filter 1,$(V)),-v) all $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(DRYRUN)),--dry-run)
 
 # Build all app configurations for a given board.rtos pair.
 # Usage: make allconfigs-qemu.freertos
@@ -576,6 +574,7 @@ help:
 	@echo "  run EXTRA=\"<args>\"      - Forward extra args to runner (e.g. QEMU flags)"
 	@echo ""
 	@echo "  Build flags:"
+	@echo "    V=1                   - Stream verbose build output (Buildroot uses brmake milestones)"
 	@echo "    DRYRUN=1              - Dry-run for download/configure/build"
 	@echo "    JSON=1                - Emit JSON summary for build/test/doctor"
 	@echo ""

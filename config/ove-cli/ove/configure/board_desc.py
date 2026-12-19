@@ -137,8 +137,16 @@ def _generate_board_desc_header(board):
                 size = con["rx_buffer_size"]
                 if size & (size - 1):
                     # Backends index the ring with a mask.
-                    print("Board YAML error: serial.console.rx_buffer_size "
-                          f"must be a power of two, not {size}")
+                    from ..ui import current_ui
+                    msg = (
+                        "Board YAML error: serial.console.rx_buffer_size "
+                        f"must be a power of two, not {size}"
+                    )
+                    ui = current_ui()
+                    if ui is not None:
+                        ui.error(msg)
+                    else:
+                        print(msg)
                     sys.exit(1)
                 lines.append(
                     f"#define OVE_SERIAL_CONSOLE_RX_BUFFER_SIZE "
@@ -197,15 +205,21 @@ def _generate_board_desc_header(board):
 
 def generate_board_desc(ws):
     """Generate board_desc.h from board.yaml if available."""
+    from ..ui import current_ui, rel_path
+
     board_dir = ws.board_dir
     if not board_dir:
-        return
+        return None
 
     board_yaml_path = os.path.join(board_dir, "board.yaml")
     if not os.path.isfile(board_yaml_path):
-        return
+        return None
 
-    print("=== Generating board descriptor ===")
+    ui = current_ui()
+    if ui is not None:
+        ui.set_task("Generating board descriptor")
+    else:
+        print("=== Generating board descriptor ===")
     with open(board_yaml_path) as f:
         board = yaml.safe_load(f)
 
@@ -219,7 +233,10 @@ def generate_board_desc(ws):
         try:
             jsonschema.validate(instance=board_clean, schema=schema)
         except jsonschema.ValidationError as e:
-            print(f"Board YAML validation error: {e.message}")
+            if ui is not None:
+                ui.error(f"Board YAML validation error: {e.message}")
+            else:
+                print(f"Board YAML validation error: {e.message}")
             sys.exit(1)
 
     header = _generate_board_desc_header(board)
@@ -227,4 +244,6 @@ def generate_board_desc(ws):
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     with open(output_path, "w") as f:
         f.write(header)
-    print(f"  Generated: {output_path}")
+    if ui is None:
+        print(f"  Generated: {rel_path(output_path, ws.ove_dir)}")
+    return output_path

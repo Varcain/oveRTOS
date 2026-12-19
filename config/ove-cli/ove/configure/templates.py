@@ -65,7 +65,13 @@ def render_template(env, template_name, output_path, config):
     try:
         template = env.get_template(template_name)
     except Exception as e:
-        print(f"Error loading template {template_name}: {e}")
+        from ..ui import current_ui
+        msg = f"Error loading template {template_name}: {e}"
+        ui = current_ui()
+        if ui is not None:
+            ui.error(msg)
+        else:
+            print(msg)
         sys.exit(1)
 
     content = template.render(config=config)
@@ -84,8 +90,16 @@ def guest_slots(text):
         m = re.fullmatch(r"(\d+)x(\d+)([KM])", token)
         size = int(m[2]) << (10 if m[3] == "K" else 20) if m else 0
         if not m or int(m[1]) < 1 or size < 32 or size & (size - 1):
-            print(f"Error: CONFIG_OVE_LINUX_GUEST_SLOTS: bad slot class '{token}'"
-                  " (want <count>x<size>K|M with a power-of-two size, e.g. 1x2M)")
+            from ..ui import current_ui
+            msg = (
+                f"Error: CONFIG_OVE_LINUX_GUEST_SLOTS: bad slot class '{token}'"
+                " (want <count>x<size>K|M with a power-of-two size, e.g. 1x2M)"
+            )
+            ui = current_ui()
+            if ui is not None:
+                ui.error(msg)
+            else:
+                print(msg)
             sys.exit(1)
         counts[size] = counts.get(size, 0) + int(m[1])
     if not counts:
@@ -164,30 +178,41 @@ def generate_configs(ws):
         if lv_conf:
             config["_LV_CONF_DIR"] = os.path.dirname(lv_conf)
 
-    # Always generate core config files
-    render_template(env, "ove_config.h.j2",
-                    os.path.join(output_dir, "ove_config.h"), config)
-    print(f"  Generated: {output_dir}/ove_config.h")
+    from ..ui import current_ui, rel_path
 
-    render_template(env, "ove_config.cmake.j2",
-                    os.path.join(output_dir, "ove_config.cmake"), config)
-    print(f"  Generated: {output_dir}/ove_config.cmake")
+    ui = current_ui()
+    generated: list[str] = []
+
+    def _emit(path: str, label: str | None = None) -> None:
+        generated.append(path)
+        if ui is None:
+            shown = label or rel_path(path, ws.ove_dir)
+            print(f"  Generated: {shown}")
+
+    # Always generate core config files
+    p_h = os.path.join(output_dir, "ove_config.h")
+    render_template(env, "ove_config.h.j2", p_h, config)
+    _emit(p_h)
+
+    p_cmake = os.path.join(output_dir, "ove_config.cmake")
+    render_template(env, "ove_config.cmake.j2", p_cmake, config)
+    _emit(p_cmake)
 
     # RTOS-specific config
     if get_bool(config, "CONFIG_OVE_RTOS_FREERTOS"):
-        render_template(env, "FreeRTOSConfig.h.j2",
-                        os.path.join(output_dir, "FreeRTOSConfig.h"), config)
-        print(f"  Generated: {output_dir}/FreeRTOSConfig.h")
+        p_rtos = os.path.join(output_dir, "FreeRTOSConfig.h")
+        render_template(env, "FreeRTOSConfig.h.j2", p_rtos, config)
+        _emit(p_rtos)
 
     elif get_bool(config, "CONFIG_OVE_RTOS_ZEPHYR"):
-        render_template(env, "prj.conf.j2",
-                        os.path.join(output_dir, "prj.conf"), config)
-        print(f"  Generated: {output_dir}/prj.conf")
+        p_rtos = os.path.join(output_dir, "prj.conf")
+        render_template(env, "prj.conf.j2", p_rtos, config)
+        _emit(p_rtos)
 
     elif get_bool(config, "CONFIG_OVE_RTOS_NUTTX"):
-        render_template(env, "nuttx_defconfig.j2",
-                        os.path.join(output_dir, "nuttx_defconfig"), config)
-        print(f"  Generated: {output_dir}/nuttx_defconfig")
+        p_rtos = os.path.join(output_dir, "nuttx_defconfig")
+        render_template(env, "nuttx_defconfig.j2", p_rtos, config)
+        _emit(p_rtos)
         # ove_sources.mk is no longer needed — NuttX uses CMake with
         # ove_config.cmake (OVE_BACKEND_SOURCES) like the other RTOSes.
 
@@ -208,10 +233,24 @@ def generate_configs(ws):
                      "--output-dir", gen_models_dir],
                     capture_output=True, text=True)
                 if result.returncode == 0:
-                    print(f"  Generated: {gen_models_dir}/ "
-                          f"({len(tflite_files)} models)")
+                    model_files = sorted(
+                        os.path.join(gen_models_dir, name)
+                        for name in os.listdir(gen_models_dir)
+                        if os.path.isfile(os.path.join(gen_models_dir, name))
+                    )
+                    generated.extend(model_files or [gen_models_dir])
+                    if ui is None:
+                        print(
+                            f"  Generated: {rel_path(gen_models_dir, ws.ove_dir)}/ "
+                            f"({len(tflite_files)} models)"
+                        )
                 else:
-                    print(f"  Warning: model conversion failed: "
-                          f"{result.stderr.strip()}")
+                    msg = f"model conversion failed: {result.stderr.strip()}"
+                    if ui is not None:
+                        ui.warn(msg)
+                    else:
+                        print(f"  Warning: {msg}")
 
-    print("Config generation complete.")
+    if ui is None:
+        print("Config generation complete.")
+    return generated

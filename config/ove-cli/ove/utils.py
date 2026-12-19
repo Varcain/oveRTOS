@@ -6,11 +6,15 @@
 
 """Shared CLI utilities."""
 
+import contextlib
 import hashlib
 import logging
 import os
+import signal
 import subprocess
 import sys
+import threading
+import time
 
 CARGO_CLIPPY_COMMAND = (
     "cargo", "clippy", "--all-targets", "--locked",
@@ -127,6 +131,121 @@ def nproc() -> int:
         return 1
 
 
+def _pgid_has_live_member(pgid: int) -> bool:
+    """Return True if *pgid* has any non-zombie member process."""
+    if os.path.isdir("/proc"):
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat") as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+                if fields[0] != "Z" and int(fields[2]) == pgid:
+                    return True
+            except (OSError, IndexError, ValueError):
+                continue
+        return False
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def terminate_process_group(proc: subprocess.Popen,
+                            timeout: float = 3.0) -> None:
+    """Terminate *proc* and its entire POSIX process group with escalation."""
+    pgid = proc.pid
+    if os.name == "posix":
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if proc.poll() is None:
+                proc.terminate()
+    elif proc.poll() is None:
+        proc.terminate()
+
+    deadline = time.monotonic() + timeout
+    if proc.poll() is None:
+        rem = max(0.0, deadline - time.monotonic())
+        try:
+            proc.wait(timeout=rem)
+        except subprocess.TimeoutExpired:
+            pass
+
+    if os.name == "posix":
+        while time.monotonic() < deadline and _pgid_has_live_member(pgid):
+            time.sleep(0.05)
+        if _pgid_has_live_member(pgid):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
+@contextlib.contextmanager
+def signal_guard():
+    """Defer SIGTERM and SIGINT until armed so detached children are owned.
+
+    Yields an ``arm()`` callable. Signals arriving before ``arm()`` (while
+    ``Popen`` is starting a detached session) are recorded and delivered as
+    soon as ``arm()`` runs inside the caller's ``try:`` block so
+    ``terminate_process_group()`` always owns the child.
+    """
+    if (
+        os.name != "posix"
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield lambda: None
+        return
+    prev_term = signal.getsignal(signal.SIGTERM)
+    prev_int = signal.getsignal(signal.SIGINT)
+    armed = False
+    pending: int | None = None
+    raised = False
+
+    def _deliver(signum: int) -> None:
+        nonlocal raised
+        if raised:
+            return
+        raised = True
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt()
+        raise SystemExit(128 + signum)
+
+    def _handler(signum, _frame):
+        nonlocal pending
+        if raised:
+            return
+        if not armed:
+            if pending is None:
+                pending = signum
+            return
+        _deliver(signum)
+
+    def _arm():
+        nonlocal armed
+        armed = True
+        if pending is not None and not raised:
+            _deliver(pending)
+
+    if prev_term is not signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, _handler)
+    if prev_int is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, _handler)
+    try:
+        yield _arm
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+
+
 def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
         check: bool = True, capture: bool = False,
         log_file=None) -> subprocess.CompletedProcess:
@@ -140,28 +259,146 @@ def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
         capture: If True, capture stdout/stderr
         log_file: If provided, stream output to terminal AND this file object
     """
-    if log_file:
-        log_file.write(f"$ {' '.join(cmd)}\n")
-        log_file.flush()
-        proc = subprocess.Popen(
-            cmd, env=env, cwd=cwd,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        for line in proc.stdout:
-            text = line.decode("utf-8", errors="replace")
-            sys.stdout.write(text)
-            log_file.write(text)
-        proc.wait()
-        log_file.write(f"# exit {proc.returncode}\n\n")
-        log_file.flush()
-        result = subprocess.CompletedProcess(cmd, proc.returncode)
+    import collections
+    from .ui import (AnsiStreamFilter, _write_stderr, current_ui, decode_stream_bytes,
+                     ensure_open_stdio_fds, silence_broken_stdout, write_stdout_safe)
+
+    ui = current_ui()
+    quiet_ui = ui is not None and ui.enabled and not ui.verbose
+    capture_ui = ui is not None and (quiet_ui or ui.json_mode or ui.quiet)
+    tail: collections.deque[str] = collections.deque(maxlen=25)
+    tail_filter = AnsiStreamFilter()
+    stdout_broken = False
+
+    if log_file or (ui is not None and not capture):
+        # The CLI substitutes /dev/null for missing stdout. Keep verbose
+        # diagnostics on stderr when there was no stdout at startup.
+        keep_stderr = not capture_ui and sys.__stdout__ is None
+        stderr_thread = None
+        log_lock = threading.Lock()
+        log_error = None
+
+        def write_log(text):
+            nonlocal log_error
+            with log_lock:
+                if log_error is None:
+                    try:
+                        log_file.write(text)
+                    except (OSError, UnicodeEncodeError) as exc:
+                        # Drain both pipes before reporting a failed log write.
+                        log_error = exc
+
+        def write_log_marker(text):
+            try:
+                if log_error is not None:
+                    raise log_error
+                log_file.write(text)
+                log_file.flush()
+            except BrokenPipeError as err:
+                # The CLI treats a broken terminal pipe as successful exit.
+                raise RuntimeError(f"build log write failed: {err}") from err
+
+        if log_file:
+            write_log_marker(f"$ {' '.join(cmd)}\n")
+
+        with signal_guard() as arm_signals:
+            ensure_open_stdio_fds()
+            with subprocess.Popen(
+                cmd, env=env, cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE if keep_stderr else subprocess.STDOUT,
+                start_new_session=(os.name == "posix"),
+            ) as proc:
+                try:
+                    if keep_stderr:
+                        def forward_stderr():
+                            forwarding = True
+                            for raw_line in proc.stderr:
+                                if forwarding or log_file:
+                                    text = decode_stream_bytes(raw_line)
+                                    if log_file:
+                                        write_log(text)
+                                    if forwarding:
+                                        forwarding = _write_stderr(text)
+
+                        stderr_thread = threading.Thread(target=forward_stderr, daemon=True)
+                        stderr_thread.start()
+                    arm_signals()
+                    for line in proc.stdout:
+                        text = decode_stream_bytes(line)
+                        if log_file:
+                            write_log(text)
+                        stripped = tail_filter.feed(text).rstrip()
+                        if stripped:
+                            tail.append(stripped)
+                        if not stdout_broken and (ui is None or ui.consume_line(text)):
+                            try:
+                                write_stdout_safe(text)
+                            except BrokenPipeError:
+                                stdout_broken = True
+                                silence_broken_stdout()
+                    proc.wait()
+                    if stderr_thread is not None and stderr_thread.ident is not None:
+                        stderr_thread.join()
+                except BaseException:
+                    terminate_process_group(proc)
+                    raise
+                finally:
+                    if stderr_thread is not None and stderr_thread.ident is not None:
+                        stderr_thread.join()
+                    if ui is not None:
+                        ui.reset_stream_filter()
+        if log_file:
+            write_log_marker(f"# exit {proc.returncode}\n\n")
+        captured_tail = "\n".join(tail) if (capture_ui and not check) else None
+        result = subprocess.CompletedProcess(
+            cmd, proc.returncode, stdout=captured_tail
+        )
     elif capture:
-        result = subprocess.run(cmd, env=env, cwd=cwd,
-                                capture_output=True, text=True)
+        with signal_guard() as arm_signals:
+            ensure_open_stdio_fds()
+            with subprocess.Popen(
+                cmd, env=env, cwd=cwd,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
+            ) as proc:
+                try:
+                    arm_signals()
+                    out, err = proc.communicate()
+                except BaseException:
+                    terminate_process_group(proc)
+                    raise
+        result = subprocess.CompletedProcess(
+            cmd, proc.returncode,
+            stdout=decode_stream_bytes(out), stderr=decode_stream_bytes(err),
+        )
     else:
-        result = subprocess.run(cmd, env=env, cwd=cwd)
+        with signal_guard() as arm_signals:
+            ensure_open_stdio_fds()
+            with subprocess.Popen(
+                cmd, env=env, cwd=cwd,
+                stdout=subprocess.DEVNULL if sys.stdout is None else None,
+                stderr=subprocess.DEVNULL if sys.stderr is None else None,
+                start_new_session=(os.name == "posix"),
+            ) as proc:
+                try:
+                    arm_signals()
+                    proc.wait()
+                except BaseException:
+                    terminate_process_group(proc)
+                    raise
+        result = subprocess.CompletedProcess(cmd, proc.returncode)
     if check and result.returncode != 0:
-        logger.error(f"command failed with exit code {result.returncode}")
-        logger.error(f"  command: {' '.join(cmd)}")
+        if capture_ui:
+            log_path = getattr(log_file, "name", None)
+            ui.fail_phase(
+                f"exit {result.returncode}",
+                tail=list(tail),
+                log_path=log_path,
+            )
+        else:
+            logger.error(f"command failed with exit code {result.returncode}")
+            logger.error(f"  command: {' '.join(cmd)}")
         sys.exit(result.returncode)
     return result
 

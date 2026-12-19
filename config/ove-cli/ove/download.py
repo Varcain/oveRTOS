@@ -24,12 +24,53 @@ import urllib.request
 
 from . import venv
 from .manifest import get_component, load_manifest, warn_if_dirty
-from .utils import hashed_dir, rev_hash, update_symlink, atomic_symlink
+from .ui import BuildUI, current_ui, sanitize_text, target_header, write_stdout_safe
+from .utils import hashed_dir, rev_hash, run as ove_run, update_symlink, atomic_symlink
 from .workspace import Workspace, get_bool, get_str
 
 logger = logging.getLogger("ove")
 
 ZEPHYR_SDK_TARGET = "arm-zephyr-eabi"
+
+_dl_tracker: list[tuple[str, str]] | None = None
+_dl_label = "Downloading"
+
+
+def _note_up_to_date(name: str) -> None:
+    ui = current_ui()
+    if ui is not None:
+        if _dl_tracker is not None:
+            _dl_tracker.append((name, "cached"))
+        ui.set_task(f"Checking {name}")
+        logger.debug(f"{name}: up to date")
+    else:
+        logger.info(f"{name}: up to date")
+
+
+def _note_fetching(name: str, detail: str) -> None:
+    global _dl_label
+    _dl_label = name
+    ui = current_ui()
+    if ui is not None:
+        ui.set_task(f"{name}: {detail}")
+        ui.note(f"{name}: {detail}")
+    else:
+        logger.info(f"{name}: {detail}")
+
+
+def _note_fetched(name: str) -> None:
+    ui = current_ui()
+    if ui is not None:
+        if _dl_tracker is not None:
+            _dl_tracker.append((name, "fetched"))
+        ui.set_task(f"{name}: done")
+    else:
+        logger.info(f"{name}: done")
+
+
+def _end_download_progress() -> None:
+    if current_ui() is None:
+        print()
 
 
 def _retry(fn, description, attempts=3, backoff=2):
@@ -48,10 +89,10 @@ def _retry(fn, description, attempts=3, backoff=2):
 def git_clone(url, tag, dest, name, submodules=None):
     """Clone a git repository to dest with shallow depth."""
     if os.path.isdir(dest):
-        logger.info(f"{name}: up to date")
+        _note_up_to_date(name)
         return True
 
-    logger.info(f"{name}: cloning (tag: {tag})...")
+    _note_fetching(name, f"cloning (tag: {tag})...")
     cmd = ["git", "clone", "--depth", "1", "--branch", tag, url, dest]
 
     def _do_clone():
@@ -67,7 +108,7 @@ def git_clone(url, tag, dest, name, submodules=None):
         return False
 
     if submodules:
-        logger.info(f"{name}: initializing submodules...")
+        _note_fetching(name, "initializing submodules...")
         cmd = ["git", "-C", dest, "submodule", "update",
                "--init", "--depth", "1"] + submodules
         ret = subprocess.run(cmd, capture_output=True, text=True)
@@ -76,27 +117,27 @@ def git_clone(url, tag, dest, name, submodules=None):
             logger.error(f"{ret.stderr}")
             return False
 
-    logger.info(f"{name}: done")
+    _note_fetched(name)
     return True
 
 
 def git_fetch_commit(url, sha, dest, name):
     """Fetch one commit of a git repository into dest with shallow depth."""
     if os.path.isdir(dest):
-        logger.info(f"{name}: up to date")
+        _note_up_to_date(name)
         return True
 
     # Concurrent first fetches in two workspaces share the .part name.
     with open(dest + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if os.path.isdir(dest):
-            logger.info(f"{name}: up to date")
+            _note_up_to_date(name)
             return True
         return _fetch_commit_locked(url, sha, dest, name)
 
 
 def _fetch_commit_locked(url, sha, dest, name):
-    logger.info(f"{name}: fetching (commit: {sha})...")
+    _note_fetching(name, f"fetching (commit: {sha[:12]})...")
     # Unlike git clone, init+fetch leaves a partial tree on failure.
     tmp = dest + ".part"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -117,7 +158,7 @@ def _fetch_commit_locked(url, sha, dest, name):
         logger.error(f"git fetch failed for {name}: {e}")
         return False
 
-    logger.info(f"{name}: done")
+    _note_fetched(name)
     return True
 
 
@@ -148,8 +189,12 @@ def _download_progress(block_count, block_size, total_size):
         pct = min(100, downloaded * 100 // total_size)
         mb_done = downloaded // (1024 * 1024)
         mb_total = total_size // (1024 * 1024)
-        print(f"\r  {mb_done}/{mb_total} MB ({pct}%)",
-              end="", flush=True)
+        ui = current_ui()
+        if ui is not None:
+            ui.set_task(f"{_dl_label}  {mb_done}/{mb_total} MB", pct=pct)
+        else:
+            print(f"\r  {mb_done}/{mb_total} MB ({pct}%)",
+                  end="", flush=True)
 
 
 def _write_toolchain_sentinel(extract_dir, toolchain_dir):
@@ -179,27 +224,26 @@ def download_toolchain(config, dl_dir, toolchains_dir, manifest=None):
 
     if os.path.isdir(toolchain_dir) and os.path.isfile(
             os.path.join(toolchain_dir, "bin", "arm-none-eabi-gcc")):
-        logger.info("Toolchain: up to date")
+        _note_up_to_date("Toolchain")
         _write_toolchain_sentinel(extract_dir, toolchain_dir)
         return True
 
     if not os.path.isfile(tarball_path):
-        logger.info(f"Toolchain: downloading {filename}...")
-        logger.info("(this may take several minutes for ~500 MB)")
+        _note_fetching("Toolchain", f"downloading {filename}...")
         try:
             _retry(
                 lambda: urllib.request.urlretrieve(url, tarball_path,
                                                    _download_progress),
                 "download toolchain")
-            print()
+            _end_download_progress()
         except Exception as e:
-            print()
+            _end_download_progress()
             logger.error(f"download failed: {e}")
             if os.path.isfile(tarball_path):
                 os.unlink(tarball_path)
             return False
 
-    logger.info("Toolchain: extracting...")
+    _note_fetching("Toolchain", "extracting...")
     os.makedirs(extract_dir, exist_ok=True)
     ret = subprocess.run(
         ["tar", "xf", tarball_path, "-C", extract_dir],
@@ -209,7 +253,7 @@ def download_toolchain(config, dl_dir, toolchains_dir, manifest=None):
         return False
 
     _write_toolchain_sentinel(extract_dir, toolchain_dir)
-    logger.info("Toolchain: ready")
+    _note_fetched("Toolchain")
     return True
 
 
@@ -402,7 +446,7 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
                                       ws_dl_dir)
         west_done_marker = os.path.join(zephyr_dir, ".west_update_done")
         if os.path.isfile(west_done_marker):
-            logger.info("Zephyr: workspace up to date")
+            _note_up_to_date("Zephyr")
             update_symlink(link, zephyr_dir)
             return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir)
 
@@ -411,7 +455,7 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
         # Run west init if not already initialized
         west_config = os.path.join(zephyr_dir, ".west")
         if not os.path.isdir(west_config):
-            logger.info(f"Zephyr: initializing west workspace (rev: {rev})...")
+            _note_fetching("Zephyr", f"initializing west workspace (rev: {rev})...")
             os.makedirs(zephyr_dir, exist_ok=True)
 
             init_branch = rev if '/' not in rev and len(rev) < 40 else "main"
@@ -431,7 +475,7 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
                     logger.error(f"git checkout {rev} failed: {ret.stderr}")
                     return False
         else:
-            logger.info("Zephyr: running west update...")
+            _note_fetching("Zephyr", "running west update...")
 
         # Always run west update if marker is missing
         ret = subprocess.run(
@@ -449,7 +493,7 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
             f.write(rev + "\n")
 
         update_symlink(link, zephyr_dir)
-        logger.info("Zephyr: workspace ready")
+        _note_fetched("Zephyr")
         return True
 
     elif get_bool(config, "CONFIG_ZEPHYR_SOURCE_LOCAL"):
@@ -580,9 +624,9 @@ def ensure_rust_target(config, dl_dir):
 
             missing = [t for t in targets if t not in installed_set]
             if not missing:
-                logger.info(f"Rust: targets {targets} already installed")
+                _note_up_to_date("Rust targets")
             else:
-                logger.info(f"Rust: adding targets {missing}...")
+                _note_fetching("Rust targets", f"adding {missing}...")
                 ret = subprocess.run(
                     [rustup, "target", "add"] + missing,
                     capture_output=True, text=True)
@@ -606,7 +650,7 @@ def ensure_rust_target(config, dl_dir):
                 if ret.returncode != 0:
                     logger.error(f"rustup target add failed: {ret.stderr}")
                     return False
-                logger.info("Rust: targets ready")
+                _note_fetched("Rust targets")
         else:
             logger.warning("rustup not found, cannot add target "
                   "automatically")
@@ -637,26 +681,26 @@ def download_zig_toolchain(config, dl_dir, toolchains_dir, manifest=None):
 
     if os.path.isdir(zig_dir) and os.path.isfile(
             os.path.join(zig_dir, "zig")):
-        logger.info("Zig: up to date")
+        _note_up_to_date("Zig")
         return True
 
     if not os.path.isfile(tarball_path):
         os.makedirs(dl_dir, exist_ok=True)
-        logger.info(f"Zig: downloading {filename}...")
+        _note_fetching("Zig", f"downloading {filename}...")
         try:
             _retry(
                 lambda: urllib.request.urlretrieve(url, tarball_path,
                                                    _download_progress),
                 "download Zig")
-            print()
+            _end_download_progress()
         except Exception as e:
-            print()
+            _end_download_progress()
             logger.error(f"download failed: {e}")
             if os.path.isfile(tarball_path):
                 os.unlink(tarball_path)
             return False
 
-    logger.info("Zig: extracting...")
+    _note_fetching("Zig", "extracting...")
     os.makedirs(toolchains_dir, exist_ok=True)
     ret = subprocess.run(
         ["tar", "xf", tarball_path, "-C", toolchains_dir],
@@ -665,7 +709,7 @@ def download_zig_toolchain(config, dl_dir, toolchains_dir, manifest=None):
         logger.error(f"extraction failed: {ret.stderr}")
         return False
 
-    logger.info("Zig: ready")
+    _note_fetched("Zig")
     return True
 
 
@@ -774,30 +818,30 @@ def download_zephyr_sdk(dl_dir, toolchains_dir, manifest=None):
     if (_zephyr_sdk_compiler(paths["sdk_dir"])
             and os.path.isfile(paths["cmake_config"])
             and os.path.isfile(paths["stamp"])):
-        logger.info(f"Zephyr SDK {paths['version']}: up to date")
+        _note_up_to_date(f"Zephyr SDK {paths['version']}")
         return paths["sdk_dir"]
 
     os.makedirs(dl_dir, exist_ok=True)
     os.makedirs(toolchains_dir, exist_ok=True)
 
     if not os.path.isfile(paths["tarball"]):
-        logger.info(f"Zephyr SDK {paths['version']}: downloading "
-                    f"{paths['filename']}...")
+        _note_fetching(f"Zephyr SDK {paths['version']}",
+                       f"downloading {paths['filename']}...")
         try:
             _retry(
                 lambda: urllib.request.urlretrieve(
                     paths["url"], paths["tarball"], _download_progress),
                 "download Zephyr SDK")
-            print()
+            _end_download_progress()
         except Exception as e:
-            print()
+            _end_download_progress()
             logger.error(f"Zephyr SDK download failed: {e}")
             if os.path.isfile(paths["tarball"]):
                 os.unlink(paths["tarball"])
             return None
 
     if not os.path.isdir(paths["sdk_dir"]):
-        logger.info(f"Zephyr SDK {paths['version']}: extracting...")
+        _note_fetching(f"Zephyr SDK {paths['version']}", "extracting...")
         ret = subprocess.run(
             ["tar", "xf", paths["tarball"], "-C", toolchains_dir],
             capture_output=True, text=True)
@@ -809,7 +853,7 @@ def download_zephyr_sdk(dl_dir, toolchains_dir, manifest=None):
             and os.path.isfile(paths["cmake_config"])):
         with open(paths["stamp"], "w") as f:
             f.write(paths["version"] + "\n")
-        logger.info(f"Zephyr SDK {paths['version']}: ready")
+        _note_fetched(f"Zephyr SDK {paths['version']}")
         return paths["sdk_dir"]
 
     if not os.path.isfile(paths["setup"]):
@@ -817,8 +861,8 @@ def download_zephyr_sdk(dl_dir, toolchains_dir, manifest=None):
         return None
 
     if not _zephyr_sdk_compiler(paths["sdk_dir"]):
-        logger.info(f"Zephyr SDK {paths['version']}: setting up "
-                    f"{ZEPHYR_SDK_TARGET}...")
+        _note_fetching(f"Zephyr SDK {paths['version']}",
+                       f"setting up {ZEPHYR_SDK_TARGET}...")
         ret = subprocess.run(
             [paths["setup"], "-t", ZEPHYR_SDK_TARGET],
             cwd=paths["sdk_dir"], capture_output=True, text=True)
@@ -843,7 +887,7 @@ def download_zephyr_sdk(dl_dir, toolchains_dir, manifest=None):
     with open(paths["stamp"], "w") as f:
         f.write(paths["version"] + "\n")
 
-    logger.info(f"Zephyr SDK {paths['version']}: ready")
+    _note_fetched(f"Zephyr SDK {paths['version']}")
     return paths["sdk_dir"]
 
 
@@ -872,7 +916,7 @@ def download_renode(dl_dir, tools_dir, manifest=None):
     extract_dir = os.path.join(renode_root, f"renode_{version}_portable")
     launcher = os.path.join(extract_dir, "renode")
     if os.path.isfile(launcher):
-        logger.info(f"Renode {version}: up to date")
+        _note_up_to_date(f"Renode {version}")
         return launcher
 
     os.makedirs(dl_dir, exist_ok=True)
@@ -882,21 +926,21 @@ def download_renode(dl_dir, tools_dir, manifest=None):
     tarball = os.path.join(dl_dir, filename)
 
     if not os.path.isfile(tarball):
-        logger.info(f"Renode {version}: downloading from {url}")
+        _note_fetching(f"Renode {version}", f"downloading {filename}...")
         try:
             _retry(
                 lambda: urllib.request.urlretrieve(url, tarball,
                                                    _download_progress),
                 "download renode")
-            print()
+            _end_download_progress()
         except Exception as e:  # noqa: BLE001
-            print()
+            _end_download_progress()
             logger.warning(f"Renode download failed: {e}")
             if os.path.isfile(tarball):
                 os.unlink(tarball)
             return None
 
-    logger.info(f"Renode {version}: extracting...")
+    _note_fetching(f"Renode {version}", "extracting...")
     ret = subprocess.run(["tar", "xzf", tarball, "-C", renode_root],
                          capture_output=True, text=True)
     if ret.returncode != 0:
@@ -908,7 +952,7 @@ def download_renode(dl_dir, tools_dir, manifest=None):
             f"Renode: extraction completed but launcher not found at {launcher}")
         return None
 
-    logger.info(f"Renode {version}: ready at {launcher}")
+    _note_fetched(f"Renode {version}")
     return launcher
 
 
@@ -997,21 +1041,22 @@ def build_qemu(ove_dir, dl_dir, tools_dir, kind, manifest=None):
 
     out_dir = qemu_dir(ove_dir, tools_dir, kind, manifest)
     if qemu_ready(out_dir, kind):
-        logger.info(f"QEMU-{kind} {version}: up to date")
+        _note_up_to_date(f"QEMU-{kind} {version}")
         return out_dir
 
     os.makedirs(dl_dir, exist_ok=True)
     tarball = os.path.join(dl_dir, url.rsplit("/", 1)[-1])
     if not os.path.isfile(tarball):
-        logger.info(f"QEMU-{kind} {version}: downloading from {url}")
+        _note_fetching(f"QEMU-{kind} {version}",
+                       f"downloading {os.path.basename(tarball)}...")
         try:
             _retry(
                 lambda: urllib.request.urlretrieve(url, tarball,
                                                    _download_progress),
                 "download qemu")
-            print()
+            _end_download_progress()
         except Exception as e:  # noqa: BLE001
-            print()
+            _end_download_progress()
             logger.warning(f"QEMU download failed: {e}")
             if os.path.isfile(tarball):
                 os.unlink(tarball)
@@ -1026,16 +1071,21 @@ def build_qemu(ove_dir, dl_dir, tools_dir, kind, manifest=None):
     work_dir = os.path.join(tools_dir, _QEMU_KINDS[kind][1], "work")
     hint = (" (this takes several minutes; the container image is cached "
             "afterwards)" if kind == "wasm" else "")
-    logger.info(f"QEMU-{kind} {version}: building{hint}")
-    ret = subprocess.run([script, tarball, work_dir, out_dir])
+    _note_fetching(f"QEMU-{kind} {version}", f"building{hint}")
+    cmd = [script, tarball, work_dir, out_dir]
+    ret = (ove_run(cmd, check=False) if current_ui() is not None
+           else subprocess.run(cmd))
     if ret.returncode != 0 or not qemu_ready(out_dir, kind):
-        logger.warning(f"QEMU-{kind} build failed")
+        raw_out = getattr(ret, "stdout", None) or ""
+        clean_out = sanitize_text(raw_out)
+        detail = f":\n{clean_out}" if clean_out else ""
+        logger.warning(f"QEMU-{kind} build failed{detail}")
         # Leave nothing that a later qemu_ready() could take for a build.
         shutil.rmtree(out_dir, ignore_errors=True)
         return None
 
     shutil.rmtree(work_dir, ignore_errors=True)
-    logger.info(f"QEMU-{kind} {version}: ready at {out_dir}")
+    _note_fetched(f"QEMU-{kind} {version}")
     return out_dir
 
 
@@ -1068,8 +1118,9 @@ def download_tflm(config, dl_dir, ws_dl_dir=None, manifest=None):
     # TFLM uses a commit hash, not a tag — can't shallow clone.
     # Do a full clone then checkout the specific commit.
     ok = True
+    fetched = False
     if not os.path.isdir(dest):
-        logger.info(f"TFLM: cloning ({tflm_rev[:12]})...")
+        _note_fetching("TFLM", f"cloning ({tflm_rev[:12]})...")
         ret = subprocess.run(
             ["git", "clone", tflm_url, dest],
             capture_output=True, text=True)
@@ -1083,8 +1134,7 @@ def download_tflm(config, dl_dir, ws_dl_dir=None, manifest=None):
             logger.error(f"TFLM checkout {tflm_rev[:12]} failed: {ret.stderr}")
             return False
         logger.debug(f"TFLM: checked out {tflm_rev[:12]}")
-    else:
-        logger.info("TFLM: up to date")
+        fetched = True
 
     if os.path.isdir(dest):
         update_symlink(link, dest)
@@ -1094,7 +1144,7 @@ def download_tflm(config, dl_dir, ws_dl_dir=None, manifest=None):
         downloads_dir = os.path.join(
             dest, "tensorflow", "lite", "micro", "tools", "make", "downloads")
         if not os.path.isdir(os.path.join(downloads_dir, "flatbuffers")):
-            logger.info("TFLM: downloading third-party dependencies...")
+            _note_fetching("TFLM", "downloading third-party dependencies...")
             ret = subprocess.run(
                 ["make", "-f",
                  "tensorflow/lite/micro/tools/make/Makefile",
@@ -1104,12 +1154,34 @@ def download_tflm(config, dl_dir, ws_dl_dir=None, manifest=None):
                 logger.error(f"TFLM third-party download failed: {ret.stderr}")
                 ok = False
             else:
-                logger.info("TFLM: third-party dependencies ready")
+                fetched = True
+    if ok:
+        if fetched:
+            _note_fetched("TFLM")
+        else:
+            _note_up_to_date("TFLM")
     return ok
+
+
+def _download_summary(records: list[tuple[str, str]]) -> str:
+    """Summarize tracked source checks for the Download checklist row."""
+    fetched = [n for n, st in records if st == "fetched"]
+    cached = [n for n, st in records if st == "cached"]
+    if fetched and cached:
+        return f"{len(fetched)} downloaded, {len(cached)} up to date"
+    if fetched:
+        noun = "source" if len(fetched) == 1 else "sources"
+        return f"{len(fetched)} {noun} downloaded"
+    if cached:
+        noun = "source" if len(cached) == 1 else "sources"
+        return f"{len(cached)} {noun} up to date"
+    return "up to date"
 
 
 def download_all(ws):
     """Download all sources based on current .config."""
+    global _dl_tracker
+
     ws.require_config()
     manifest = load_manifest(ws.ove_dir)
     warn_if_dirty(ws.ove_dir)
@@ -1118,101 +1190,123 @@ def download_all(ws):
     os.makedirs(ws.ws_dl_dir, exist_ok=True)
     os.makedirs(ws.build_dir, exist_ok=True)
 
-    logger.info("Downloading sources...")
+    ui = current_ui()
+    if ui is not None:
+        ui.start_phase("Download", "checking sources")
+    else:
+        logger.info("Downloading sources...")
+
     ok = True
-
-    if get_bool(config, "CONFIG_OVE_TOOLCHAIN_DOWNLOAD"):
-        ok = download_toolchain(config, ws.dl_dir, ws.toolchains_dir,
-                                manifest=manifest) and ok
-        # Create workspace toolchain symlink
-        if os.path.isfile(os.path.join(ws.toolchains_dir, "path.txt")):
-            with open(os.path.join(ws.toolchains_dir, "path.txt")) as f:
-                tc_path = f.read().strip()
-            tc_name = os.path.basename(tc_path)
-            tc_link = os.path.join(ws.workspace_dir, "toolchain")
-            rel = os.path.relpath(
-                os.path.join(ws.toolchains_dir, tc_name),
-                ws.workspace_dir)
-            atomic_symlink(rel, tc_link)
-
-    if get_bool(config, "CONFIG_OVE_RTOS_FREERTOS"):
-        ok = download_freertos(config, ws.dl_dir, ws.build_dir,
-                               ws.ws_dl_dir, manifest=manifest) and ok
-    elif get_bool(config, "CONFIG_OVE_RTOS_ZEPHYR"):
-        ok = download_zephyr_sdk(ws.dl_dir, ws.toolchains_dir,
-                                 manifest=manifest) is not None and ok
-        ok = download_zephyr(config, ws.dl_dir, ws.build_dir,
-                             ws.ws_dl_dir, ws.ove_dir,
-                             manifest=manifest) and ok
-    elif get_bool(config, "CONFIG_OVE_RTOS_NUTTX"):
-        ok = download_nuttx(config, ws.dl_dir, ws.build_dir,
-                            ws.ws_dl_dir, manifest=manifest) and ok
-
-    # The Linux personality rootfs builds the same way on every RTOS. Its
-    # lvbench package needs LVGL even when the RTOS sources are local.
-    if get_bool(config, "CONFIG_OVE_LINUX"):
-        ok = download_lvgl(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
-        ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
-
-    if get_bool(config, "CONFIG_OVE_INFER"):
-        ok = download_tflm(config, ws.dl_dir, ws.ws_dl_dir,
-                           manifest=manifest) and ok
-
-    # lwIP for FreeRTOS networking
-    if (get_bool(config, "CONFIG_OVE_NET") and
-            get_bool(config, "CONFIG_OVE_RTOS_FREERTOS")):
-        lwip_url = get_component(manifest, "libraries", "lwip", "url")
-        lwip_ver = get_component(manifest, "libraries", "lwip", "version")
-        if lwip_url and lwip_ver:
-            dest, link, glink = hashed_dir(ws.dl_dir, "lwip",
-                                           lwip_ver, ws.ws_dl_dir)
-            ok = git_clone(lwip_url, lwip_ver, dest, "lwIP") and ok
-            if os.path.isdir(dest):
-                update_symlink(link, dest)
-                if glink:
-                    update_symlink(glink, dest)
-
-    # mbedTLS for TLS support
-    if get_bool(config, "CONFIG_OVE_NET_TLS"):
-        mbed_url = get_component(manifest, "libraries", "mbedtls", "url")
-        mbed_ver = get_component(manifest, "libraries", "mbedtls", "version")
-        if mbed_url and mbed_ver:
-            dest, link, glink = hashed_dir(ws.dl_dir, "mbedtls",
-                                           mbed_ver, ws.ws_dl_dir)
-            ok = git_clone(mbed_url, mbed_ver, dest, "mbedTLS") and ok
-            if os.path.isdir(dest):
-                update_symlink(link, dest)
-                if glink:
-                    update_symlink(glink, dest)
-
-    # ETL (Embedded Template Library) — header-only fixed-capacity
-    # containers for C++ apps.  Header-only, no build, no link.  Always
-    # pulled in when the app language is C++ regardless of RTOS backend.
-    if get_bool(config, "CONFIG_OVE_APP_LANG_CXX"):
-        etl_url = get_component(manifest, "libraries", "etl", "url")
-        etl_ver = get_component(manifest, "libraries", "etl", "version")
-        if etl_url and etl_ver:
-            dest, link, glink = hashed_dir(ws.dl_dir, "etl",
-                                           etl_ver, ws.ws_dl_dir)
-            ok = git_clone(etl_url, etl_ver, dest, "ETL") and ok
-            if os.path.isdir(dest):
-                update_symlink(link, dest)
-                if glink:
-                    update_symlink(glink, dest)
-
-    if get_bool(config, "CONFIG_OVE_APP_LANG_RUST"):
-        ok = ensure_rust_target(config, ws.dl_dir) and ok
-
-    if get_bool(config, "CONFIG_OVE_APP_LANG_ZIG"):
-        ok = download_zig_toolchain(config, ws.dl_dir,
-                                    ws.toolchains_dir,
+    prev_tracker = _dl_tracker
+    _dl_tracker = []
+    try:
+        if get_bool(config, "CONFIG_OVE_TOOLCHAIN_DOWNLOAD"):
+            ok = download_toolchain(config, ws.dl_dir, ws.toolchains_dir,
                                     manifest=manifest) and ok
+            # Create workspace toolchain symlink
+            if os.path.isfile(os.path.join(ws.toolchains_dir, "path.txt")):
+                with open(os.path.join(ws.toolchains_dir, "path.txt")) as f:
+                    tc_path = f.read().strip()
+                tc_name = os.path.basename(tc_path)
+                tc_link = os.path.join(ws.workspace_dir, "toolchain")
+                rel = os.path.relpath(
+                    os.path.join(ws.toolchains_dir, tc_name),
+                    ws.workspace_dir)
+                atomic_symlink(rel, tc_link)
+
+        lvgl_checked = False
+        if get_bool(config, "CONFIG_OVE_RTOS_FREERTOS"):
+            ok = download_freertos(config, ws.dl_dir, ws.build_dir,
+                                   ws.ws_dl_dir, manifest=manifest) and ok
+            lvgl_checked = True
+        elif get_bool(config, "CONFIG_OVE_RTOS_ZEPHYR"):
+            ok = download_zephyr_sdk(ws.dl_dir, ws.toolchains_dir,
+                                     manifest=manifest) is not None and ok
+            ok = download_zephyr(config, ws.dl_dir, ws.build_dir,
+                                 ws.ws_dl_dir, ws.ove_dir,
+                                 manifest=manifest) and ok
+            lvgl_checked = get_bool(config, "CONFIG_ZEPHYR_SOURCE_WEST")
+        elif get_bool(config, "CONFIG_OVE_RTOS_NUTTX"):
+            ok = download_nuttx(config, ws.dl_dir, ws.build_dir,
+                                ws.ws_dl_dir, manifest=manifest) and ok
+            lvgl_checked = get_bool(config, "CONFIG_NUTTX_SOURCE_GIT")
+
+        # The Linux personality rootfs builds the same way on every RTOS. Its
+        # lvbench package needs LVGL even when the RTOS sources are local.
+        if get_bool(config, "CONFIG_OVE_LINUX"):
+            if not lvgl_checked:
+                ok = download_lvgl(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
+            ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
+
+        if get_bool(config, "CONFIG_OVE_INFER"):
+            ok = download_tflm(config, ws.dl_dir, ws.ws_dl_dir,
+                               manifest=manifest) and ok
+
+        # lwIP for FreeRTOS networking
+        if (get_bool(config, "CONFIG_OVE_NET") and
+                get_bool(config, "CONFIG_OVE_RTOS_FREERTOS")):
+            lwip_url = get_component(manifest, "libraries", "lwip", "url")
+            lwip_ver = get_component(manifest, "libraries", "lwip", "version")
+            if lwip_url and lwip_ver:
+                dest, link, glink = hashed_dir(ws.dl_dir, "lwip",
+                                               lwip_ver, ws.ws_dl_dir)
+                ok = git_clone(lwip_url, lwip_ver, dest, "lwIP") and ok
+                if os.path.isdir(dest):
+                    update_symlink(link, dest)
+                    if glink:
+                        update_symlink(glink, dest)
+
+        # mbedTLS for TLS support
+        if get_bool(config, "CONFIG_OVE_NET_TLS"):
+            mbed_url = get_component(manifest, "libraries", "mbedtls", "url")
+            mbed_ver = get_component(manifest, "libraries", "mbedtls", "version")
+            if mbed_url and mbed_ver:
+                dest, link, glink = hashed_dir(ws.dl_dir, "mbedtls",
+                                               mbed_ver, ws.ws_dl_dir)
+                ok = git_clone(mbed_url, mbed_ver, dest, "mbedTLS") and ok
+                if os.path.isdir(dest):
+                    update_symlink(link, dest)
+                    if glink:
+                        update_symlink(glink, dest)
+
+        # ETL (Embedded Template Library) — header-only fixed-capacity
+        # containers for C++ apps.  Header-only, no build, no link.  Always
+        # pulled in when the app language is C++ regardless of RTOS backend.
+        if get_bool(config, "CONFIG_OVE_APP_LANG_CXX"):
+            etl_url = get_component(manifest, "libraries", "etl", "url")
+            etl_ver = get_component(manifest, "libraries", "etl", "version")
+            if etl_url and etl_ver:
+                dest, link, glink = hashed_dir(ws.dl_dir, "etl",
+                                               etl_ver, ws.ws_dl_dir)
+                ok = git_clone(etl_url, etl_ver, dest, "ETL") and ok
+                if os.path.isdir(dest):
+                    update_symlink(link, dest)
+                    if glink:
+                        update_symlink(glink, dest)
+
+        if get_bool(config, "CONFIG_OVE_APP_LANG_RUST"):
+            ok = ensure_rust_target(config, ws.dl_dir) and ok
+
+        if get_bool(config, "CONFIG_OVE_APP_LANG_ZIG"):
+            ok = download_zig_toolchain(config, ws.dl_dir,
+                                        ws.toolchains_dir,
+                                        manifest=manifest) and ok
+
+        records = list(_dl_tracker)
+    finally:
+        _dl_tracker = prev_tracker
 
     if not ok:
-        logger.error("Some downloads failed.")
+        if ui is not None:
+            ui.fail_phase("some downloads failed")
+        else:
+            logger.error("Some downloads failed.")
         sys.exit(1)
 
-    logger.info("All downloads complete.")
+    if ui is not None:
+        ui.finish_phase(_download_summary(records))
+    else:
+        logger.info("All downloads complete.")
 
 
 def cmd_download(args):
@@ -1220,6 +1314,8 @@ def cmd_download(args):
     ws = Workspace()
     if getattr(args, "dry_run", False):
         ws.require_config()
+        if getattr(args, "quiet", False):
+            return
         wanted = []
         if get_bool(ws.config, "CONFIG_OVE_RTOS_FREERTOS"):
             wanted += ["FreeRTOS-Kernel", "STM32CubeF7", "lvgl"]
@@ -1234,11 +1330,21 @@ def cmd_download(args):
             wanted += ["lwip", "mbedtls"]
         if get_bool(ws.config, "CONFIG_OVE_LINUX"):
             wanted += [n for n in ("lvgl", "buildroot") if n not in wanted]
-        print(f"[dry-run] would download into {ws.ws_dl_dir}")
+        write_stdout_safe(f"[dry-run] would download into {sanitize_text(ws.ws_dl_dir)}\n")
         for name in wanted:
-            print(f"[dry-run]   {name}")
+            write_stdout_safe(f"[dry-run]   {sanitize_text(name)}\n")
         return
-    download_all(ws)
+    ws.require_config()
+    title, tags = target_header(ws)
+    with BuildUI(
+        ["Download"],
+        title=title,
+        tags=tags,
+        verbose=getattr(args, "verbose", False),
+        quiet=getattr(args, "quiet", False),
+        ove_dir=ws.ove_dir,
+    ):
+        download_all(ws)
 
 
 def cmd_ensure_toolchain(args):

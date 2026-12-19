@@ -16,6 +16,8 @@ import subprocess
 import sys
 
 from . import venv
+from .ui import (BuildUI, current_ui, format_size, rel_path, sanitize_text,
+                 silence_broken_stdout, target_header, write_stdout_safe)
 from .utils import run, nproc, apply_defconfig_overlay, atomic_symlink
 from .board_yaml import nuttx_board_config, rtos_entry, zephyr_board as yaml_zephyr_board
 from .workspace import Workspace, get_bool
@@ -526,8 +528,14 @@ def build_freertos(ws, *, cmake_source=None, extra_cmake_args=()):
     cmake_args.extend(extra_cmake_args)
     cmake_args.append(cmake_source or board_dir)
 
-    logger.info("Building FreeRTOS firmware")
+    ui = current_ui()
+    if ui is not None:
+        ui.set_task("Configuring FreeRTOS (CMake)")
+    else:
+        logger.info("Building FreeRTOS firmware")
     run(cmake_args, env=env, cwd=fw_build, log_file=ws.build_log)
+    if ui is not None:
+        ui.set_task("Compiling FreeRTOS")
     run([cmake, "--build", fw_build, f"-j{nproc()}"], env=env,
         log_file=ws.build_log)
 
@@ -588,7 +596,11 @@ def build_zephyr(ws):
         logger.error(f"no rtos.zephyr.board in {ws.board_name}/board.yaml")
         sys.exit(1)
 
-    logger.info("Building Zephyr firmware")
+    ui = current_ui()
+    if ui is not None:
+        ui.set_task("Configuring Zephyr (west)")
+    else:
+        logger.info("Building Zephyr firmware")
     west_args = [
         west, "build", "--cmake-only",
         "-b", zephyr_board,
@@ -611,6 +623,8 @@ def build_zephyr(ws):
     dot_config = os.path.join(fw_build, "zephyr", ".config")
     if conf_file:
         _check_config_landed("Zephyr", [conf_file], dot_config)
+    if ui is not None:
+        ui.set_task("Compiling Zephyr")
     run([west, "build", "-d", fw_build], env=env, log_file=ws.build_log)
 
     # Copy images
@@ -762,8 +776,12 @@ def build_nuttx(ws):
     """Build NuttX firmware via CMake."""
     cmake = _find_cmake()
     env = ws.toolchain_env()
+    ui = current_ui()
 
-    logger.info("Building NuttX firmware")
+    if ui is not None:
+        ui.set_task("Preparing NuttX source tree")
+    else:
+        logger.info("Building NuttX firmware")
 
     nuttx_src, apps_src = _setup_nuttx_build_tree(ws, env,
                                                    log_file=ws.build_log)
@@ -821,6 +839,8 @@ def build_nuttx(ws):
         cmake, ws, nuttx_src, apps_src, nuttx_board_cfg, defconfig_path)
 
     logger.debug(f"CMake configure: {' '.join(cmake_args)}")
+    if ui is not None:
+        ui.set_task("Configuring NuttX (CMake)")
     run(cmake_args, env=env, cwd=nuttx_src, log_file=ws.build_log)
     _check_config_landed(
         "NuttX",
@@ -828,6 +848,8 @@ def build_nuttx(ws):
         os.path.join(cmake_build, ".config"))
 
     # Build
+    if ui is not None:
+        ui.set_task("Compiling NuttX")
     run([cmake, "--build", os.path.abspath(cmake_build), f"-j{nproc()}"],
         env=env, log_file=ws.build_log)
 
@@ -1104,7 +1126,8 @@ def _assemble_web_bundle(ws):
         f.write('DIR="$(cd "$(dirname "$0")" && pwd)"\n')
         f.write('exec "$DIR/serve/run.sh" "$@"\n')
     os.chmod(run_script, 0o755)
-    logger.info(f"Web bundle: {serve_dir}/")
+    if current_ui() is None:
+        logger.info(f"Web bundle: {serve_dir}/")
 
 
 def _personality_web_config(ws, machine, serve_dir):
@@ -1237,7 +1260,8 @@ def _check_generated_current(ws):
         return
     with open(sentinel) as f:
         recorded = f.read().strip()
-    if hash_file(ws.config_path) != recorded:
+    cfg_path = getattr(ws, "workspace_config_path", ws.config_path)
+    if hash_file(cfg_path) != recorded:
         logger.error(
             ".config has changed since the last 'ove configure'. generated/ "
             "still holds the previous configuration and this build would "
@@ -1287,6 +1311,29 @@ def _stage_linux_rootfs(ws, build_rootfs=False):
                        f"'ove buildroot' (make buildroot)")
 
 
+_RTOS_LABELS = {
+    "freertos": "FreeRTOS",
+    "zephyr": "Zephyr",
+    "nuttx": "NuttX",
+}
+
+
+def build_phases(ws, *, include_download: bool = False,
+                 include_configure: bool = False) -> list[str]:
+    """Return the ordered checklist phase names for *ws*."""
+    phases: list[str] = []
+    if include_download:
+        phases.append("Download")
+    if include_configure:
+        phases.append("Configure")
+    if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+        phases.append("Linux Rootfs")
+    phases.append("Firmware")
+    if get_bool(ws.config, "CONFIG_OVE_SIM_WEB"):
+        phases.append("Web Bundle")
+    return phases
+
+
 def build(ws):
     """Auto-detect RTOS and build."""
     from .manifest import warn_if_dirty
@@ -1301,8 +1348,19 @@ def build(ws):
 
     _preflight_check(ws)
     _check_generated_current(ws)
+    ui = current_ui()
+
     if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+        if ui is not None:
+            ui.start_phase("Linux Rootfs", "staging rootfs")
         _stage_linux_rootfs(ws, build_rootfs=True)
+        if ui is not None:
+            rootfs = os.path.join(ws.build_dir, "rootfs.cpio")
+            if os.path.isfile(rootfs):
+                size = format_size(os.path.getsize(rootfs))
+                ui.finish_phase(f"rootfs.cpio ({size})")
+            else:
+                ui.finish_phase("rootfs.cpio not found")
 
     dispatch = {
         "freertos": build_freertos,
@@ -1320,21 +1378,48 @@ def build(ws):
 
     _write_build_id_header(ws)
 
+    rtos_label = _RTOS_LABELS.get(rtos, rtos)
+    if ui is not None:
+        ui.start_phase("Firmware", rtos_label)
+
     log_path = os.path.join(ws.workspace_dir, "build.log")
     with ws.open_build_log(log_path):
         builder(ws)
     _link_compile_commands(ws)
+
+    if ui is not None:
+        ui.finish_phase(rtos_label)
+
     if get_bool(ws.config, "CONFIG_OVE_SIM_WEB"):
+        if ui is not None:
+            ui.start_phase("Web Bundle", "packaging browser bundle")
         _assemble_web_bundle(ws)
+        if ui is not None:
+            serve_rel = rel_path(
+                os.path.join(ws.workspace_dir, "serve"), ws.ove_dir)
+            ui.finish_phase(f"{serve_rel}/")
 
     # Record what was just built, after the artifacts exist so their hashes are
     # the ones 'ove flash' will check.
     from . import image_id
     ident = image_id.write(ws)
 
-    logger.info("Build complete")
-    logger.info(f"Firmware: {ws.images_dir}/")
-    logger.info(f"Build ID: {ident['build_id']}")
+    if ui is not None:
+        artifacts: list[str] = []
+        for name in ("firmware.elf", "firmware.bin"):
+            path = os.path.join(ws.images_dir, name)
+            if os.path.isfile(path):
+                artifacts.append(f"{name} {format_size(os.path.getsize(path))}")
+        meta = [
+            ("Build ID", ident["build_id"]),
+            ("Firmware", f"{rel_path(ws.images_dir, ws.ove_dir)}/"),
+            ("Log", rel_path(log_path, ws.ove_dir)),
+        ]
+        ui.print_summary(artifacts, meta=meta)
+    else:
+        logger.info("Build complete")
+        logger.info(f"Firmware: {ws.images_dir}/")
+        logger.info(f"Build ID: {ident['build_id']}")
 
 
 def _link_compile_commands(ws):
@@ -1366,42 +1451,151 @@ def _link_compile_commands(ws):
         logger.debug(f"compile_commands.json symlink skipped: {e}")
 
 
-def cmd_build(args):
-    """CLI entry point for 'ove build'."""
-    import json
+def _emit_json(payload):
+    """Write a JSON payload to stdout and flush, tolerating a closed pipe."""
+    if sys.stdout is None:
+        return
+    try:
+        json.dump(payload, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        silence_broken_stdout()
+
+
+def _run_dry_run_json(ws, *, include_phases=False):
+    """Emit --dry-run --json output, reporting ok=false on config errors."""
+    try:
+        ws.require_config()
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "rtos": ws.rtos,
+            "board": ws.board_name,
+            "workspace": ws.workspace_dir,
+            "images_dir": ws.images_dir,
+        }
+        if include_phases:
+            payload["phases"] = build_phases(
+                ws, include_download=True, include_configure=True)
+    except Exception:
+        payload = {
+            "ok": False,
+            "dry_run": True,
+            "rtos": None,
+            "board": None,
+            "workspace": ws.workspace_dir,
+            "images_dir": ws.images_base_dir,
+        }
+        if include_phases:
+            payload["phases"] = []
+        _emit_json(payload)
+        raise
+    _emit_json(payload)
+
+
+def _run_build_with_json(ws, args, runner, *, phases_fn):
+    """Run *runner(ws)* inside BuildUI and optionally emit the --json payload."""
     import time
 
-    ws = Workspace()
-    if getattr(args, "dry_run", False):
-        ws.require_config()
-        print(f"[dry-run] would build {ws.rtos} firmware for "
-              f"board={ws.board_name} app={os.path.basename(ws.app_dir or '')}")
-        print(f"[dry-run] workspace:     {ws.workspace_dir}")
-        print(f"[dry-run] build dir:     {ws.build_dir}")
-        print(f"[dry-run] images dir:    {ws.images_dir}")
-        if ws.toolchain_dir:
-            print(f"[dry-run] toolchain dir: {ws.toolchain_dir}")
-        return
+    json_mode = getattr(args, "json", False)
     start = time.time()
-    ok = True
+    ok = False
     try:
-        build(ws)
+        ws.require_config()
+        title, tags = target_header(ws)
+        phases = phases_fn(ws)
+        with BuildUI(
+            phases,
+            title=title,
+            tags=tags,
+            verbose=getattr(args, "verbose", False),
+            quiet=getattr(args, "quiet", False),
+            json_mode=json_mode,
+            ove_dir=ws.ove_dir,
+        ):
+            runner(ws)
+        ok = True
     except SystemExit as e:
-        ok = (e.code == 0)
+        ok = e.code in (0, None)
         raise
     finally:
-        if getattr(args, "json", False):
+        if json_mode:
             elapsed = round(time.time() - start, 2)
-            firmware = os.path.join(ws.images_dir, "firmware.elf")
+            try:
+                rtos = ws.rtos
+                board = ws.board_name
+                images_dir = ws.images_dir
+            except Exception:
+                rtos = None
+                board = None
+                images_dir = ws.images_base_dir
+            firmware = os.path.join(images_dir, "firmware.elf")
             payload = {
                 "ok": ok,
-                "rtos": ws.rtos,
-                "board": ws.board_name,
+                "rtos": rtos,
+                "board": board,
                 "workspace": ws.workspace_dir,
                 "elapsed_s": elapsed,
                 "firmware": firmware if os.path.isfile(firmware) else None,
                 "firmware_bytes": (os.path.getsize(firmware)
                                    if os.path.isfile(firmware) else None),
             }
-            json.dump(payload, sys.stdout, indent=2)
-            print()
+            _emit_json(payload)
+
+
+def cmd_build(args):
+    """CLI entry point for 'ove build'."""
+    ws = Workspace()
+    if getattr(args, "dry_run", False):
+        if getattr(args, "json", False):
+            _run_dry_run_json(ws, include_phases=False)
+            return
+        ws.require_config()
+        if getattr(args, "quiet", False):
+            return
+        app = os.path.basename(ws.app_dir or "")
+        write_stdout_safe(
+            f"[dry-run] would build {sanitize_text(ws.rtos)} firmware for "
+            f"board={sanitize_text(ws.board_name)} app={sanitize_text(app)}\n"
+            f"[dry-run] workspace:     {sanitize_text(ws.workspace_dir)}\n"
+            f"[dry-run] build dir:     {sanitize_text(ws.build_dir)}\n"
+            f"[dry-run] images dir:    {sanitize_text(ws.images_dir)}\n"
+        )
+        if ws.toolchain_dir:
+            write_stdout_safe(f"[dry-run] toolchain dir: {sanitize_text(ws.toolchain_dir)}\n")
+        return
+    _run_build_with_json(ws, args, build, phases_fn=build_phases)
+
+
+def cmd_all(args):
+    """CLI entry point for 'ove all' (download + configure + build)."""
+    from .configure import cmd_configure, configure_all
+    from .download import cmd_download, download_all
+
+    ws = Workspace()
+    if getattr(args, "dry_run", False):
+        if getattr(args, "json", False):
+            _run_dry_run_json(ws, include_phases=True)
+            return
+        cmd_download(args)
+        cmd_configure(args)
+        cmd_build(args)
+        return
+
+    def _run_pipeline(workspace):
+        download_all(workspace)
+        configure_all(workspace)
+        ui = current_ui()
+        if ui is not None:
+            ui.set_remaining_phases(build_phases(
+                workspace, include_download=True, include_configure=True))
+        build(workspace)
+
+    _run_build_with_json(
+        ws,
+        args,
+        _run_pipeline,
+        phases_fn=lambda w: build_phases(
+            w, include_download=True, include_configure=True),
+    )

@@ -36,17 +36,54 @@ __all__ = [
 
 def configure_all(ws):
     """Run full configuration: board desc + app sources + template generation."""
+    from ..ui import current_ui, rel_path
+
+    if hasattr(ws, "reload_config"):
+        ws.reload_config()
     ws.require_config()
+    rendered_sha = getattr(ws, "config_sha256", None)
     ws.ensure_dirs()
-    generate_board_desc(ws)
-    generate_app_sources(ws)
-    print("=== Generating configuration ===")
-    generate_configs(ws)
-    _emit_cmake_user_presets(ws)
-    _record_generated_config(ws)
+    _invalidate_generated_config(ws)
+    ui = current_ui()
+    if ui is not None:
+        ui.start_phase("Configure", "generating files")
+
+    generated: list[str] = []
+    board_path = generate_board_desc(ws)
+    if board_path:
+        generated.append(board_path)
+    app_paths = generate_app_sources(ws)
+    if app_paths:
+        generated.extend(app_paths)
+    if ui is None:
+        print("=== Generating configuration ===")
+    else:
+        ui.set_task("Rendering templates")
+    tmpl_paths = generate_configs(ws)
+    if tmpl_paths:
+        generated.extend(tmpl_paths)
+    preset_path = _emit_cmake_user_presets(ws)
+    if preset_path:
+        generated.append(preset_path)
+    _record_generated_config(ws, expected_sha=rendered_sha)
+
+    if ui is not None:
+        if ui.verbose:
+            for p in generated:
+                ui.note(f"generated {rel_path(p, ws.ove_dir)}")
+        noun = "file" if len(generated) == 1 else "files"
+        ui.finish_phase(f"{len(generated)} {noun} generated")
 
 
-def _record_generated_config(ws):
+def _invalidate_generated_config(ws):
+    """Mark generated/ incomplete before modifying any generated files."""
+    os.makedirs(ws.workspace_dir, exist_ok=True)
+    path = os.path.join(ws.workspace_dir, CONFIG_SENTINEL)
+    with open(path, "w") as f:
+        f.write("incomplete\n")
+
+
+def _record_generated_config(ws, expected_sha=None):
     """Stamp which .config the files in generated/ were rendered from.
 
     Nothing re-runs configure automatically, and a generated header left over
@@ -58,11 +95,21 @@ def _record_generated_config(ws):
     between workspaces, so its timestamp does not advance monotonically and an
     older-but-different config would compare as current.
     """
+    import logging
+    import sys
     from ..utils import hash_file
 
+    cfg_path = getattr(ws, "workspace_config_path", ws.config_path)
+    on_disk = hash_file(cfg_path)
+    if expected_sha is not None and on_disk != expected_sha:
+        logging.getLogger("ove").error(
+            ".config changed while 'ove configure' was rendering; "
+            "re-run 'ove configure'.")
+        sys.exit(1)
+    stamp = expected_sha or on_disk
     path = os.path.join(ws.workspace_dir, CONFIG_SENTINEL)
     with open(path, "w") as f:
-        f.write(hash_file(ws.config_path) + "\n")
+        f.write(stamp + "\n")
 
 
 def _emit_cmake_user_presets(ws):
@@ -123,22 +170,31 @@ def _emit_cmake_user_presets(ws):
             "configurePreset": preset_name,
         }],
     }
+    from ..ui import current_ui, rel_path
+
     out = os.path.join(ws.ove_dir, "CMakeUserPresets.json")
     with open(out, "w") as f:
         json.dump(presets, f, indent=2)
         f.write("\n")
-    print(f"  Generated: {out}")
+    if current_ui() is None:
+        print(f"  Generated: {rel_path(out, ws.ove_dir)}")
+    return out
 
 
 def cmd_configure(args):
     """CLI entry point for 'ove configure'."""
-    import os
+    from ..ui import BuildUI, sanitize_text, target_header, write_stdout_safe
     from ..workspace import Workspace
+
     ws = Workspace()
     if getattr(args, "dry_run", False):
         ws.require_config()
-        print(f"[dry-run] would generate config for {ws.rtos}")
-        print(f"[dry-run] gen dir:    {ws.gen_dir}")
+        if getattr(args, "quiet", False):
+            return
+        write_stdout_safe(
+            f"[dry-run] would generate config for {sanitize_text(ws.rtos)}\n"
+            f"[dry-run] gen dir:    {sanitize_text(ws.gen_dir)}\n"
+        )
         targets = ["ove_config.h", "ove_config.cmake"]
         if ws.rtos == "freertos":
             targets.append("FreeRTOSConfig.h")
@@ -146,11 +202,22 @@ def cmd_configure(args):
             targets.append("prj.conf")
         elif ws.rtos == "nuttx":
             targets.append("nuttx_defconfig")
-        for t in targets:
-            print(f"[dry-run]   -> {os.path.join(ws.gen_dir, t)}")
         if ws.app_dir:
-            print(f"[dry-run]   -> {os.path.join(ws.gen_dir, 'app_sources.cmake')}")
+            targets.append("app_sources.cmake")
         if ws.board_dir:
-            print(f"[dry-run]   -> {os.path.join(ws.gen_dir, 'board_desc.h')}")
+            targets.append("board_desc.h")
+        for target in targets:
+            path = os.path.join(ws.gen_dir, target)
+            write_stdout_safe(f"[dry-run]   -> {sanitize_text(path)}\n")
         return
-    configure_all(ws)
+    ws.require_config()
+    title, tags = target_header(ws)
+    with BuildUI(
+        ["Configure"],
+        title=title,
+        tags=tags,
+        verbose=getattr(args, "verbose", False),
+        quiet=getattr(args, "quiet", False),
+        ove_dir=ws.ove_dir,
+    ):
+        configure_all(ws)
