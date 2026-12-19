@@ -19,6 +19,7 @@ ove = "ove.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["ove", "ove.*"]
 
 [tool.ruff]
 extend = "../../ruff.toml"

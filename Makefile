@@ -76,7 +76,7 @@ $(VENV_STAMP): $(REQUIREMENTS) $(CLI_DIR)/pyproject.toml
 	fi
 	@$(VENV_PIP) install --quiet --upgrade pip
 	@$(VENV_PIP) install --quiet -r $(REQUIREMENTS)
-	@$(VENV_PIP) install --quiet -e $(CLI_DIR)
+	@PYTHONWARNINGS="$${PYTHONWARNINGS:+$$PYTHONWARNINGS,}ignore:Editable installation.:UserWarning:setuptools.command.editable_wheel" $(VENV_PIP) install --quiet -e $(CLI_DIR)
 	@touch $@
 
 .PHONY: setup
