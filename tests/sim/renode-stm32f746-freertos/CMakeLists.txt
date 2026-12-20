@@ -223,6 +223,7 @@ target_include_directories(ove_lwip PUBLIC
 target_include_directories(ove_lwip PRIVATE
     ${FREERTOS_SRC}/include
     ${FREERTOS_PORT}
+    ${FREERTOS_BACKEND}/include
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${OVE_INCLUDE}
 )
