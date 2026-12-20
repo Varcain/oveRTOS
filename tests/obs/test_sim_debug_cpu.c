@@ -63,11 +63,19 @@ int ove_sim_plugin_register(const struct ove_sim_plugin_ops *ops, void *ctx, con
 	return 1;
 }
 
+#ifdef OVE_HEAP_THREAD
 int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entry, void *arg,
 		      ove_prio_t prio, size_t stack_size)
 {
 	return OVE_OK;
 }
+#else
+int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const char *name,
+		    ove_thread_fn entry, void *arg, ove_prio_t prio, size_t stack_size, void *stack)
+{
+	return OVE_OK;
+}
+#endif
 
 void ove_thread_sleep_ms(uint32_t ms)
 {
