@@ -79,10 +79,11 @@ def main():
     for entry in entries:
         label = entry["name"]
         pattern = entry["pattern"]
+        patterns = [pattern] if isinstance(pattern, str) else pattern
         allowed = entry["allowed_calls"]
         matches = [
             (address, size, symbol) for address, size, symbol in symbols
-            if fnmatchcase(symbol, pattern)
+            if any(fnmatchcase(symbol, glob) for glob in patterns)
         ]
         if not matches:
             print(f"{label}: FAIL: NOT FOUND (pattern={pattern})")

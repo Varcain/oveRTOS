@@ -6,6 +6,8 @@
 #
 # Callee allowlists for the nightly STM32F746 FreeRTOS heap audit.
 # Symbol and callee patterns are case-sensitive globs.
+# A symbol pattern can be one glob or a list of alternatives.
+# The audit checks every symbol matching any alternative.
 # Missing wrappers and unexpected callees fail the audit.
 
 stm32f746_freertos_benchmark_c:
@@ -29,22 +31,29 @@ stm32f746_freertos_benchmark_cpp:
 
 stm32f746_freertos_benchmark_rust:
   symbols:
+    # Match both legacy and v0 Rust symbol mangling.
     # The scoped sync and queue APIs check execution context.
     - name: "Rust MUTEX_LOCK_UNLOCK::__run_tramp (ARM)"
-      pattern: '_ZN*MUTEX_LOCK_UNLOCK11__run_tramp17h*E'
+      pattern:
+        - '_ZN*MUTEX_LOCK_UNLOCK11__run_tramp17h*E'
+        - '_RNvNvCs*_14benchmark_rust17MUTEX_LOCK_UNLOCK11___run_tramp'
       allowed_calls:
         - ove_sync_context
         - ove_mutex_lock
         - ove_is_in_isr
         - ove_mutex_unlock
     - name: "Rust SEM_TAKE_GIVE::__run_tramp (ARM)"
-      pattern: '_ZN*SEM_TAKE_GIVE11__run_tramp17h*E'
+      pattern:
+        - '_ZN*SEM_TAKE_GIVE11__run_tramp17h*E'
+        - '_RNvNvCs*_14benchmark_rust13SEM_TAKE_GIVE11___run_tramp'
       allowed_calls:
         - ove_sync_context
         - ove_sem_take
         - ove_sem_give
     - name: "Rust EVENT_SIGNAL_WAIT::__run_tramp (ARM)"
-      pattern: '_ZN*EVENT_SIGNAL_WAIT11__run_tramp17h*E'
+      pattern:
+        - '_ZN*EVENT_SIGNAL_WAIT11__run_tramp17h*E'
+        - '_RNvNvCs*_14benchmark_rust17EVENT_SIGNAL_WAIT11___run_tramp'
       allowed_calls:
         - ove_sync_context
         - ove_event_wait
@@ -52,7 +61,9 @@ stm32f746_freertos_benchmark_rust:
         - ove_event_signal_from_isr
         - ove_event_signal
     - name: "Rust QUEUE_SEND_RECEIVE::__run_tramp (ARM)"
-      pattern: '_ZN*QUEUE_SEND_RECEIVE11__run_tramp17h*E'
+      pattern:
+        - '_ZN*QUEUE_SEND_RECEIVE11__run_tramp17h*E'
+        - '_RNvNvCs*_14benchmark_rust18QUEUE_SEND_RECEIVE11___run_tramp'
       allowed_calls:
         - ove_sync_context
         - ove_queue_send
