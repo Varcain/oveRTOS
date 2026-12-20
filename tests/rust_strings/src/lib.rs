@@ -99,6 +99,11 @@ mod tests {
             header.push(b[0]);
         }
         assert!(header.starts_with(b"HTTP/1.1 101"));
+        // The 101 can arrive before WS_OPEN. Wait for a pong before broadcasting.
+        socket.write_all(&[0x89, 0x80, 1, 2, 3, 4]).unwrap();
+        let mut pong = [0; 2];
+        socket.read_exact(&mut pong).unwrap();
+        assert_eq!(pong, [0x8a, 0]);
         assert_eq!(
             http::ws::broadcast("/rust-ws\0tail", b"bad"),
             Err(Error::InvalidParam)
