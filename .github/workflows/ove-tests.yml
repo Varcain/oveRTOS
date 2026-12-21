@@ -30,7 +30,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             python3 python3-venv cmake build-essential lcov \
             clang-format clang-tidy libclang-dev
 
@@ -81,7 +81,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+        run: .github/install-ubuntu-packages.sh cmake build-essential
 
       - name: Run tests
         run: make test-stub
@@ -105,7 +105,7 @@ jobs:
         with:
           submodules: true
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential python3-venv
+        run: .github/install-ubuntu-packages.sh cmake build-essential python3-venv
       - name: Run one model per primitive family
         run: |
           timeout --signal=INT --kill-after=30 300 make test-sync-contracts
@@ -123,7 +123,7 @@ jobs:
         with:
           submodules: true
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential python3-venv
+        run: .github/install-ubuntu-packages.sh cmake build-essential python3-venv
       - name: Run the remaining ordinary and sanitizer models
         run: |
           timeout --signal=INT --kill-after=30 300 make test-sync-condvar
@@ -156,7 +156,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+        run: .github/install-ubuntu-packages.sh cmake build-essential
 
       - name: Run tests under sanitizers
         run: make test-stub-sanitize
@@ -182,7 +182,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential clang
+        run: .github/install-ubuntu-packages.sh cmake build-essential clang
 
       - name: Run tests under MSan
         run: make test-stub-msan
@@ -205,7 +205,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+        run: .github/install-ubuntu-packages.sh cmake build-essential
 
       - name: Run tests under TSan
         run: make test-stub-tsan
@@ -227,7 +227,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+        run: .github/install-ubuntu-packages.sh cmake build-essential
 
       - name: Run tests
         run: make test-cpp
@@ -256,7 +256,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+        run: .github/install-ubuntu-packages.sh cmake build-essential
 
       - name: Run tests under sanitizers
         run: make test-cpp-sanitize
@@ -285,7 +285,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
+        run: .github/install-ubuntu-packages.sh cmake build-essential
 
       - name: Run C++ tests under TSan
         run: make test-cpp-tsan
@@ -307,7 +307,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential libclang-dev
+        run: .github/install-ubuntu-packages.sh cmake build-essential libclang-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -345,7 +345,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential libclang-dev xz-utils
+        run: .github/install-ubuntu-packages.sh cmake build-essential libclang-dev xz-utils
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -448,7 +448,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential xz-utils
+        run: .github/install-ubuntu-packages.sh cmake build-essential xz-utils
 
       - name: Run tests
         run: make test-zig
@@ -474,7 +474,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential xz-utils
+        run: .github/install-ubuntu-packages.sh cmake build-essential xz-utils
 
       - name: Run tests in -ODebug
         run: make test-zig-debug
@@ -502,7 +502,7 @@ jobs:
       # (Rust stub build + bindgen), and the Zig toolchain (fetched by the
       # target itself). The compile probes use the manifest-pinned LVGL headers.
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential libclang-dev xz-utils
+        run: .github/install-ubuntu-packages.sh cmake build-essential libclang-dev xz-utils
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -539,7 +539,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y cmake build-essential \
+          .github/install-ubuntu-packages.sh cmake build-essential \
             gperf genromfs xxd python3-pip python3-venv
 
       - name: Run tests
@@ -563,7 +563,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y cmake build-essential meson ninja-build \
+          .github/install-ubuntu-packages.sh cmake build-essential meson ninja-build \
             python3-pip python3-venv device-tree-compiler gperf ccache dfu-util \
             wget xz-utils file
 
@@ -607,7 +607,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build libclang-dev
 
       - name: Compute toolchain cache hash
@@ -650,7 +650,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential libicu74 meson ninja-build
 
       - name: Compute toolchain cache hash
@@ -697,7 +697,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build \
             gperf genromfs xxd python3-pip python3-venv
 
@@ -734,7 +734,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential meson ninja-build qemu-system-arm \
             python3-pip python3-venv device-tree-compiler gperf ccache dfu-util \
             wget xz-utils file
@@ -780,7 +780,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build libclang-dev
 
       - name: Install Rust for SPI executor stack tests
@@ -853,7 +853,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build \
             gperf genromfs xxd python3-pip python3-venv
 
@@ -915,7 +915,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential meson ninja-build qemu-system-arm \
             python3-pip python3-venv device-tree-compiler gperf ccache dfu-util \
             wget xz-utils file

@@ -19,7 +19,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential lcov
+        run: .github/install-ubuntu-packages.sh cmake build-essential lcov
 
       - name: Run coverage
         run: make test-stub-coverage
@@ -39,7 +39,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential lcov
+        run: .github/install-ubuntu-packages.sh cmake build-essential lcov
 
       - name: Run coverage
         run: make test-cpp-coverage
@@ -59,7 +59,7 @@ jobs:
           submodules: true
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential libclang-dev lcov
+        run: .github/install-ubuntu-packages.sh cmake build-essential libclang-dev lcov
 
       - name: Install Rust
         # rust-src is required by rust-toolchain.toml and must be installed
@@ -92,7 +92,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
+          .github/install-ubuntu-packages.sh \
             cmake build-essential qemu-system-arm gcc-arm-none-eabi libnewlib-arm-none-eabi meson ninja-build lcov
 
       - name: Compute toolchain cache hash
@@ -133,7 +133,7 @@ jobs:
           submodules: true
 
       - name: Install lcov
-        run: sudo apt-get update && sudo apt-get install -y lcov
+        run: .github/install-ubuntu-packages.sh lcov
 
       - uses: actions/download-artifact@v4
         with:
