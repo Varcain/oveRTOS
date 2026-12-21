@@ -101,13 +101,39 @@ static void test_time_now_steady_ns_monotonic(void **state)
 	}
 }
 
-#if defined(CONFIG_OVE_ASYNC) && (defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__))
-#define OVE_TEST_SYSTICK_MASKED 1
-/* With interrupts masked the SysTick handler cannot run. The clock must
- * count the first reload it has missed and may stand still on later ones,
- * but must not step back. Spin masked for about 25 ms: two reloads even at
- * a 10 ms tick. */
+#ifdef CONFIG_OVE_ASYNC
+static bool sample_ns_monotonic(uint64_t *last, uint32_t count)
+{
+	bool monotonic = true;
+	for (uint32_t i = 0; i < count; i++) {
+		uint64_t now;
+		ove_time_get_ns(&now);
+		if (now < *last)
+			monotonic = false;
+		*last = now;
+	}
+	return monotonic;
+}
+
+/* A tick-only clock may stand still while interrupts are masked. */
 static void test_time_ns_monotonic_irq_locked(void **state)
+{
+	(void)state;
+	uint64_t last;
+	ove_irq_key_t key = ove_irq_lock();
+	ove_time_get_ns(&last);
+	bool monotonic = sample_ns_monotonic(&last, 16);
+	ove_irq_unlock(key);
+	assert_true(monotonic);
+}
+
+#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__)
+#include "ove_cortexm_systick.h"
+#define OVE_TEST_SYSTICK_MASKED 1
+
+/* Spin masked for about 25 ms to span multiple periodic reloads.
+ * A tickless timer may advance without reloading. */
+static void test_time_systick_progress_irq_locked(void **state)
 {
 	(void)state;
 	uint64_t t0, now;
@@ -124,21 +150,30 @@ static void test_time_ns_monotonic_irq_locked(void **state)
 	}
 
 	for (int round = 0; round < 5; round++) {
-		test_msleep(1);
-		bool monotonic = true;
-		ove_irq_key_t key = ove_irq_lock();
-		ove_time_get_ns(&t0);
-		uint64_t prev = t0;
-		for (uint32_t i = 0; i < 25u * per_ms; i++) {
-			ove_time_get_ns(&now);
-			monotonic = monotonic && now >= prev;
-			prev = now;
+		/* Only one missed reload may be counted. Start early in the
+		 * down-counter period with no reload pending through t0. */
+		ove_irq_key_t key;
+		for (int attempt = 1;; attempt++) {
+			test_msleep(1);
+			key = ove_irq_lock();
+			uint32_t load = OVE_SYST_RVR;
+			uint32_t before = OVE_SYST_CVR;
+			ove_time_get_ns(&t0);
+			uint32_t after = OVE_SYST_CVR;
+			if (after <= before && after > load / 2 &&
+			    !(OVE_SCB_ICSR & OVE_SCB_ICSR_PENDSTSET))
+				break;
+			ove_irq_unlock(key);
+			assert_true(attempt < 10);
 		}
+		uint64_t last = t0;
+		bool monotonic = sample_ns_monotonic(&last, 25u * per_ms);
 		ove_irq_unlock(key);
 		assert_true(monotonic);
-		assert_true(prev - t0 >= OVE_MS(1));
+		assert_true(last - t0 >= OVE_MS(1));
 	}
 }
+#endif
 #endif
 
 /* ── runner ──────────────────────────────────────────────────────────── */
@@ -153,8 +188,11 @@ int test_time_run(void)
 		cmocka_unit_test(test_time_passage),
 		cmocka_unit_test(test_time_duration_helpers),
 		cmocka_unit_test(test_time_now_steady_ns_monotonic),
-#ifdef OVE_TEST_SYSTICK_MASKED
+#ifdef CONFIG_OVE_ASYNC
 		cmocka_unit_test(test_time_ns_monotonic_irq_locked),
+#endif
+#ifdef OVE_TEST_SYSTICK_MASKED
+		cmocka_unit_test(test_time_systick_progress_irq_locked),
 #endif
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
