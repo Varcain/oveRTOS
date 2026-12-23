@@ -81,6 +81,23 @@ def _pin_size(cols=100, lines=24):
     )
 
 
+def _replay_tty(raw: str) -> str:
+    """Replay ANSI cursor-up + clear-to-EOS sequences into final visible lines."""
+    screen: list[str] = []
+    pos = 0
+    clear_re = re.compile(r"\x1b\[(\d+)A\r\x1b\[J")
+    while pos < len(raw):
+        m = clear_re.search(raw, pos)
+        chunk = raw[pos:m.start()] if m else raw[pos:]
+        if chunk:
+            screen.extend(ui.strip_ansi(chunk).splitlines())
+        if not m:
+            break
+        del screen[-int(m.group(1)):]
+        pos = m.end()
+    return "\n".join(screen)
+
+
 class ProgressParserTest(unittest.TestCase):
     def test_cmake_percentage(self):
         p = ui.parse_progress_line(
@@ -1468,7 +1485,191 @@ with ui.BuildUI(["Firmware"]):
             self.assertIn(f"src/f{i}.c:{i}: warning: unused v{i}", rendered)
         self.assertIn("✓ Download", rendered)
         self.assertIn("✓ Firmware", rendered)
+        self.assertNotIn("● Download", rendered)
+        self.assertNotIn("● Firmware", rendered)
         self.assertIn("(10 warnings)", rendered)
+
+    def test_tty_notes_and_warnings_keep_spinner_and_single_phase_row(self):
+        buf = _FakeTTY()
+        long_warn = (
+            "./confdata.c:762:35: warning: assignment discards 'const' "
+            "qualifier from pointer target type [-Wdiscarded-qualifiers]"
+        )
+        with _pin_size(100, 24), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
+            with ui.BuildUI(
+                ["Download", "Configure", "Linux Rootfs", "Firmware"],
+                title="qemu-mps2-an500 / freertos / linux_interop",
+                stream=buf,
+            ) as u:
+                u.start_phase("Download", "checking sources")
+                u.note("Toolchain: extracting...")
+                self.assertFalse(u._header_committed)
+                u.finish_phase("1 downloaded, 5 up to date")
+
+                u.start_phase("Configure", "generating files")
+                u.finish_phase("6 files generated")
+
+                u.start_phase("Linux Rootfs", "staging rootfs")
+                u.warn(long_warn)
+                self.assertFalse(u._header_committed)
+                frames: list[str] = []
+                with u._lock:
+                    for _ in range(3):
+                        u._spin_idx = (u._spin_idx + 1) % len(u._g["spinner"])
+                        before = buf.tell()
+                        u._render_live(force=True)
+                        frames.append(ui.strip_ansi(buf.getvalue()[before:]))
+                self.assertEqual(len(set(frames)), 3)
+                for frame in frames:
+                    self.assertNotIn("● Linux Rootfs", frame)
+                    self.assertIn("Linux Rootfs", frame)
+                u.finish_phase("rootfs.cpio (15.8 MiB)")
+
+                u.start_phase("Firmware", "FreeRTOS")
+                u.warn("app/main.c:7: warning: unused x")
+                u.fail_phase("exit 2", tail=["fatal error"])
+
+        rendered = _replay_tty(buf.getvalue())
+        self.assertEqual(rendered.count("Download"), 1)
+        self.assertEqual(rendered.count("Linux Rootfs"), 1)
+        self.assertEqual(rendered.count("Firmware"), 1)
+        self.assertNotIn("● Download", rendered)
+        self.assertNotIn("● Linux Rootfs", rendered)
+        self.assertNotIn("● Firmware", rendered)
+        self.assertIn("✓ Download", rendered)
+        self.assertIn("└─ Toolchain: extracting...", rendered)
+        self.assertIn("✓ Linux Rootfs", rendered)
+        self.assertIn(long_warn, rendered)
+        self.assertIn("✗ Firmware", rendered)
+        self.assertIn("app/main.c:7: warning: unused x", rendered)
+
+    def test_tty_live_events_bounded_to_terminal_height_and_narrow_flush(self):
+        buf = _FakeTTY()
+        with _pin_size(80, 10), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
+            with ui.BuildUI(["Firmware"], stream=buf) as u:
+                u.start_phase("Firmware", "FreeRTOS")
+                for i in range(12):
+                    u.warn(f"src/w{i}.c:{i}: warning: w{i}")
+                    self.assertLess(u._live_lines, 10)
+                self.assertIn("(+8 earlier)", ui.strip_ansi(buf.getvalue()))
+                with u._lock:
+                    before_finish = buf.tell()
+                    u.finish_phase("FreeRTOS")
+        flushed = ui.strip_ansi(buf.getvalue()[before_finish:])
+        for i in range(12):
+            self.assertIn(f"src/w{i}.c:{i}: warning: w{i}", flushed)
+
+        buf2 = _FakeTTY()
+        cols = [90]
+        with mock.patch(
+            "ove.ui.shutil.get_terminal_size",
+            side_effect=lambda *a, **kw: os.terminal_size((cols[0], 24)),
+        ), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
+            with ui.BuildUI(["Linux Rootfs"], stream=buf2) as u:
+                u.start_phase("Linux Rootfs", "staging rootfs")
+                u.warn("confdata.c:1: warning: early")
+                with u._lock:
+                    cols[0] = 12
+                    before_narrow = buf2.tell()
+                u.consume_line(">>> busybox Building\n")
+                u.finish_phase("rootfs.cpio")
+        narrow_out = ui.strip_ansi(buf2.getvalue()[before_narrow:])
+        self.assertEqual(narrow_out.count("confdata.c:1: warning: early"), 1)
+        self.assertIn("busybox Building", narrow_out)
+
+    def test_tty_flushes_live_events_on_clean_exit_close_and_start_phase(self):
+        # Clean __exit__() and direct close() retain live warnings and pending
+        # multiline CMake warnings in the final replayed screen.
+        for use_ctx in (True, False):
+            with self.subTest(use_ctx=use_ctx):
+                buf = _FakeTTY()
+                with _pin_size(80, 24), mock.patch.dict(
+                    os.environ, _clean_tty_env(), clear=True
+                ):
+                    u = ui.BuildUI(["Firmware"], stream=buf)
+                    if use_ctx:
+                        with u:
+                            u.start_phase("Firmware", "FreeRTOS")
+                            u.warn("src/a.c:1: warning: unused a")
+                            u.consume_line("CMake Warning at CMakeLists.txt:9 (message):\n")
+                            u.consume_line("  missing foo\n")
+                            u.consume_line("  set -DFOO=1\n")
+                    else:
+                        u.start_phase("Firmware", "FreeRTOS")
+                        u.warn("src/a.c:1: warning: unused a")
+                        u.consume_line("CMake Warning at CMakeLists.txt:9 (message):\n")
+                        u.consume_line("  missing foo\n")
+                        u.consume_line("  set -DFOO=1\n")
+                        u.close()
+                rendered = _replay_tty(buf.getvalue())
+                self.assertIn("● Firmware", rendered)
+                self.assertIn("src/a.c:1: warning: unused a", rendered)
+                self.assertIn("CMake (CMakeLists.txt:9 (message)): missing foo", rendered)
+                self.assertIn("set -DFOO=1", rendered)
+
+        # start_phase() while a previous phase is active flushes its live
+        # warnings and pending CMake warning before starting the next phase.
+        buf = _FakeTTY()
+        with _pin_size(80, 24), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
+            with ui.BuildUI(["Download", "Firmware"], stream=buf) as u:
+                u.start_phase("Download", "fetching")
+                u.warn("dl.c:2: warning: dl issue")
+                u.consume_line("CMake Warning at dl.cmake:4 (message):\n")
+                u.consume_line("  dl line 1\n")
+                u.consume_line("  dl line 2\n")
+                u.start_phase("Firmware", "FreeRTOS")
+                u.warn("fw.c:3: warning: fw issue")
+                u.finish_phase("FreeRTOS")
+        rendered = _replay_tty(buf.getvalue())
+        self.assertIn("● Download", rendered)
+        self.assertIn("dl.c:2: warning: dl issue", rendered)
+        self.assertIn("CMake (dl.cmake:4 (message)): dl line 1", rendered)
+        self.assertIn("dl line 2", rendered)
+        self.assertIn("✓ Firmware", rendered)
+        self.assertIn("fw.c:3: warning: fw issue", rendered)
+
+    def test_tty_live_height_edge_cases_and_bounded_redraw_work(self):
+        # max_event_lines == 0 (rows=5) and max_event_lines == 1 (rows=6) with
+        # a multiline CMake warning keep _live_lines < rows and flush in full.
+        for rows in (5, 6):
+            with self.subTest(rows=rows):
+                buf = _FakeTTY()
+                with _pin_size(80, rows), mock.patch.dict(
+                    os.environ, _clean_tty_env(), clear=True
+                ):
+                    with ui.BuildUI(["Firmware"], stream=buf) as u:
+                        u.start_phase("Firmware", "FreeRTOS")
+                        u.consume_line("CMake Warning at CMakeLists.txt:7 (message):\n")
+                        u.consume_line("  cmake line 1\n")
+                        u.consume_line("  cmake line 2\n")
+                        u.consume_line("plain output to flush cmake warn\n")
+                        self.assertLess(u._live_lines, rows)
+                        self.assertEqual(u._unflushed_line_count, 2)
+                        with u._lock:
+                            before_finish = buf.tell()
+                            u.finish_phase("FreeRTOS")
+                flushed = ui.strip_ansi(buf.getvalue()[before_finish:])
+                self.assertIn("CMake (CMakeLists.txt:7 (message)): cmake line 1", flushed)
+                self.assertIn("cmake line 2", flushed)
+                rendered = _replay_tty(buf.getvalue())
+                self.assertIn("CMake (CMakeLists.txt:7 (message)): cmake line 1", rendered)
+                self.assertIn("cmake line 2", rendered)
+
+        # Redraws only format the bounded tail of unflushed events (O(1) work).
+        buf = _FakeTTY()
+        with _pin_size(80, 10), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
+            with ui.BuildUI(["Firmware"], stream=buf) as u:
+                u.start_phase("Firmware", "FreeRTOS")
+                for i in range(50):
+                    u.warn(f"src/p{i}.c:{i}: warning: p{i}")
+                self.assertEqual(u._unflushed_line_count, 50)
+                with u._lock, mock.patch.object(
+                    u, "_format_phase_event", wraps=u._format_phase_event
+                ) as fmt:
+                    u._render_live(force=True)
+                self.assertLessEqual(fmt.call_count, 5)
+                u.finish_phase("FreeRTOS")
+                self.assertEqual(u._unflushed_line_count, 0)
 
 
 class PipelineIntegrityTest(unittest.TestCase):

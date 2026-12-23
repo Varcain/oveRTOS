@@ -588,6 +588,9 @@ class BuildUI:
         self._phase_detail = ""
         self._header_committed = False
         self._phase_warnings: list[str] = []
+        self._phase_events: list[tuple[str, str]] = []
+        self._flushed_events = 0
+        self._unflushed_line_count = 0
         self._pending_cmake_prefix: str | None = None
         self._pending_cmake_lines: list[str] = []
         self._stream_filter = AnsiStreamFilter()
@@ -641,7 +644,8 @@ class BuildUI:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         try:
-            self._flush_pending_cmake_warn()
+            with self._lock:
+                self._flush_pending_cmake_warn()
             failed = (
                 exc_type is not None
                 and exc_type is not BrokenPipeError
@@ -688,19 +692,29 @@ class BuildUI:
             ticker.join(timeout=1.0)
         with self._lock:
             self._sync_width_style()
+            self._flush_pending_cmake_warn()
+            self._flush_phase_events()
             self._clear_live()
 
-    def _raw_cols(self) -> int:
+    def _raw_size(self) -> tuple[int, int]:
         try:
             fileno = getattr(self.stream, "fileno", None)
             if callable(fileno):
-                return os.get_terminal_size(fileno()).columns
+                size = os.get_terminal_size(fileno())
+                return size.columns, size.lines or 24
         except (OSError, ValueError, io.UnsupportedOperation):
             pass
         try:
-            return shutil.get_terminal_size(fallback=(100, 24)).columns
+            size = shutil.get_terminal_size(fallback=(100, 24))
+            return size.columns, size.lines or 24
         except OSError:
-            return 100
+            return 100, 24
+
+    def _raw_cols(self) -> int:
+        return self._raw_size()[0]
+
+    def _raw_rows(self) -> int:
+        return self._raw_size()[1]
 
     def _start_ticker(self) -> None:
         if (self.live and self._entered and not self._closed
@@ -763,6 +777,56 @@ class BuildUI:
                     self._spin_idx = (self._spin_idx + 1) % len(spinner)
                     self._render_live(force=True)
 
+    def _format_phase_event(self, kind: str, clean: str) -> str:
+        br = self._g["branch"]
+        if kind == "warn":
+            lead = f"{br}{self._g['warn']} "
+            return _format_multiline(
+                f"    {self.style.yellow(lead)}",
+                f"    {self.style.yellow(' ' * len(lead))}",
+                clean,
+                self.style.yellow,
+            )
+        if kind == "error":
+            lead = f"{br}{self._g['fail']} "
+            return _format_multiline(
+                f"    {self.style.red(lead)}",
+                f"    {self.style.red(' ' * len(lead))}",
+                clean,
+                self.style.red,
+            )
+        return _format_multiline(
+            f"    {self.style.dim(br)}",
+            f"    {self.style.dim(' ' * len(br))}",
+            clean,
+            self.style.dim,
+        )
+
+    def _flush_phase_events(self) -> None:
+        """Commit the active phase header and flush pending live events."""
+        if (
+            not self.enabled
+            or self._phase_idx is None
+            or self._flushed_events >= len(self._phase_events)
+        ):
+            return
+        self._commit_active_header()
+        self._clear_live()
+        for ev_kind, ev_text in self._phase_events[self._flushed_events:]:
+            self._write_line(self._format_phase_event(ev_kind, ev_text))
+        self._flushed_events = len(self._phase_events)
+        self._unflushed_line_count = 0
+
+    def _record_phase_event(self, kind: str, clean: str) -> None:
+        self._phase_events.append((kind, clean))
+        self._unflushed_line_count += len(clean.splitlines()) or 1
+        if self.live and not self._header_committed:
+            self._render_live(force=True)
+            return
+        self._flush_phase_events()
+        if self.live:
+            self._render_live(force=True)
+
     def _commit_active_header(self) -> None:
         """Promote the active phase header to permanent scrollback once."""
         if not self.enabled or self._phase_idx is None or self._header_committed:
@@ -807,6 +871,39 @@ class BuildUI:
                 f"{self._phase_detail}"
             )
             lines.append(_truncate_visible(active_left, w, ell))
+            total_event_lines = self._unflushed_line_count
+            if total_event_lines > 0:
+                fixed_lines = 1 + (len(self.phases) - idx - 1) + 3
+                max_event_lines = max(
+                    0, min(self._raw_rows() - fixed_lines - 1, 8)
+                )
+                if max_event_lines > 0:
+                    start = max(
+                        self._flushed_events,
+                        len(self._phase_events) - max_event_lines,
+                    )
+                    tail_lines = [
+                        ln
+                        for kind, text in self._phase_events[start:]
+                        for ln in self._format_phase_event(kind, text).splitlines()
+                    ]
+                    if total_event_lines > max_event_lines:
+                        if max_event_lines >= 2:
+                            keep = max_event_lines - 1
+                            hidden = total_event_lines - keep
+                            br = self._g["branch"]
+                            more = (
+                                f"    {self.style.dim(f'{br}{ell} (+{hidden} earlier)')}"
+                            )
+                            lines.append(_truncate_visible(more, w, ell))
+                            shown = tail_lines[-keep:]
+                        else:
+                            shown = tail_lines[-1:]
+                    else:
+                        shown = tail_lines
+                    lines.extend(
+                        _truncate_visible(ln, w, ell) for ln in shown
+                    )
 
         for p_idx in range(idx + 1, len(self.phases)):
             p_pad = self.phases[p_idx].ljust(self._col_width)
@@ -882,7 +979,9 @@ class BuildUI:
         """Begin a named pipeline phase."""
         clean_name = _sanitize_inline(strip_ansi(name))
         with self._lock:
+            self._sync_width_style()
             self._flush_pending_cmake_warn()
+            self._flush_phase_events()
             if clean_name in self.phases:
                 idx = self.phases.index(clean_name)
             else:
@@ -894,6 +993,9 @@ class BuildUI:
             self._phase_detail = _sanitize_inline(strip_ansi(detail))
             self._header_committed = False
             self._phase_warnings = []
+            self._phase_events = []
+            self._flushed_events = 0
+            self._unflushed_line_count = 0
             self._pending_cmake_prefix = None
             self._pending_cmake_lines = []
             self._stream_filter.reset()
@@ -904,7 +1006,6 @@ class BuildUI:
             if not self.enabled:
                 return
             if self.verbose:
-                self._sync_width_style()
                 self._commit_active_header()
             else:
                 self._render_live(force=True)
@@ -927,33 +1028,21 @@ class BuildUI:
             self._render_live()
 
     def note(self, message: str) -> None:
-        """Commit an informational line permanently above the sticky footer."""
+        """Record an informational line under the active phase (or scrollback)."""
         clean = sanitize_text(message)
         with self._lock:
             self._sync_width_style()
             if not self.enabled:
                 return
-            br = self._g["branch"]
             if self._phase_idx is not None:
-                self._commit_active_header()
-                self._clear_live()
-                self._write_line(
-                    _format_multiline(
-                        f"    {self.style.dim(br)}",
-                        f"    {self.style.dim(' ' * len(br))}",
-                        clean,
-                        self.style.dim,
-                    )
-                )
-                if self.live:
-                    self._render_live(force=True)
+                self._record_phase_event("note", clean)
             else:
                 self._write_line(
                     _format_multiline("  ", "  ", clean, self.style.dim)
                 )
 
     def warn(self, message: str) -> None:
-        """Commit a warning line permanently above the sticky footer (or stderr)."""
+        """Record a warning line under the active phase (or stderr)."""
         clean = sanitize_text(message)
         with self._lock:
             self._sync_width_style()
@@ -962,25 +1051,12 @@ class BuildUI:
                     _format_multiline("[ove] WARNING: ", "  ", clean) + "\n"
                 )
                 return
-            br = self._g["branch"]
             w_sym = self._g["warn"]
             if self._phase_idx is not None:
                 if self._phase_warnings and self._phase_warnings[-1] == clean:
                     return
                 self._phase_warnings.append(clean)
-                self._commit_active_header()
-                self._clear_live()
-                lead = f"{br}{w_sym} "
-                self._write_line(
-                    _format_multiline(
-                        f"    {self.style.yellow(lead)}",
-                        f"    {self.style.yellow(' ' * len(lead))}",
-                        clean,
-                        self.style.yellow,
-                    )
-                )
-                if self.live:
-                    self._render_live(force=True)
+                self._record_phase_event("warn", clean)
             else:
                 self._clear_live()
                 self._write_line(
@@ -993,7 +1069,7 @@ class BuildUI:
                 )
 
     def error(self, message: str) -> None:
-        """Emit an error line above any sticky footer (or stderr)."""
+        """Record an error line under the active phase (or stderr)."""
         clean = sanitize_text(message)
         with self._lock:
             self._sync_width_style()
@@ -1002,22 +1078,9 @@ class BuildUI:
                     _format_multiline("[ove] ERROR: ", "  ", clean) + "\n"
                 )
                 return
-            br = self._g["branch"]
             x_sym = self._g["fail"]
             if self._phase_idx is not None:
-                self._commit_active_header()
-                self._clear_live()
-                lead = f"{br}{x_sym} "
-                self._write_line(
-                    _format_multiline(
-                        f"    {self.style.red(lead)}",
-                        f"    {self.style.red(' ' * len(lead))}",
-                        clean,
-                        self.style.red,
-                    )
-                )
-                if self.live:
-                    self._render_live(force=True)
+                self._record_phase_event("error", clean)
             else:
                 self._clear_live()
                 self._write_line(
@@ -1040,6 +1103,7 @@ class BuildUI:
             name = self.phases[idx]
             elapsed = time.monotonic() - self._phase_start
             warns = list(self._phase_warnings)
+            unflushed = self._phase_events[self._flushed_events:]
             detail = (
                 _sanitize_inline(strip_ansi(summary))
                 if summary else self._phase_detail
@@ -1049,6 +1113,9 @@ class BuildUI:
             self._phase_idx = None
             self._header_committed = False
             self._phase_warnings = []
+            self._phase_events = []
+            self._flushed_events = 0
+            self._unflushed_line_count = 0
             self._stream_filter.reset()
             self._task_text = ""
             self._task_pct = None
@@ -1071,6 +1138,8 @@ class BuildUI:
             self._write_line(
                 _align_row(left, dur, self._width(), self._g["ellipsis"])
             )
+            for kind, text in unflushed:
+                self._write_line(self._format_phase_event(kind, text))
 
     def fail_phase(
         self,
@@ -1089,10 +1158,14 @@ class BuildUI:
             name = self.phases[idx]
             elapsed = time.monotonic() - self._phase_start
             detail = _sanitize_inline(strip_ansi(summary or self._phase_detail))
+            unflushed = self._phase_events[self._flushed_events:]
 
             self._phase_idx = None
             self._header_committed = False
             self._phase_warnings = []
+            self._phase_events = []
+            self._flushed_events = 0
+            self._unflushed_line_count = 0
             self._stream_filter.reset()
             self._clear_live()
 
@@ -1122,6 +1195,8 @@ class BuildUI:
             self._write_line(
                 _align_row(left, dur, self._width(), self._g["ellipsis"])
             )
+            for kind, text in unflushed:
+                self._write_line(self._format_phase_event(kind, text))
 
             pipe = self._g["pipe"]
             for line in clean_tail:
@@ -1215,6 +1290,8 @@ class BuildUI:
         """Emit the final build summary block after clearing any live footer."""
         with self._lock:
             self._sync_width_style()
+            self._flush_pending_cmake_warn()
+            self._flush_phase_events()
             self._clear_live()
             if not self.enabled:
                 return
