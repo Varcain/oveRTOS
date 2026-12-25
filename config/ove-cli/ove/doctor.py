@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 
-from . import venv
+from . import lxp, venv
 from .download import qemu_dir
 from .manifest import get_component, load_manifest
 from .workspace import Workspace, find_ove_dir
@@ -268,6 +268,22 @@ def _checks():
         if get_component(manifest, "libraries", "lwip"):
             out.append(_check_manifest_component(
                 ove_dir, "lwip", "lwip-*"))
+        if lxp.is_dev_mode(ove_dir):
+            copy = lxp.dev_copy(ove_dir)
+            if os.path.isdir(copy):
+                out.append({"name": "dl:lxp", "status": _OK,
+                            "path": copy, "version": "dev mode"})
+            else:
+                out.append({"name": "dl:lxp", "status": _WARN,
+                            "detail": "dev mode enabled but lxp-dev/ missing — "
+                                      "run 'ove lxp --modify' (or --reset)"})
+        elif get_component(manifest, "libraries", "lxp"):
+            src = lxp.lxp_dir(ove_dir, manifest=manifest)
+            if os.path.isdir(src):
+                out.append({"name": "dl:lxp", "status": _OK, "path": src})
+            else:
+                out.append({"name": "dl:lxp", "status": _WARN,
+                            "detail": "not found under dl/ — run 'ove download'"})
 
     # ── Workspace state ──────────────────────────────────────────────
     out.append(_check_workspace())

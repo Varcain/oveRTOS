@@ -250,6 +250,9 @@ def _run_nuttx_menuconfig(ws, env):
     env["OVE_GEN_DIR"] = ws.gen_dir
     env["OVE_APP_DIR"] = ws.app_dir
     env["OVE_DL_DIR"] = ws.ws_dl_dir
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir)
 
     # Ensure cmake is configured (creates .config from merged defconfig)
     cmake = _find_cmake()
@@ -333,6 +336,9 @@ def _run_zephyr_menuconfig(ws, env):
     zephyr_ws = os.path.join(ws.ws_dl_dir, "zephyr-workspace", "zephyr")
     if os.path.isdir(zephyr_ws):
         env["ZEPHYR_BASE"] = zephyr_ws
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir)
 
     zephyr_board = yaml_zephyr_board(ws.board_dir)
     if not zephyr_board:

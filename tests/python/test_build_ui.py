@@ -1897,10 +1897,12 @@ class DownloadDedupeTest(unittest.TestCase):
                     mock.patch.object(download, "download_picolibc", return_value=True), \
                     mock.patch.object(download, "git_clone", return_value=True), \
                     mock.patch.object(download, "download_lvgl", return_value=True) as d_lvgl, \
+                    mock.patch.object(download, "download_lxp", return_value=True) as d_lxp, \
                     mock.patch.object(download, "download_buildroot", return_value=True) as d_br:
                 download.download_all(ws)
 
             d_lvgl.assert_called_once()
+            d_lxp.assert_called_once()
             d_br.assert_called_once()
 
 

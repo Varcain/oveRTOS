@@ -318,10 +318,15 @@ def _setup(ws, out):
         sha = get_component(manifest, "tools", "buildroot", "version") or ""
         src, hint = hashed_dir(ws.dl_dir, "buildroot", sha)[0], "run 'ove download'"
     lvgl = hashed_dir(ws.dl_dir, "lvgl", lvgl_tag)[0]
-    uapi = os.path.join(ws.ove_dir, "modules", "lxp", "include", "uapi")
+    from . import lxp
+    lxp_dev = lxp.is_dev_mode(ws.ove_dir)
+    uapi = os.path.join(lxp.lxp_dir(ws.ove_dir, manifest=manifest),
+                        "include", "uapi")
+    uapi_hint = ("run 'ove lxp --modify' (or --reset)" if lxp_dev
+                 else "run 'ove download'")
     for path, hint in ((src, hint),
                        (lvgl, "run 'ove download'"),
-                       (uapi, "run 'git submodule update --init modules/lxp'")):
+                       (uapi, uapi_hint)):
         if not os.path.isdir(path):
             logger.error(f"{path} not found: {hint}")
             sys.exit(1)
@@ -959,6 +964,11 @@ def cmd_buildroot(args):
         if _is_dev(out):
             logger.error("ove buildroot --cache-key describes the pinned build; "
                          "run 'ove buildroot --reset' first")
+            sys.exit(1)
+        from . import lxp
+        if lxp.is_dev_mode(ws.ove_dir):
+            logger.error("ove buildroot --cache-key describes the pinned build; "
+                         "run 'ove lxp --reset' first")
             sys.exit(1)
         sha, _, digest, _, _ = _setup(ws, out)
         print(f"{os.path.basename(out)}-{sha}-{digest}")

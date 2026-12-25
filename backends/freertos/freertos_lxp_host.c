@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * oveRTOS host policy and board services for LXP's FreeRTOS MPU port.
- * Native FreeRTOS task/trap/MPU mechanics belong to modules/lxp/ports/freertos.
+ * Native FreeRTOS task/trap/MPU mechanics belong to LXP's ports/freertos.
  */
 
 #include "FreeRTOS.h"

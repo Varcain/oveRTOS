@@ -151,3 +151,57 @@ class ClangTidyTest(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(result, ("clang-tidy-backends", "SKIP",
                                   "no RTOS-tagged compile_commands.json found"))
+
+    def test_stub_lxp_stale_triggers_reconfigure_with_env(self):
+        pinned = self.root / "dl/lxp-aaaaaaaa"
+        dev = self.root / "lxp-dev"
+        for d in (pinned, dev):
+            (d / "src").mkdir(parents=True)
+            (d / "src/lxp_async_gate.c").touch()
+        (self.root / "manifest.yaml").write_text("libraries:\n  lxp:\n    version: 'a'\n",
+                                                 encoding="utf-8")
+
+        def write_stub_db(lxp_path):
+            entries = [
+                {"directory": str(self.root), "file": str(self.root / "src/foo.c"),
+                 "command": "cc -c src/foo.c"},
+                {"directory": str(self.root), "file": str(Path(lxp_path) / "src/lxp_async_gate.c"),
+                 "command": "cc -c lxp_async_gate.c"},
+            ]
+            self._db().write_text(json.dumps(entries), encoding="utf-8")
+
+        self._tool(
+            "cmake",
+            "printf '%s\\n' \"$OVE_LXP_DIR\" > cmake-lxp-env\n"
+            "printf '%s\\n' \"$@\" > cmake-args\n"
+            "exit 0",
+        )
+
+        # Matching DB -> no reconfigure
+        write_stub_db(pinned)
+        with patch("ove.lxp.ensure_lxp", return_value=str(pinned)):
+            self.assertEqual(self._lint(), ("clang-tidy", "OK", "1 files"))
+        self.assertFalse((self.root / "cmake-args").exists())
+
+        # Dev-mode toggle (without OVE_LXP_DIR in CMakeCache.txt) -> reconfigures via env
+        with patch("ove.lxp.ensure_lxp", return_value=str(dev)):
+            self.assertEqual(self._lint(), ("clang-tidy", "OK", "1 files"))
+        self.assertEqual((self.root / "cmake-lxp-env").read_text(encoding="utf-8").strip(),
+                         str(dev))
+        cmake_args = (self.root / "cmake-args").read_text(encoding="utf-8").splitlines()
+        self.assertFalse(any(a.startswith("-DOVE_LXP_DIR=") for a in cmake_args))
+
+        # Pre-migration modules/lxp DB -> reconfigures
+        (self.root / "cmake-args").unlink()
+        (self.root / "cmake-lxp-env").unlink()
+        write_stub_db(self.root / "modules/lxp")
+        with patch("ove.lxp.ensure_lxp", return_value=str(pinned)):
+            self.assertEqual(self._lint(), ("clang-tidy", "OK", "1 files"))
+        self.assertEqual((self.root / "cmake-lxp-env").read_text(encoding="utf-8").strip(),
+                         str(pinned))
+
+        # ensure_lxp failure returns FAIL rather than raising SystemExit
+        with patch("ove.lxp.ensure_lxp", side_effect=SystemExit(1)):
+            step, status, detail = self._lint()
+        self.assertEqual((step, status), ("clang-tidy", "FAIL"))
+        self.assertIn("LXP", detail)

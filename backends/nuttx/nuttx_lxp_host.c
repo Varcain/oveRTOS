@@ -5,7 +5,7 @@
  *
  * oveRTOS host policy and board services for LXP's NuttX Cortex-M port.
  * Native NuttX task, trap, scheduler-note, parking and MPU mechanics belong to
- * modules/lxp/ports/nuttx.
+ * LXP's ports/nuttx.
  */
 
 #include <nuttx/arch.h>

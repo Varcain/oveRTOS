@@ -15,11 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
 
       - name: Install dependencies
-        run: .github/install-ubuntu-packages.sh cmake build-essential lcov
+        run: .github/install-ubuntu-packages.sh cmake build-essential lcov python3-venv
 
       - name: Run coverage
         run: make test-stub-coverage
@@ -35,8 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
 
       - name: Install dependencies
         run: .github/install-ubuntu-packages.sh cmake build-essential lcov
@@ -55,8 +51,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
 
       - name: Install dependencies
         run: .github/install-ubuntu-packages.sh cmake build-essential libclang-dev lcov
@@ -87,8 +81,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
 
       - name: Install dependencies
         run: |
@@ -129,8 +121,6 @@ jobs:
       - qemu-freertos-coverage
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
 
       - name: Install lcov
         run: .github/install-ubuntu-packages.sh lcov

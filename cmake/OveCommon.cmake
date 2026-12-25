@@ -275,10 +275,12 @@ macro(ove_setup_project)
         ${OVE_GEN_DIR}
         ${APP_INCLUDE_DIRS}
         ${OVE_DIR}/include
-        ${OVE_DIR}/modules/lxp/include
         ${OVE_DIR}/bindings/cpp
         ${OVE_DIR}/backends/common
     )
+    if(OVE_LINUX)
+        include_directories(${OVE_LXP_DIR}/include)
+    endif()
 
     # ETL — header-only fixed-capacity containers for C++ apps.  No-op
     # when not vendored or when the app language isn't C++.  Loaded after
@@ -339,6 +341,15 @@ function(ove_werror_own_sources _target _sources)
     endif()
     list(REMOVE_DUPLICATES _vendor_roots)
 
+    # LXP is our own code even when fetched under dl/lxp-<hash>; keep it on
+    # -Werror and -fstack-protector-strong in both pinned and dev modes.
+    set(_own_roots "")
+    if(DEFINED OVE_LXP_DIR AND IS_DIRECTORY "${OVE_LXP_DIR}")
+        get_filename_component(_lxp_real "${OVE_LXP_DIR}" REALPATH)
+        list(APPEND _own_roots "${OVE_LXP_DIR}" "${_lxp_real}")
+    endif()
+    list(REMOVE_DUPLICATES _own_roots)
+
     set(_own "")
     foreach(_src IN LISTS _sources)
         if(NOT EXISTS "${_src}")
@@ -346,14 +357,25 @@ function(ove_werror_own_sources _target _sources)
         endif()
         get_filename_component(_src_real "${_src}" REALPATH)
         set(_vendored FALSE)
-        foreach(_root IN LISTS _vendor_roots)
+        set(_own_override FALSE)
+        foreach(_root IN LISTS _own_roots)
             string(FIND "${_src_real}" "${_root}/" _a)
             string(FIND "${_src}" "${_root}/" _b)
             if(_a EQUAL 0 OR _b EQUAL 0)
-                set(_vendored TRUE)
+                set(_own_override TRUE)
                 break()
             endif()
         endforeach()
+        if(NOT _own_override)
+            foreach(_root IN LISTS _vendor_roots)
+                string(FIND "${_src_real}" "${_root}/" _a)
+                string(FIND "${_src}" "${_root}/" _b)
+                if(_a EQUAL 0 OR _b EQUAL 0)
+                    set(_vendored TRUE)
+                    break()
+                endif()
+            endforeach()
+        endif()
         if(NOT _vendored)
             list(APPEND _own "${_src}")
         endif()

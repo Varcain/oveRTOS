@@ -48,6 +48,13 @@ macro(ove_zephyr_pre_find)
     endif()
     set(OVE_BOARD_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # Download directory (workspace-isolated).
+    # OVE_GEN_DIR is <workspace>/generated; dl/ lives alongside it.
+    # Default before ove_config.cmake so OveLxp.cmake can see OVE_DL_DIR.
+    if(NOT DEFINED OVE_DL_DIR)
+        get_filename_component(OVE_DL_DIR "${OVE_GEN_DIR}/../dl" ABSOLUTE)
+    endif()
+
     # Include generated CMake config (sets OVE_RTOS, OVE_APP_LANG, etc.)
     if(EXISTS "${OVE_GEN_DIR}/ove_config.cmake")
         include(${OVE_GEN_DIR}/ove_config.cmake)
@@ -55,12 +62,6 @@ macro(ove_zephyr_pre_find)
 
     if(OVE_EVENTGROUP)
         ove_zephyr_register_eventgroup_syscalls()
-    endif()
-
-    # Download directory (workspace-isolated).
-    # OVE_GEN_DIR is <workspace>/generated; dl/ lives alongside it.
-    if(NOT DEFINED OVE_DL_DIR)
-        get_filename_component(OVE_DL_DIR "${OVE_GEN_DIR}/../dl" ABSOLUTE)
     endif()
 
     # Board-local DTS bindings
@@ -166,12 +167,14 @@ macro(ove_zephyr_add_common_includes)
         ${OVE_GEN_DIR}
         ${APP_INCLUDE_DIRS}
         ${OVE_DIR}/include
-        ${OVE_DIR}/modules/lxp/include
         ${OVE_DIR}/bindings/cpp
         ${OVE_DIR}/backends/zephyr/include
         ${OVE_DIR}/backends/common
         ${_OVE_ZI_EXTRA}
     )
+    if(OVE_LINUX)
+        target_include_directories(app PRIVATE ${OVE_LXP_DIR}/include)
+    endif()
 
     # LVGL module root.  Apps that reach LVGL internals (e.g. lvgl_benchmark reads the
     # sysmon perf subject via "src/display/lv_display_private.h") need the LVGL root on

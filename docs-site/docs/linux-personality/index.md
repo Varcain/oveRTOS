@@ -33,7 +33,7 @@ flowchart LR
 
 - **Processes** are RTOS threads placed in fixed, MPU-isolated regions (a small
   pool of `NREG` slots). The single-source run loop + coordinator
-  (`modules/lxp/src/lxp_run.c`) schedules them: `vfork`/`exec` co-run,
+  (`lxp`'s `src/lxp_run.c`, fetched into `dl/lxp`) schedules them: `vfork`/`exec` co-run,
   `wait4`/pipe reads block via park/wake, signals deliver at syscall boundaries.
 - **Isolation** — programs run unprivileged with a per-program MPU region set
   (Zephyr K_USER domains; FreeRTOS `ARM_CM4_MPU` restricted tasks; NuttX raw MPU
@@ -148,5 +148,7 @@ there.
 - [Debugging](debugging.md) — turnkey source-level GDB of FDPIC guest programs.
 - [Benchmarks](benchmarks.md) — the personality tax (process vs native thread) on silicon.
 
-LXP owns the port boundary. See `modules/lxp/docs/port-ownership.md`
-and `modules/lxp/scripts/check-decoupled.sh`, which runs in LXP CI.
+LXP owns the port boundary (pinned in `manifest.yaml` under `libraries.lxp`;
+use `ove lxp --modify` / `--finish` for local development). See
+`docs/port-ownership.md` and `scripts/check-decoupled.sh` in the LXP repository
+(`dl/lxp/` or `lxp-dev/`), which runs in LXP CI.

@@ -133,6 +133,21 @@ def main():
                         "into dl/) and switch dev mode off; then push the copy "
                         "before oveRTOS")
 
+    # ── lxp ────────────────────────────────────────────────────────────
+    p = sub.add_parser("lxp",
+                       help="Switch between pinned LXP (manifest.yaml) and "
+                            "an editable dev copy in lxp-dev/ (--modify)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--modify", action="store_true",
+                   help="Clone LXP into lxp-dev/ (once) and build every "
+                        "Linux workspace and host test from it")
+    g.add_argument("--reset", action="store_true",
+                   help="Build from pinned LXP again (keeps lxp-dev/)")
+    g.add_argument("--finish", action="store_true",
+                   help="Pin the dev copy's HEAD in manifest.yaml (fetching it "
+                        "into dl/) and switch dev mode off; then push the copy "
+                        "before oveRTOS")
+
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs
     _add_allconfigs(sub)
@@ -206,7 +221,7 @@ def main():
                    help="Clean all workspaces (entire output/)")
     p.add_argument("--sources", action="store_true",
                    help="Remove shared patched RTOS source trees no workspace "
-                        "under output/ uses, and Buildroot fork checkouts "
+                        "under output/ uses, and Buildroot/LXP checkouts "
                         "of other pins")
     p.add_argument("--dist", action="store_true",
                    help="Full reset (output/, dl/, .venv, .config)")
@@ -413,6 +428,10 @@ def _dispatch(parser, args):
         from .buildroot import cmd_buildroot
         cmd_buildroot(args)
 
+    elif args.command == "lxp":
+        from .lxp import cmd_lxp
+        cmd_lxp(args)
+
     elif args.command == "allconfigs":
         from .allconfigs import cmd_allconfigs
         cmd_allconfigs(args)
@@ -516,9 +535,11 @@ def _cmd_clean(args):
         from .build import discard_unreferenced_source_trees
         removed = discard_unreferenced_source_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} unused shared source tree(s)")
-        from .download import discard_old_buildroot_trees
+        from .download import discard_old_buildroot_trees, discard_old_lxp_trees
         removed = discard_old_buildroot_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} old Buildroot tree(s)")
+        removed = discard_old_lxp_trees(ws.ove_dir, ws.dl_dir)
+        logger.info(f"Removed {removed} old LXP tree(s)")
 
     else:
         # Shared patched source trees stay: other workspaces may use them

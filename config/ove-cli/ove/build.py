@@ -489,11 +489,13 @@ def build_freertos(ws, *, cmake_source=None, extra_cmake_args=()):
         logger.error("FreeRTOS-Kernel not downloaded: run 'ove download' first")
         sys.exit(1)
     patch_layers = [("board patch", os.path.join(board_dir, "patches"))]
-    if ws.config.get("CONFIG_OVE_LINUX"):
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        lxp_src = lxp.require_lxp(ws.ove_dir)
+        env["OVE_LXP_DIR"] = lxp_src
         patch_layers.append((
             "LXP FreeRTOS port patch",
-            os.path.join(ws.ove_dir, "modules", "lxp", "ports",
-                         "freertos", "patches")))
+            os.path.join(lxp_src, "ports", "freertos", "patches")))
     if ws.app_dir:
         patch_layers.append((
             "app patch", os.path.join(ws.app_dir, "patches", "freertos")))
@@ -595,6 +597,10 @@ def build_zephyr(ws):
     if not zephyr_board:
         logger.error(f"no rtos.zephyr.board in {ws.board_name}/board.yaml")
         sys.exit(1)
+
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir)
 
     ui = current_ui()
     if ui is not None:
@@ -783,6 +789,11 @@ def build_nuttx(ws):
     else:
         logger.info("Building NuttX firmware")
 
+    lxp_src = None
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        lxp_src = lxp.require_lxp(ws.ove_dir)
+
     nuttx_src, apps_src = _setup_nuttx_build_tree(ws, env,
                                                    log_file=ws.build_log)
     cmake_build = os.path.join(ws.build_dir, "nuttx-cmake")
@@ -825,6 +836,8 @@ def build_nuttx(ws):
     env["OVE_GEN_DIR"] = ws.gen_dir
     env["OVE_APP_DIR"] = ws.app_dir
     env["OVE_DL_DIR"] = ws.ws_dl_dir
+    if lxp_src:
+        env["OVE_LXP_DIR"] = lxp_src
 
     # LVGL paths for Rust bindgen
     lvgl_inc = os.path.join(ws.ws_dl_dir, "lvgl")

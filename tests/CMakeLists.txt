@@ -33,6 +33,15 @@ set(OVE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(OVE_INCLUDE ${OVE_ROOT}/include)
 set(OVE_SRC ${OVE_ROOT}/src)
 
+include(${OVE_ROOT}/cmake/OveLxp.cmake)
+ove_resolve_lxp_dir("${OVE_ROOT}")
+if(NOT EXISTS "${OVE_LXP_DIR}/include/lxp/lxp_rt_metrics.h")
+    message(FATAL_ERROR
+        "LXP sources not found at ${OVE_LXP_DIR} "
+        "(missing include/lxp/lxp_rt_metrics.h). "
+        "Run 'ove download' (or 'ove lxp --modify' / '--reset' in dev mode).")
+endif()
+
 # Include test helpers
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OveTest.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OveCoverage.cmake)
@@ -89,7 +98,7 @@ set(STUB_SOURCES
     # test compiles only the provider gate used by the consumer-side storage glue.
     ${OVE_ROOT}/backends/common/lxp_ove_net_adapter.c
     ${OVE_ROOT}/backends/common/lxp_ove_storage_adapter.c
-    ${OVE_ROOT}/modules/lxp/src/lxp_async_gate.c
+    ${OVE_LXP_DIR}/src/lxp_async_gate.c
     ${OVE_ROOT}/backends/common/ove_net_ready.c
     ${OVE_ROOT}/backends/common/lxp_ove_host.c
     ${OVE_ROOT}/backends/common/lxp_ove_observability.c
@@ -97,7 +106,7 @@ set(STUB_SOURCES
     ${OVE_ROOT}/backends/common/lxp_ove_console.c
     ${OVE_ROOT}/backends/common/lxp_ove_console_native.c
     ${OVE_ROOT}/backends/common/ove_lxp_metrics.c
-    ${OVE_ROOT}/modules/lxp/src/lxp_rt_metrics.c
+    ${OVE_LXP_DIR}/src/lxp_rt_metrics.c
     # Explicit thread-snapshot type translation at the oveRTOS/LXP boundary.
     ${OVE_ROOT}/backends/common/lxp_ove_thread_adapter.c
     # Heap-lock machinery: portable wrappers + stub-only weak __real_*
@@ -146,7 +155,7 @@ function(ove_add_stub_variant name)
     target_include_directories(${name} PRIVATE
         ${OVE_INCLUDE}
         # lxp public headers — the adapter + test_lxp_adapter.c include lxp/lxp_net_ops.h.
-        ${OVE_ROOT}/modules/lxp/include
+        ${OVE_LXP_DIR}/include
         ${OVE_ROOT}/backends/common
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${POSIX_CORE_DIR}/include

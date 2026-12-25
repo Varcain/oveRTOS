@@ -185,7 +185,7 @@ def _venv_env(ove_dir, base_env=None):
     return env
 
 
-def _cmake_build(src_dir, build_dir, extra_args=None):
+def _cmake_build(src_dir, build_dir, extra_args=None, env=None):
     """Configure + build a CMake project."""
     cmake = shutil.which("cmake") or "cmake"
     _drop_stale_cmake_cache(build_dir, src_dir)
@@ -194,8 +194,16 @@ def _cmake_build(src_dir, build_dir, extra_args=None):
     if extra_args:
         cmd.extend(extra_args)
     cmd.append(src_dir)
-    run(cmd, cwd=build_dir)
-    run([cmake, "--build", build_dir, f"-j{nproc()}"])
+    run(cmd, cwd=build_dir, env=env)
+    run([cmake, "--build", build_dir, f"-j{nproc()}"], env=env)
+
+
+def _lxp_env(ove_dir):
+    """Return process environment with OVE_LXP_DIR set to the ensured LXP tree."""
+    from .lxp import ensure_lxp
+    env = dict(os.environ)
+    env["OVE_LXP_DIR"] = ensure_lxp(ove_dir)
+    return env
 
 
 def _ctest_suite(ove_dir, output_dir, name, label, sanitize, configs=(False, True), options=()):
@@ -327,7 +335,7 @@ def test_stub(ove_dir, output_dir):
     """Build and run stub backend tests."""
     build = os.path.join(output_dir, "tests", "stub")
     logger.info("Building stub tests")
-    _cmake_build(os.path.join(ove_dir, "tests"), build)
+    _cmake_build(os.path.join(ove_dir, "tests"), build, env=_lxp_env(ove_dir))
     logger.info("Running stub tests")
     results = _run_test_binary([os.path.join(build, "ove_test_stub")], "stub", summary=True)
     # TLS client tests (heap and zero-heap) and the httpd WebSocket tests:
@@ -404,7 +412,8 @@ def _stub_sanitize(ove_dir, output_dir, *, zero_heap):
     logger.info("Building C stub tests (%s) with -fsanitize=undefined,address",
                 mode)
     _cmake_build(os.path.join(ove_dir, "tests"), build,
-                 extra_args=_sanitize_extra_args(sanitize_flags))
+                 extra_args=_sanitize_extra_args(sanitize_flags),
+                 env=_lxp_env(ove_dir))
     logger.info("Running C stub tests (%s) under sanitizers", mode)
     env = dict(os.environ)
     env["UBSAN_OPTIONS"] = "halt_on_error=1:print_stacktrace=1"
@@ -463,7 +472,8 @@ def test_stub_tsan(ove_dir, output_dir):
     logger.info("Building C stub tests with -fsanitize=thread")
     extra = _sanitize_extra_args(flags)
     extra.append("-DOVE_TEST_BUILD_ASAN=OFF")
-    _cmake_build(os.path.join(ove_dir, "tests"), build, extra_args=extra)
+    _cmake_build(os.path.join(ove_dir, "tests"), build, extra_args=extra,
+                 env=_lxp_env(ove_dir))
     logger.info("Running C stub tests under TSan")
     env = dict(os.environ)
     # report_thread_leaks=0: tests that intentionally let threads finish
@@ -513,7 +523,8 @@ def test_stub_msan(ove_dir, output_dir):
         "-DOVE_TEST_BUILD_ASAN=OFF",
     ]
     logger.info("Building C stub tests with -fsanitize=memory (clang)")
-    _cmake_build(os.path.join(ove_dir, "tests"), build, extra_args=extra_args)
+    _cmake_build(os.path.join(ove_dir, "tests"), build, extra_args=extra_args,
+                 env=_lxp_env(ove_dir))
     logger.info("Running C stub tests under MSan")
     env = dict(os.environ)
     # halt_on_error: any uninit-read aborts.  exit_code=1 ensures the test

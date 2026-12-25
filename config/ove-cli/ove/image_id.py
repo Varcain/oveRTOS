@@ -67,7 +67,8 @@ def _short(rev):
 
 
 def _lxp_dir(ove_dir):
-    return os.path.join(ove_dir, "modules", "lxp")
+    from . import lxp
+    return lxp.lxp_dir(ove_dir)
 
 
 def source_ids(ws):

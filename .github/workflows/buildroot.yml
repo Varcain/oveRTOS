@@ -8,23 +8,23 @@ on:
     branches: [devel]
     paths:
       - manifest.yaml
-      - modules/lxp
       - boards/qemu-mps2-an500/board.yaml
       - apps/c/linux_interop/app.yaml
       - apps/c/linux_interop/qtmusic/**
       - config/Config.in.modules
       - config/ove-cli/ove/buildroot.py
+      - config/ove-cli/ove/lxp.py
       - .github/workflows/buildroot.yml
   pull_request:
     branches: [main, devel]
     paths:
       - manifest.yaml
-      - modules/lxp
       - boards/qemu-mps2-an500/board.yaml
       - apps/c/linux_interop/app.yaml
       - apps/c/linux_interop/qtmusic/**
       - config/Config.in.modules
       - config/ove-cli/ove/buildroot.py
+      - config/ove-cli/ove/lxp.py
       - .github/workflows/buildroot.yml
   workflow_dispatch:
   workflow_call:
@@ -50,8 +50,6 @@ jobs:
         output/buildroot/${{ matrix.profile }}/.ove-inputs
     steps:
       - uses: actions/checkout@v5
-        with:
-          submodules: true
 
       - name: Install dependencies
         run: |

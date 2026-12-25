@@ -238,7 +238,8 @@ ASAN_BUILD_DIR := $(OVE_DIR)/output/tests/stub_asan
 
 .PHONY: asan
 asan: $(VENV_STAMP)
-	@cmake -S $(OVE_DIR)/tests -B $(ASAN_BUILD_DIR)
+	@LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
+	OVE_LXP_DIR="$$LXP_DIR" cmake -S $(OVE_DIR)/tests -B $(ASAN_BUILD_DIR)
 	@cmake --build $(ASAN_BUILD_DIR) --target ove_test_stub_asan -j$$(nproc)
 	@$(ASAN_BUILD_DIR)/ove_test_stub_asan
 
@@ -254,8 +255,9 @@ COVERAGE_TRACEFILES        := $(COVERAGE_STUB_DIR)/coverage/coverage.filtered.in
 	$(COVERAGE_QEMU_FREERTOS_DIR)/coverage.filtered.info
 
 .PHONY: test-stub-coverage
-test-stub-coverage:
-	@cmake -S $(OVE_DIR)/tests -B $(COVERAGE_STUB_DIR) -DOVE_TEST_BUILD_COVERAGE=ON
+test-stub-coverage: $(VENV_STAMP)
+	@LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
+	OVE_LXP_DIR="$$LXP_DIR" cmake -S $(OVE_DIR)/tests -B $(COVERAGE_STUB_DIR) -DOVE_TEST_BUILD_COVERAGE=ON
 	@cmake --build $(COVERAGE_STUB_DIR) --target coverage -j$$(nproc)
 
 .PHONY: test-cpp-coverage
@@ -365,11 +367,12 @@ miri:
 # analyzer false-positives that aren't actionable here.  Run on demand;
 # not gated in CI to avoid noise from any future toolchain bump.
 .PHONY: c-analyze
-c-analyze:
-	@cmake -B output/tests/c_analyzer -S tests \
+c-analyze: $(VENV_STAMP)
+	@LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
+	OVE_LXP_DIR="$$LXP_DIR" cmake -B output/tests/c_analyzer -S tests \
 		-DCMAKE_C_COMPILER=gcc \
 		-DCMAKE_C_FLAGS="-fanalyzer -Wno-analyzer-too-complex" \
-		-DCMAKE_BUILD_TYPE=Debug 2>&1 | tail -5
+		-DCMAKE_BUILD_TYPE=Debug
 	@cmake --build output/tests/c_analyzer -j$$(nproc) 2>&1 \
 		| grep -E "(include/ove|backends|tests/include|tests/src).*analyzer-" \
 		| (grep . && echo "FAIL: see analyzer findings above" && exit 1) \

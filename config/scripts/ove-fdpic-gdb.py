@@ -12,7 +12,7 @@
 #
 # The personality publishes each slot's program (name, runtime bases, _DYNAMIC) in the GDB-readable
 # table `g_lxp_dbg[]` and calls `lxp_debug_state(slot)` after every change — the debugger contract in
-# modules/lxp/include/lxp/lxp_debug.h, modelled on ld.so's `_dl_debug_state`. `ove-fdpic-auto`
+# LXP's include/lxp/lxp_debug.h, modelled on ld.so's `_dl_debug_state`. `ove-fdpic-auto`
 # uses that to load the exec, runs to the exec's entry (by when ld.so has linked everything and
 # patched the exec's _DYNAMIC[DT_DEBUG]), then walks the standard SVR4/FDPIC rendezvous
 # (DT_DEBUG -> struct r_debug -> the uClibc `elf_resolve` link-map chain, whose FDPIC `l_addr` is a

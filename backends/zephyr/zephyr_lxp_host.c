@@ -5,7 +5,7 @@
  *
  * oveRTOS host policy and board services for LXP's Zephyr Cortex-M port.
  * Native K_USER thread, trap, memory-domain, parking and fault-containment
- * mechanics belong to modules/lxp/ports/zephyr.
+ * mechanics belong to LXP's ports/zephyr.
  */
 
 #include <zephyr/kernel.h>

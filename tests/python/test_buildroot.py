@@ -93,11 +93,12 @@ class EnsureRootfsTest(unittest.TestCase):
                                   workspace_dir=str(root / "ws"),
                                   build_dir=str(root / "ws/build"),
                                   require_config=lambda: None)
-        self.lvgl = root / "dl" / f"lvgl-{rev_hash('v9')}"
+        self.sha, self.lvgl_tag, self.lxp_sha = "a" * 40, "v9", "c" * 40
+        self.lvgl = root / "dl" / f"lvgl-{rev_hash(self.lvgl_tag)}"
         self.lvgl.mkdir(parents=True)
-        (root / "modules/lxp/include/uapi").mkdir(parents=True)
+        self.lxp_uapi = root / "dl" / f"lxp-{rev_hash(self.lxp_sha)}" / "include/uapi"
+        self.lxp_uapi.mkdir(parents=True)
         self.log = root / "make.log"
-        self.sha, self.lvgl_tag = "a" * 40, "v9"
         self.src = self._source(self.sha)
         self._script(root / "bin/make", FAKE_MAKE)
         for patch in (
@@ -108,7 +109,9 @@ class EnsureRootfsTest(unittest.TestCase):
                 mock.patch.object(buildroot, "load_manifest", lambda _: {
                     "tools": {"buildroot": {"version": self.sha, "branch": "lxp",
                                             "url": "https://github.com/Varcain/buildroot.git"}},
-                    "libraries": {"lvgl": {"version": self.lvgl_tag}}})):
+                    "libraries": {"lvgl": {"version": self.lvgl_tag},
+                                  "lxp": {"version": self.lxp_sha, "branch": "main",
+                                          "url": "https://github.com/Varcain/lxp.git"}}})):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
@@ -152,7 +155,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual(image, str(self.out / "images/rootfs.cpio"))
         args = (f"-C {self.src} O={self.out} BR2_DL_DIR={self.root}/dl/br2-downloads "
                 f"OVERTOS_LVBENCH_SITE={self.lvgl} "
-                f"OVERTOS_LVBENCH_LXP_UAPI={self.root}/modules/lxp/include/uapi")
+                f"OVERTOS_LVBENCH_LXP_UAPI={self.lxp_uapi}")
         calls = self._calls()
         self.assertEqual([c[1:] for c in calls],
                          [["", f"{args} BR2_DEFCONFIG={self.out}/ove_defconfig defconfig"],
@@ -181,7 +184,7 @@ class EnsureRootfsTest(unittest.TestCase):
 
         self._yaml("brd/board.yaml", "BR2_D=1")
         self._yaml("app/app.yaml", "BR2_C=1")
-        header = self.root / "modules/lxp/include/uapi/sub/a.h"
+        header = self.lxp_uapi / "sub/a.h"
         header.parent.mkdir()
         header.write_text("1")
         (self.root / "dl" / f"lvgl-{rev_hash('v10')}").mkdir()
@@ -410,7 +413,7 @@ class EnsureRootfsTest(unittest.TestCase):
                 self.assertEqual(self._calls(), [])
 
     def test_digest_leaves_out_an_empty_workspace_layer(self):
-        args = (self.ws, str(self.src), "v9", str(self.root / "modules/lxp/include/uapi"))
+        args = (self.ws, str(self.src), "v9", str(self.lxp_uapi))
         with mock.patch.object(buildroot, "_layers",
                                return_value={"board": [], "app": []}):
             without = buildroot._inputs_digest(*args)
@@ -463,7 +466,7 @@ class EnsureRootfsTest(unittest.TestCase):
 
     def test_cache_key_matches_the_build_stamps(self):
         self._yaml("app/app.yaml", "BR2_C=1")
-        header = self.root / "modules/lxp/include/uapi/a.h"
+        header = self.lxp_uapi / "a.h"
         header.write_text("1")
         self._cmd()
         self._calls()
@@ -497,7 +500,7 @@ class EnsureRootfsTest(unittest.TestCase):
     def _args(self):
         return (f"O={self.out} BR2_DL_DIR={self.root}/dl/br2-downloads "
                 f"OVERTOS_LVBENCH_SITE={self.lvgl} "
-                f"OVERTOS_LVBENCH_LXP_UAPI={self.root}/modules/lxp/include/uapi")
+                f"OVERTOS_LVBENCH_LXP_UAPI={self.lxp_uapi}")
 
     def test_targets_run_after_configure_with_ove_variables_last(self):
         with self.assertRaises(SystemExit) as exit_:
@@ -700,7 +703,7 @@ class EnsureRootfsTest(unittest.TestCase):
                 (self.root / "ws" / name).unlink()
 
     def test_digest_covers_package_lines_only_when_there_are_some(self):
-        args = (self.ws, str(self.src), "v9", str(self.root / "modules/lxp/include/uapi"))
+        args = (self.ws, str(self.src), "v9", str(self.lxp_uapi))
         self._yaml("app/app.yaml", "BR2_C=1")
         self._ws_config(name="busybox.config")
         old = hashlib.sha256(b"BR2_A=y\nBR2_B=y\n" + repr(
@@ -1310,6 +1313,23 @@ class EnsureRootfsTest(unittest.TestCase):
             buildroot.ensure_rootfs(self.ws)
         self.assertIn("ove download", "\n".join(logs.output))
         self.assertEqual(self._calls(), [])
+
+    def test_lxp_dev_mode_uses_dev_uapi_and_refuses_cache_key(self):
+        lxp_switch = self.root / "output/lxp-dev/.ove-dev"
+        lxp_switch.parent.mkdir(parents=True, exist_ok=True)
+        lxp_switch.touch()
+        with self.assertLogs("ove", "ERROR") as logs, \
+                self.assertRaises(SystemExit) as exit_:
+            self._key()
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("run 'ove lxp --reset' first", "\n".join(logs.output))
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_rootfs(self.ws)
+        self.assertIn("ove lxp --modify", "\n".join(logs.output))
+        dev_uapi = self.root / "lxp-dev/include/uapi"
+        dev_uapi.mkdir(parents=True)
+        buildroot.ensure_rootfs(self.ws)
+        self.assertIn(f"OVERTOS_LVBENCH_LXP_UAPI={dev_uapi}", self._calls()[0][2])
 
 
 class FindOveDirTest(unittest.TestCase):

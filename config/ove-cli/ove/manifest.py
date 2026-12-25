@@ -47,6 +47,11 @@ def load_manifest(ove_dir):
     return data
 
 
+def invalidate_manifest_cache(ove_dir):
+    """Drop any cached manifest entry for *ove_dir*."""
+    _manifest_cache.pop(os.path.abspath(ove_dir), None)
+
+
 def get_component(manifest, *path, default=None):
     """Traverse *manifest* dict by key *path*.
 

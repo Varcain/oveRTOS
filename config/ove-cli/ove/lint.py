@@ -32,10 +32,10 @@ from .workspace import find_ove_dir
 logger = logging.getLogger("ove")
 
 
-def _run(cmd, cwd=None):
+def _run(cmd, cwd=None, env=None):
     """Return (rc, output) running cmd; rc=127 if binary missing."""
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except FileNotFoundError:
         return 127, ""
@@ -57,11 +57,9 @@ def _git_ignored(root):
 def _glob(root, *exts):
     """Walk root and yield files matching any of *exts, skipping what git
     ignores."""
-    # Generated / vendored trees, and modules/ (git submodules such as lxp,
-    # which follow their own project's style and which CI's lint job does not
-    # check out).
+    # Generated / vendored trees.
     skip = {".git", "output", "dl", ".venv", "target", "build", "zig-cache",
-            ".zig-cache", "node_modules", "__pycache__", "modules"}
+            ".zig-cache", "node_modules", "__pycache__"}
     ignored = _git_ignored(root)
     for d, dirs, files in os.walk(root):
         # Prune in place so os.walk never descends into skipped trees.
@@ -214,6 +212,27 @@ def _clang_tidy_missing_tool(tool):
     return ("clang-tidy", status, f"{tool} not installed")
 
 
+def _stub_lxp_stale(stub_db, lxp_src):
+    """Return True if *stub_db* does not compile lxp_async_gate.c from *lxp_src*."""
+    import json
+
+    want = os.path.realpath(os.path.join(lxp_src, "src", "lxp_async_gate.c"))
+    try:
+        with open(stub_db, encoding="utf-8") as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(entries, list):
+        return True
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        src = entry.get("file")
+        if isinstance(src, str) and os.path.basename(src) == "lxp_async_gate.c":
+            return os.path.realpath(src) != want
+    return True
+
+
 def _clang_tidy(ove_dir, check):
     """Analyze in-scope C/C++ sources from the host stub compile database."""
     import json
@@ -222,17 +241,35 @@ def _clang_tidy(ove_dir, check):
     if not shutil.which("clang-tidy"):
         return _clang_tidy_missing_tool("clang-tidy")
 
-    # Configure the host stub build on bare checkouts.
+    # Configure the host stub build on bare checkouts, or reconfigure if its
+    # LXP source path drifted (e.g. dev mode toggled or pre-migration DB).
     stub_build = os.path.join(ove_dir, "output", "tests", "stub")
     stub_db = os.path.join(stub_build, "compile_commands.json")
-    if not os.path.isfile(stub_db):
+    has_manifest = os.path.isfile(os.path.join(ove_dir, "manifest.yaml"))
+    lxp_src = None
+    if has_manifest:
+        from .lxp import ensure_lxp
+        try:
+            lxp_src = ensure_lxp(ove_dir)
+        except SystemExit:
+            return ("clang-tidy", "FAIL", "failed to ensure LXP sources")
+
+    need_configure = not os.path.isfile(stub_db)
+    if not need_configure and lxp_src:
+        need_configure = _stub_lxp_stale(stub_db, lxp_src)
+
+    if need_configure:
         cmake = shutil.which("cmake")
         if not cmake:
             return _clang_tidy_missing_tool("cmake")
         os.makedirs(stub_build, exist_ok=True)
-        rc, out = _run([cmake, "-S", os.path.join(ove_dir, "tests"),
-                        "-B", stub_build, "-DCMAKE_BUILD_TYPE=Debug"],
-                       cwd=ove_dir)
+        cmd = [cmake, "-S", os.path.join(ove_dir, "tests"),
+               "-B", stub_build, "-DCMAKE_BUILD_TYPE=Debug"]
+        cmake_env = None
+        if lxp_src:
+            cmake_env = dict(os.environ)
+            cmake_env["OVE_LXP_DIR"] = lxp_src
+        rc, out = _run(cmd, cwd=ove_dir, env=cmake_env)
         if rc != 0:
             if out.strip():
                 logger.error("%s", out)

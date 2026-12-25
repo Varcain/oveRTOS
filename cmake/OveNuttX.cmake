@@ -37,18 +37,23 @@ macro(ove_nuttx_setup)
     if(DEFINED ENV{OVE_APP_DIR} AND NOT DEFINED OVE_APP_DIR)
         set(OVE_APP_DIR "$ENV{OVE_APP_DIR}")
     endif()
+    if(DEFINED ENV{OVE_DL_DIR} AND NOT "$ENV{OVE_DL_DIR}" STREQUAL ""
+       AND NOT DEFINED OVE_DL_DIR)
+        set(OVE_DL_DIR "$ENV{OVE_DL_DIR}")
+    endif()
 
-    # Fallback: read .ove_env (key=value format, written by build.py)
-    if(NOT DEFINED OVE_DIR)
-        set(_ove_env "${CMAKE_CURRENT_SOURCE_DIR}/.ove_env")
-        if(EXISTS "${_ove_env}")
-            file(STRINGS "${_ove_env}" _env_lines)
-            foreach(_line ${_env_lines})
-                if(_line MATCHES "^([A-Za-z_]+)=(.+)$")
+    # Fallback: read .ove_env (key=value format, written by build.py) for any
+    # variable not already provided via -D or the environment.
+    set(_ove_env "${CMAKE_CURRENT_SOURCE_DIR}/.ove_env")
+    if(EXISTS "${_ove_env}")
+        file(STRINGS "${_ove_env}" _env_lines)
+        foreach(_line ${_env_lines})
+            if(_line MATCHES "^([A-Za-z_]+)=(.+)$")
+                if(NOT DEFINED ${CMAKE_MATCH_1})
                     set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
                 endif()
-            endforeach()
-        endif()
+            endif()
+        endforeach()
     endif()
 
     if(NOT DEFINED OVE_DIR)
@@ -57,9 +62,7 @@ macro(ove_nuttx_setup)
     if(NOT DEFINED OVE_GEN_DIR)
         set(OVE_GEN_DIR "${OVE_DIR}/output/generated")
     endif()
-
-    set(OVE_DL_DIR "$ENV{OVE_DL_DIR}")
-    if(NOT OVE_DL_DIR)
+    if(NOT DEFINED OVE_DL_DIR OR "${OVE_DL_DIR}" STREQUAL "")
         set(OVE_DL_DIR "${OVE_DIR}/dl")
     endif()
 
@@ -90,14 +93,14 @@ macro(ove_nuttx_setup)
         ${OVE_DIR}/include
         ${OVE_DIR}/backends/nuttx/include
         ${OVE_DIR}/backends/common
-        # lxp module (the Linux personality) public headers. OveCommon.cmake adds these
-        # for the FreeRTOS/standalone path; the NuttX build assembles its own include
-        # list, so mirror them here. The module's own units get its private src/ from
-        # lxp_sources.cmake.
-        ${OVE_DIR}/modules/lxp/include
         ${OVE_GEN_DIR}
         ${OVE_GEN_DIR}/generated_models
     )
+    if(OVE_LINUX)
+        # LXP public headers; the module's own units get its private src/ from
+        # lxp_sources.cmake.
+        list(APPEND _OVE_NX_INCLUDE_DIRS ${OVE_LXP_DIR}/include)
+    endif()
 
     # App include paths
     if(APP_INCLUDE_DIRS)

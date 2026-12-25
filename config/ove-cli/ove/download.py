@@ -316,15 +316,31 @@ def download_buildroot(manifest, dl_dir, ws_dl_dir=None):
     return ok
 
 
-def discard_old_buildroot_trees(ove_dir, dl_dir):
-    """Remove Buildroot fork checkouts of pins other than the manifest's."""
-    sha = get_component(load_manifest(ove_dir), "tools", "buildroot",
-                        "version")
+def download_lxp(manifest, dl_dir, ws_dl_dir=None):
+    """Download LXP (the Linux personality core and RTOS ports)."""
+    url = get_component(manifest, "libraries", "lxp", "url")
+    sha = get_component(manifest, "libraries", "lxp", "version")
+    if not url or not sha:
+        logger.error("lxp version/url missing from manifest.yaml")
+        return False
+
+    dest, link, global_link = hashed_dir(dl_dir, "lxp", sha, ws_dl_dir)
+    ok = git_fetch_commit(url, sha, dest, "lxp")
+    if os.path.isdir(dest):
+        update_symlink(link, dest)
+        if global_link:
+            update_symlink(global_link, dest)
+    return ok
+
+
+def _discard_old_pinned_trees(dl_dir, prefix, sha):
+    """Remove hashed checkouts of *prefix* for pins other than *sha*."""
     if not sha or not os.path.isdir(dl_dir):
         return 0
+    pattern = re.compile(rf"{re.escape(prefix)}-([0-9a-f]{{8}})(\.part|\.lock)?")
     removed = 0
     for name in sorted(os.listdir(dl_dir)):
-        m = re.fullmatch(r"buildroot-([0-9a-f]{8})(\.part|\.lock)?", name)
+        m = pattern.fullmatch(name)
         if not m or m.group(1) == rev_hash(sha):
             continue
         path = os.path.join(dl_dir, name)
@@ -335,6 +351,20 @@ def discard_old_buildroot_trees(ove_dir, dl_dir):
             if not m.group(2):
                 removed += 1
     return removed
+
+
+def discard_old_buildroot_trees(ove_dir, dl_dir):
+    """Remove Buildroot fork checkouts of pins other than the manifest's."""
+    sha = get_component(load_manifest(ove_dir), "tools", "buildroot",
+                        "version")
+    return _discard_old_pinned_trees(dl_dir, "buildroot", sha)
+
+
+def discard_old_lxp_trees(ove_dir, dl_dir):
+    """Remove LXP checkouts of pins other than the manifest's."""
+    sha = get_component(load_manifest(ove_dir), "libraries", "lxp",
+                        "version")
+    return _discard_old_pinned_trees(dl_dir, "lxp", sha)
 
 
 def download_lvgl(manifest, dl_dir, ws_dl_dir=None):
@@ -1236,6 +1266,7 @@ def download_all(ws):
         if get_bool(config, "CONFIG_OVE_LINUX"):
             if not lvgl_checked:
                 ok = download_lvgl(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
+            ok = download_lxp(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
             ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
 
         if get_bool(config, "CONFIG_OVE_INFER"):
@@ -1329,7 +1360,7 @@ def cmd_download(args):
         if get_bool(ws.config, "CONFIG_OVE_NET"):
             wanted += ["lwip", "mbedtls"]
         if get_bool(ws.config, "CONFIG_OVE_LINUX"):
-            wanted += [n for n in ("lvgl", "buildroot") if n not in wanted]
+            wanted += [n for n in ("lvgl", "lxp", "buildroot") if n not in wanted]
         write_stdout_safe(f"[dry-run] would download into {sanitize_text(ws.ws_dl_dir)}\n")
         for name in wanted:
             write_stdout_safe(f"[dry-run]   {sanitize_text(name)}\n")

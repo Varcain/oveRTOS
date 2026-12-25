@@ -361,7 +361,7 @@ workers at nice -20 and nice 19 while a higher-priority native task wakes at
 wakeup count:
 
 ```sh
-cd modules/lxp/ports/qemu-mps2
+cd dl/lxp/ports/qemu-mps2   # or lxp-dev/ports/qemu-mps2 in LXP dev mode
 M=9 bash run.sh
 ```
 
@@ -854,7 +854,7 @@ When `CONFIG_OVE_LINUX` is set, the board adds
 `-Wl,--wrap=arch_syscall_oops` for native Zephyr syscall rejection.
 `qemu-run.sh` loads the rootfs into PSRAM. The
 `CONFIG_USERSPACE` knobs come from `config/templates/prj.conf.j2`; LXP's Zephyr
-port (`modules/lxp/ports/zephyr/lxp_zephyr_port.c`) owns the native K_USER
+port (LXP's `ports/zephyr/lxp_zephyr_port.c`) owns the native K_USER
 thread, memory-domain and fatal-error hooks, so illegal guest accesses terminate
 only the current Linux process. The an500 runs the same personality on a
 Cortex-M7 with Zephyr's ARMv7-M MPU; its Linux overlay moves the LAN9118 node
@@ -872,7 +872,7 @@ and Zephyr an500 bundles open the same dashboard; the Zephyr an521 bundle
 opens a guest console terminal.
 When `CONFIG_OVE_LINUX` is set, the board drops the
 `vPortSVCHandler → SVC_Handler` alias so LXP's FreeRTOS port
-(`modules/lxp/ports/freertos/lxp_freertos_port.c`)
+(LXP's `ports/freertos/lxp_freertos_port.c`)
 owns the `SVC_Handler` vector and forwards FreeRTOS's start-scheduler `svc` to
 `vPortSVCHandler`. The run script injects the rootfs CPIO into PSRAM and attaches
 the interactive console. The `ARM_CM4_MPU` port creates each guest with
@@ -881,7 +881,7 @@ explicit MPU regions, while the coordinator remains privileged.
 
 **NuttX — `qemu-mps2-an500` (Cortex-M7).** Also reuses the *stock* an500 board.
 NuttX is the hard engine: its own `svc #0` *is* the syscall/context-switch ABI, so
-LXP's NuttX port (`modules/lxp/ports/nuttx/lxp_nuttx_port.c`) `irq_attach`es SVCall and identifies a
+LXP's NuttX port (`ports/nuttx/lxp_nuttx_port.c`) `irq_attach`es SVCall and identifies a
 Linux syscall by the saved `CONTROL.nPRIV` bit plus the current personality slot;
 only a privileged NuttX SVC may chain to `arm_svcall`. Each program is a real NuttX
 task created with `nxtask_init`, and both launch and resume set `CONTROL.nPRIV` in
@@ -910,7 +910,7 @@ provider composition, and supplies the immutable rootfs fields to each launch.
 The application manifest supplies build-time topology while its C code supplies
 only per-launch console, diagnostic, RT-scope, and scenario policy. The
 personality core and selected port under
-`modules/lxp/ports/{freertos,nuttx,zephyr}/` are pulled in by the generated
+LXP's `ports/{freertos,nuttx,zephyr}/` are pulled in by the generated
 `ove_config.cmake`; oveRTOS's corresponding
 `*_lxp_host.c` file supplies board storage, priorities, memory policy, and
 stable-HAL callbacks.
