@@ -154,7 +154,7 @@ class ClangTidyTest(unittest.TestCase):
 
     def test_stub_lxp_stale_triggers_reconfigure_with_env(self):
         pinned = self.root / "dl/lxp-aaaaaaaa"
-        dev = self.root / "lxp-dev"
+        dev = self.root / "output/dev/lxp"
         for d in (pinned, dev):
             (d / "src").mkdir(parents=True)
             (d / "src/lxp_async_gate.c").touch()

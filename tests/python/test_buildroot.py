@@ -947,8 +947,8 @@ class EnsureRootfsTest(unittest.TestCase):
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def _dev(self):
-        """A committed copy in buildroot-dev, with the dev switch on."""
-        copy = self.root / "buildroot-dev"
+        """A committed copy in output/dev/buildroot, with the dev switch on."""
+        copy = self.root / "output/dev/buildroot"
         shutil.copytree(self.src, copy)
         (copy / ".gitignore").write_text("/output*\n")
         (copy / "README").write_text("1")
@@ -1165,11 +1165,42 @@ class EnsureRootfsTest(unittest.TestCase):
     def test_modify_refuses_a_copy_that_is_not_a_clone(self):
         self._git(self.root, "init", "-q")
         self._git(self.root, "remote", "add", "origin", "x")
-        (self.root / "buildroot-dev").mkdir()
+        copy = self.root / "output/dev/buildroot"
+        copy.mkdir(parents=True)
         with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit) as exit_:
             self._cmd(modify=True)
         self.assertEqual(exit_.exception.code, 1)
         self.assertFalse(self.switch.exists())
+        copy.rmdir()
+
+        # Regular file at output/dev/buildroot
+        copy.write_text("not a dir\n")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as exit_:
+            self._cmd(modify=True)
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("exists and is not a git clone", "\n".join(logs.output))
+        self.assertFalse(self.switch.exists())
+        self.assertEqual(sorted(p.name for p in copy.parent.glob("buildroot.part*")), [])
+        copy.unlink()
+
+        # Broken symlink at output/dev/buildroot
+        copy.symlink_to(self.root / "nonexistent-target")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as exit_:
+            self._cmd(modify=True)
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("exists and is not a git clone", "\n".join(logs.output))
+        self.assertFalse(self.switch.exists())
+        copy.unlink()
+
+        # Non-directory parent at output/dev
+        copy.parent.rmdir()
+        copy.parent.write_text("not a dir\n")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as exit_:
+            self._cmd(modify=True)
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("Cannot create", "\n".join(logs.output))
+        self.assertFalse(self.switch.exists())
+        copy.parent.unlink()
 
     def test_modify_clones_the_pin_once_and_reset_keeps_it(self):
         url, work, bare = ("https://github.com/Varcain/buildroot.git",
@@ -1181,8 +1212,9 @@ class EnsureRootfsTest(unittest.TestCase):
             self._git(work, "commit", "-qm", text)
         self.sha = self._git(work, "rev-parse", "HEAD~")
         self._git(self.root, "clone", "-q", "--bare", str(work), str(bare))
-        copy, kept = self.root / "buildroot-dev", self.root / "output/buildroot-dev/p"
+        copy, kept = self.root / "output/dev/buildroot", self.root / "output/buildroot-dev/p"
         self.ws.require_config = mock.Mock(side_effect=AssertionError)
+        self.assertFalse(copy.parent.exists())
 
         def run(src=bare, **flag):
             with mock.patch.dict(os.environ, {
@@ -1213,7 +1245,7 @@ class EnsureRootfsTest(unittest.TestCase):
         with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
             run(src=self.root / "missing", modify=True)
         self.assertFalse(self.switch.exists())
-        self.assertEqual(sorted(p.name for p in self.root.glob("buildroot-dev*")), [])
+        self.assertEqual(sorted(p.name for p in copy.parent.glob("buildroot*")), [])
 
     def _manifest(self):
         path = self.root / "manifest.yaml"
@@ -1270,7 +1302,7 @@ class EnsureRootfsTest(unittest.TestCase):
                                               self._git(self.root, "init", "-q")),
                  "is not a git clone")):
             with self.subTest(name):
-                shutil.rmtree(self.root / "buildroot-dev", ignore_errors=True)
+                shutil.rmtree(self.root / "output/dev/buildroot", ignore_errors=True)
                 copy, manifest, new = self._pinned()
                 change(copy, manifest)
                 text = manifest.read_text()
@@ -1326,7 +1358,7 @@ class EnsureRootfsTest(unittest.TestCase):
         with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
             buildroot.ensure_rootfs(self.ws)
         self.assertIn("ove lxp --modify", "\n".join(logs.output))
-        dev_uapi = self.root / "lxp-dev/include/uapi"
+        dev_uapi = self.root / "output/dev/lxp/include/uapi"
         dev_uapi.mkdir(parents=True)
         buildroot.ensure_rootfs(self.ws)
         self.assertIn(f"OVERTOS_LVBENCH_LXP_UAPI={dev_uapi}", self._calls()[0][2])
@@ -1337,10 +1369,10 @@ class FindOveDirTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
-        nested = root / "buildroot-dev/package/x"
+        nested = root / "output/dev/buildroot/package/x"
         nested.mkdir(parents=True)
         for path in (root / "Config.in", root / "manifest.yaml",
-                     root / "buildroot-dev/Config.in", nested / "Config.in"):
+                     root / "output/dev/buildroot/Config.in", nested / "Config.in"):
             path.touch()
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(nested)

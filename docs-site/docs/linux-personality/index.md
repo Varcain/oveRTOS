@@ -151,4 +151,4 @@ there.
 LXP owns the port boundary (pinned in `manifest.yaml` under `libraries.lxp`;
 use `ove lxp --modify` / `--finish` for local development). See
 `docs/port-ownership.md` and `scripts/check-decoupled.sh` in the LXP repository
-(`dl/lxp/` or `lxp-dev/`), which runs in LXP CI.
+(`dl/lxp/` or `output/dev/lxp/`), which runs in LXP CI.

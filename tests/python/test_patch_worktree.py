@@ -245,6 +245,19 @@ class SharedSourceTreeTest(_GitSourceCase):
         self.assertEqual(discard_unreferenced_source_trees(self.root, self.dl_dir), 1)
         self.assertFalse(os.path.exists(tree))
 
+    def test_clean_sources_ignores_output_dev(self):
+        self._patch_a("bravo")
+        ws = self._workspace("a")
+        tree = self._shared(ws)
+        os.unlink(os.path.join(ws.build_dir, ".ove-source-trees"))
+        for clone in (os.path.join(self.root, "output", "dev", "buildroot"),
+                      os.path.join(self.root, "output", "dev", "lxp")):
+            os.makedirs(clone)
+            self._write(os.path.join(clone, ".ove-source-trees"), f"{tree}\n")
+
+        self.assertEqual(discard_unreferenced_source_trees(self.root, self.dl_dir), 1)
+        self.assertFalse(os.path.exists(tree))
+
     def test_clean_sources_keeps_the_active_external_workspace_trees(self):
         self._patch_a("bravo")
         external = os.path.join(self.root, "app", "output", "board", "rtos", "app")

@@ -361,7 +361,7 @@ workers at nice -20 and nice 19 while a higher-priority native task wakes at
 wakeup count:
 
 ```sh
-cd dl/lxp/ports/qemu-mps2   # or lxp-dev/ports/qemu-mps2 in LXP dev mode
+cd dl/lxp/ports/qemu-mps2   # or output/dev/lxp/ports/qemu-mps2 in LXP dev mode
 M=9 bash run.sh
 ```
 

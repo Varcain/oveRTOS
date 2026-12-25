@@ -275,7 +275,7 @@ def _checks():
                             "path": copy, "version": "dev mode"})
             else:
                 out.append({"name": "dl:lxp", "status": _WARN,
-                            "detail": "dev mode enabled but lxp-dev/ missing — "
+                            "detail": "dev mode enabled but output/dev/lxp/ missing — "
                                       "run 'ove lxp --modify' (or --reset)"})
         elif get_component(manifest, "libraries", "lxp"):
             src = lxp.lxp_dir(ove_dir, manifest=manifest)

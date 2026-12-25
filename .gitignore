@@ -49,12 +49,6 @@ target/
 .config.old
 dl/
 output/
-# Editable Buildroot and LXP copies (ove buildroot --modify, ove lxp --modify);
-# ignored so lint and format never walk into them
-/buildroot-dev/
-/buildroot-dev.part/
-/lxp-dev/
-/lxp-dev.part/
 defconfig
 .venv/
 .venv-docs/

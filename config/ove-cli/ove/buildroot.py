@@ -5,7 +5,7 @@
 # This file is part of oveRTOS.
 
 """Build the Linux personality rootfs from the pinned Buildroot fork,
-or from its editable copy in buildroot-dev/ (dev mode)."""
+or from its editable copy in output/dev/buildroot/ (dev mode)."""
 
 import collections
 import contextlib
@@ -165,8 +165,13 @@ def _customised(ws):
                for name in ("buildroot.config", *(f"{p}.config" for p in _PACKAGES)))
 
 
+def dev_copy(ove_dir):
+    """The editable Buildroot git clone path."""
+    return os.path.join(ove_dir, "output", "dev", "buildroot")
+
+
 def _switch(ws):
-    """The file that turns dev mode on: builds use the buildroot-dev/ copy."""
+    """The file that turns dev mode on: builds use the output/dev/buildroot/ copy."""
     return os.path.join(ws.output_dir, "buildroot-dev", ".ove-dev")
 
 
@@ -312,7 +317,7 @@ def _setup(ws, out):
     lvgl_tag = get_component(manifest, "libraries", "lvgl", "version") or ""
     dev = _is_dev(out)
     if dev:
-        sha, src = "dev", os.path.join(ws.ove_dir, "buildroot-dev")
+        sha, src = "dev", dev_copy(ws.ove_dir)
         hint = "run 'ove buildroot --modify' (or --reset)"
     else:
         sha = get_component(manifest, "tools", "buildroot", "version") or ""
@@ -842,14 +847,22 @@ def _clone(copy, pin):
 
 
 def modify(ws):
-    """Clone the fork at the pin into buildroot-dev/ (once); dev mode on."""
+    """Clone the fork at the pin into output/dev/buildroot/ (once); dev mode on."""
     url, branch, pin = _fork(ws)
-    copy = os.path.join(ws.ove_dir, "buildroot-dev")
-    if os.path.isdir(copy):
+    copy = dev_copy(ws.ove_dir)
+    if os.path.lexists(copy):
+        if not os.path.isdir(copy):
+            logger.error(f"{copy} exists and is not a git clone; move it away and rerun")
+            sys.exit(1)
         _clone(copy, pin)
     else:
         part, ssh = copy + ".part", re.sub(r"^https://([^/]+)/", r"git@\1:", url)
         shutil.rmtree(part, ignore_errors=True)
+        try:
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+        except OSError as exc:
+            logger.error(f"Cannot create {os.path.dirname(copy)}: {exc}")
+            sys.exit(1)
         steps = [["clone", "--no-checkout", "--branch", branch, url, part],
                  ["-C", part, "fetch", "-q", "origin", pin],
                  ["-C", part, "checkout", "-q", "-B", branch, pin]]
@@ -877,7 +890,7 @@ def modify(ws):
 def finish(ws):
     """Pin the copy's HEAD in manifest.yaml, fetched into dl/; dev mode off."""
     url, branch, pin = _fork(ws)
-    copy = os.path.join(os.path.abspath(ws.ove_dir), "buildroot-dev")
+    copy = os.path.abspath(dev_copy(ws.ove_dir))
     if not os.path.isdir(copy):
         logger.error(f"No Buildroot dev copy in {copy}; run 'ove buildroot --modify'")
         sys.exit(1)
@@ -935,7 +948,7 @@ def reset(ws):
         os.unlink(_switch(ws))
     except FileNotFoundError:
         print("Buildroot dev mode is off.")
-    kept = [d for d in (os.path.join(ws.ove_dir, "buildroot-dev"),
+    kept = [d for d in (dev_copy(ws.ove_dir),
                         os.path.dirname(_switch(ws))) if os.path.isdir(d)]
     print(f"Building from the pinned Buildroot fork; kept: {', '.join(kept) or 'nothing'} "
           "(and <workspace>/build/buildroot-dev/ in workspaces with their own "

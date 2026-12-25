@@ -140,7 +140,7 @@ If the board/RTOS/app you typed isn't listed, you have a typo or the app is miss
 ```bash
 make clean       # clean the active workspace
 # or
-make clean-all   # nuke output/ entirely
+make clean-all   # clean output/ (preserves output/dev/)
 ```
 
 Each `<board>.<rtos>.<app>` combination already gets its own `output/<board>/<rtos>/<app>/` workspace, so they don't normally collide.

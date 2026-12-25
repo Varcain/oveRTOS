@@ -46,7 +46,7 @@ tools:
   # The Buildroot fork that builds the Linux personality rootfs; `ove download`
   # fetches this commit shallow into dl/buildroot-<hash> for CONFIG_OVE_LINUX
   # workspaces.  `branch` records where pins come from; `ove buildroot --modify`
-  # clones it into buildroot-dev/ for working on the fork, and
+  # clones it into output/dev/buildroot/ for working on the fork, and
   # `ove buildroot --finish` pins that copy's HEAD here.
   buildroot:
     url: "https://github.com/Varcain/buildroot.git"
@@ -111,7 +111,7 @@ libraries:
   # LXP — Linux personality core and RTOS ports; `ove download` fetches this
   # commit shallow into dl/lxp-<hash> for CONFIG_OVE_LINUX workspaces.
   # `branch` records where pins come from; `ove lxp --modify` clones it into
-  # lxp-dev/ for working on LXP, and `ove lxp --finish` pins that copy's HEAD
+  # output/dev/lxp/ for working on LXP, and `ove lxp --finish` pins that copy's HEAD
   # here.
   lxp:
     url: "https://github.com/Varcain/lxp.git"

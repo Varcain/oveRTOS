@@ -117,7 +117,8 @@ class LxpDevModeTest(unittest.TestCase):
         self.assertEqual(_git(fetched, "rev-parse", "HEAD"), self.sha)
         self.assertEqual(lxp.require_lxp(str(self.root)), expected)
 
-        # Dev mode selects lxp-dev/ and fails cleanly when copy is missing
+        # Dev mode selects output/dev/lxp/ and fails cleanly when copy is missing
+        self.assertEqual(self.copy, self.root / "output/dev/lxp")
         self.switch.parent.mkdir(parents=True, exist_ok=True)
         self.switch.touch()
         self.assertEqual(lxp.lxp_dir(str(self.root)), str(self.copy))
@@ -126,7 +127,7 @@ class LxpDevModeTest(unittest.TestCase):
                 fn(str(self.root))
             self.assertIn("ove lxp --modify", "\n".join(logs.output))
 
-        self.copy.mkdir()
+        self.copy.mkdir(parents=True)
         with self.assertLogs("ove", "INFO") as logs:
             self.assertEqual(lxp.require_lxp(str(self.root)), str(self.copy))
         self.assertIn("LXP dev mode", "\n".join(logs.output))
@@ -153,6 +154,7 @@ class LxpDevModeTest(unittest.TestCase):
                     "GIT_ALLOW_PROTOCOL": "file"}):
                 return self._cmd(**flags)
 
+        self.assertFalse(self.copy.parent.exists())
         out = run(modify=True)
         self.assertIn("run 'ove build'", out)
         self.assertEqual(_git(self.copy, "rev-parse", "HEAD"), self.sha)
@@ -182,12 +184,12 @@ class LxpDevModeTest(unittest.TestCase):
         with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
             run(src=self.root / "missing", modify=True)
         self.assertFalse(self.switch.exists())
-        self.assertEqual(sorted(p.name for p in self.root.glob("lxp-dev*")), [])
+        self.assertEqual(sorted(p.name for p in self.copy.parent.glob("lxp*")), [])
 
     def test_modify_refuses_non_clone_directory(self):
         self._write_manifest()
         _git(self.root, "init", "-q")
-        self.copy.mkdir()
+        self.copy.mkdir(parents=True)
         with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as ex:
             self._cmd(modify=True)
         self.assertEqual(ex.exception.code, 1)
@@ -279,17 +281,18 @@ class LxpDevModeTest(unittest.TestCase):
 
     def test_modify_refuses_file_or_broken_symlink_and_missing_origin(self):
         self._write_manifest()
-        # Regular file at lxp-dev
+        self.copy.parent.mkdir(parents=True, exist_ok=True)
+        # Regular file at output/dev/lxp
         self.copy.write_text("not a dir\n", encoding="utf-8")
         with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as ex:
             self._cmd(modify=True)
         self.assertEqual(ex.exception.code, 1)
         self.assertIn("exists and is not a git clone", "\n".join(logs.output))
         self.assertFalse(self.switch.exists())
-        self.assertEqual(sorted(p.name for p in self.root.glob("lxp-dev.part*")), [])
+        self.assertEqual(sorted(p.name for p in self.copy.parent.glob("lxp.part*")), [])
         self.copy.unlink()
 
-        # Broken symlink at lxp-dev
+        # Broken symlink at output/dev/lxp
         self.copy.symlink_to(self.root / "nonexistent-target")
         with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as ex:
             self._cmd(modify=True)
@@ -297,6 +300,16 @@ class LxpDevModeTest(unittest.TestCase):
         self.assertIn("exists and is not a git clone", "\n".join(logs.output))
         self.assertFalse(self.switch.exists())
         self.copy.unlink()
+
+        # Non-directory parent at output/dev
+        self.copy.parent.rmdir()
+        self.copy.parent.write_text("not a dir\n", encoding="utf-8")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit) as ex:
+            self._cmd(modify=True)
+        self.assertEqual(ex.exception.code, 1)
+        self.assertIn("Cannot create", "\n".join(logs.output))
+        self.assertFalse(self.switch.exists())
+        self.copy.parent.unlink()
 
         # Existing git clone with no origin remote
         self._make_dev_repo()
@@ -485,7 +498,8 @@ class OveWerrorLxpSourcesTest(unittest.TestCase):
             sw = ove_dir / "output/lxp-dev/.ove-dev"
             sw.parent.mkdir(parents=True)
             sw.touch()
-            self.assertEqual(resolve((f"-DOVE_DL_DIR={ws_dl}",)), str(ove_dir / "lxp-dev"))
+            self.assertEqual(resolve((f"-DOVE_DL_DIR={ws_dl}",)),
+                             str(ove_dir / "output/dev/lxp"))
             # ENV{OVE_LXP_DIR} beats dev switch
             self.assertEqual(resolve((f"-DOVE_DL_DIR={ws_dl}",), env={"OVE_LXP_DIR": "/env/lxp"}),
                              "/env/lxp")
@@ -500,7 +514,7 @@ class OveWerrorLxpSourcesTest(unittest.TestCase):
             ove_dir = root / "ove"
             pin_a = ove_dir / "dl/lxp-aaaaaaaa"
             pin_b = ove_dir / "dl/lxp-bbbbbbbb"
-            dev = ove_dir / "lxp-dev"
+            dev = ove_dir / "output/dev/lxp"
             for tree in (pin_a, pin_b, dev):
                 (tree / "src").mkdir(parents=True)
                 (tree / "src/a.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
@@ -594,8 +608,8 @@ class BuildLxpWiringTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            lxp_dir = root / "lxp-dev"
-            lxp_dir.mkdir()
+            lxp_dir = root / "output/dev/lxp"
+            lxp_dir.mkdir(parents=True)
             ws = SimpleNamespace(
                 ove_dir=str(root), app_dir=str(root / "app"),
                 gen_dir=str(root / "gen"), dl_dir=str(root / "dl"),
@@ -628,8 +642,8 @@ class BuildLxpWiringTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            lxp_dir = root / "lxp-dev"
-            lxp_dir.mkdir()
+            lxp_dir = root / "output/dev/lxp"
+            lxp_dir.mkdir(parents=True)
             board_nuttx = root / "board/nuttx"
             board_nuttx.mkdir(parents=True)
             ws = SimpleNamespace(
@@ -668,8 +682,8 @@ class BuildLxpWiringTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            lxp_dir = root / "lxp-dev"
-            lxp_dir.mkdir()
+            lxp_dir = root / "output/dev/lxp"
+            lxp_dir.mkdir(parents=True)
             ws = SimpleNamespace(
                 ove_dir=str(root), app_dir=str(root / "app"),
                 gen_dir=str(root / "gen"), dl_dir=str(root / "dl"),
@@ -757,14 +771,16 @@ class DoctorLxpCheckTest(unittest.TestCase):
             self.assertEqual(res["status"], "OK")
             self.assertEqual(res["path"], str(pinned))
 
-            # Dev mode without lxp-dev/ -> WARN
+            # Dev mode without output/dev/lxp/ -> WARN
             sw = Path(lxp.switch_path(str(root)))
             sw.parent.mkdir(parents=True)
             sw.touch()
-            self.assertEqual(check_lxp(root)["status"], "WARN")
-            # Dev mode with lxp-dev/ -> OK with "dev mode"
+            res = check_lxp(root)
+            self.assertEqual(res["status"], "WARN")
+            self.assertIn("output/dev/lxp/", res["detail"])
+            # Dev mode with output/dev/lxp/ -> OK with "dev mode"
             dev = Path(lxp.dev_copy(str(root)))
-            dev.mkdir()
+            dev.mkdir(parents=True)
             res = check_lxp(root)
             self.assertEqual(res["status"], "OK")
             self.assertEqual(res["path"], str(dev))

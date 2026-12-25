@@ -5,7 +5,7 @@
 # This file is part of oveRTOS.
 
 """Resolve LXP sources from the manifest pin or from the editable copy in
-lxp-dev/ (dev mode)."""
+output/dev/lxp/ (dev mode)."""
 
 import contextlib
 import logging
@@ -23,7 +23,7 @@ logger = logging.getLogger("ove")
 
 
 def switch_path(ove_dir):
-    """The file that turns LXP dev mode on: builds use lxp-dev/."""
+    """The file that turns LXP dev mode on: builds use output/dev/lxp/."""
     return os.path.join(ove_dir, "output", "lxp-dev", ".ove-dev")
 
 
@@ -34,7 +34,7 @@ def is_dev_mode(ove_dir):
 
 def dev_copy(ove_dir):
     """The editable LXP git clone path."""
-    return os.path.join(ove_dir, "lxp-dev")
+    return os.path.join(ove_dir, "output", "dev", "lxp")
 
 
 def lxp_dir(ove_dir, manifest=None):
@@ -119,7 +119,7 @@ def _clone(copy, pin):
 
 
 def modify(ws):
-    """Clone LXP at the pin into lxp-dev/ (once); dev mode on."""
+    """Clone LXP at the pin into output/dev/lxp/ (once); dev mode on."""
     url, branch, pin = _repo(ws.ove_dir)
     copy = dev_copy(ws.ove_dir)
     if os.path.lexists(copy):
@@ -130,6 +130,11 @@ def modify(ws):
     else:
         part, ssh = copy + ".part", re.sub(r"^https://([^/]+)/", r"git@\1:", url)
         shutil.rmtree(part, ignore_errors=True)
+        try:
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+        except OSError as exc:
+            logger.error(f"Cannot create {os.path.dirname(copy)}: {exc}")
+            sys.exit(1)
         steps = [["clone", "--no-checkout", "--branch", branch, url, part],
                  ["-C", part, "fetch", "-q", "origin", pin],
                  ["-C", part, "checkout", "-q", "-B", branch, pin]]
@@ -153,7 +158,7 @@ def modify(ws):
 
 
 def reset(ws):
-    """Switch dev mode off; the lxp-dev/ copy stays."""
+    """Switch dev mode off; the output/dev/lxp/ copy stays."""
     sw = switch_path(ws.ove_dir)
     try:
         os.unlink(sw)

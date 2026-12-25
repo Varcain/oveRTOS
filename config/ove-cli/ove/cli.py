@@ -114,7 +114,7 @@ def main():
     p = sub.add_parser("buildroot",
                        help="Rebuild the Linux personality rootfs from the "
                             "pinned Buildroot fork, or from its editable copy "
-                            "in buildroot-dev/ (--modify)")
+                            "in output/dev/buildroot/ (--modify)")
     p.add_argument("targets", nargs="*",
                    help="Buildroot targets to run in this workspace's output "
                         "(default: build the rootfs)")
@@ -123,11 +123,12 @@ def main():
                    help="Print <profile>-<pin>-<inputs digest>, a key for "
                         "caching the rootfs, and exit")
     g.add_argument("--modify", action="store_true",
-                   help="Clone the Buildroot fork into buildroot-dev/ (once) "
-                        "and build every Linux workspace's rootfs from it")
+                   help="Clone the Buildroot fork into output/dev/buildroot/ "
+                        "(once) and build every Linux workspace's rootfs from "
+                        "it")
     g.add_argument("--reset", action="store_true",
                    help="Build from the pinned fork again (keeps "
-                        "buildroot-dev/ and its outputs)")
+                        "output/dev/buildroot/ and its outputs)")
     g.add_argument("--finish", action="store_true",
                    help="Pin the dev copy's HEAD in manifest.yaml (fetching it "
                         "into dl/) and switch dev mode off; then push the copy "
@@ -136,13 +137,13 @@ def main():
     # ── lxp ────────────────────────────────────────────────────────────
     p = sub.add_parser("lxp",
                        help="Switch between pinned LXP (manifest.yaml) and "
-                            "an editable dev copy in lxp-dev/ (--modify)")
+                            "an editable dev copy in output/dev/lxp/ (--modify)")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--modify", action="store_true",
-                   help="Clone LXP into lxp-dev/ (once) and build every "
+                   help="Clone LXP into output/dev/lxp/ (once) and build every "
                         "Linux workspace and host test from it")
     g.add_argument("--reset", action="store_true",
-                   help="Build from pinned LXP again (keeps lxp-dev/)")
+                   help="Build from pinned LXP again (keeps output/dev/lxp/)")
     g.add_argument("--finish", action="store_true",
                    help="Pin the dev copy's HEAD in manifest.yaml (fetching it "
                         "into dl/) and switch dev mode off; then push the copy "
@@ -218,13 +219,14 @@ def main():
     # ── clean ──────────────────────────────────────────────────────────
     p = sub.add_parser("clean", help="Clean build artifacts")
     p.add_argument("--all", action="store_true",
-                   help="Clean all workspaces (entire output/)")
+                   help="Clean all workspaces (output/, preserving output/dev/)")
     p.add_argument("--sources", action="store_true",
                    help="Remove shared patched RTOS source trees no workspace "
                         "under output/ uses, and Buildroot/LXP checkouts "
                         "of other pins")
     p.add_argument("--dist", action="store_true",
-                   help="Full reset (output/, dl/, .venv, .config)")
+                   help="Full reset (output/ except output/dev/, dl/, .venv, "
+                        ".config)")
 
     # ── manifest ──────────────────────────────────────────────────────
     p = sub.add_parser("manifest",
@@ -507,6 +509,24 @@ def _dispatch(parser, args):
         sys.exit(1)
 
 
+def _clean_output_dir(output_dir):
+    """Remove everything under *output_dir* except ``dev``."""
+    if not os.path.isdir(output_dir):
+        return
+    with os.scandir(output_dir) as entries:
+        for entry in entries:
+            if entry.name == "dev":
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                os.unlink(entry.path)
+            else:
+                shutil.rmtree(entry.path)
+    try:
+        os.rmdir(output_dir)
+    except OSError:
+        pass
+
+
 def _cmd_clean(args):
     """Clean build artifacts."""
     from .workspace import Workspace
@@ -514,20 +534,20 @@ def _cmd_clean(args):
     ws = Workspace()
 
     if args.dist:
-        logger.info("Cleaning everything (output, downloads, venv, config)...")
-        for d in (ws.output_dir, ws.dl_dir, ws.venv_dir):
+        logger.info("Cleaning everything (output except output/dev, downloads, venv, config)...")
+        _clean_output_dir(ws.output_dir)
+        for d in (ws.dl_dir, ws.venv_dir):
             if os.path.isdir(d):
                 shutil.rmtree(d)
         for f in (ws.config_path, ws.config_path + ".old"):
-            if os.path.exists(f):
+            if os.path.lexists(f):
                 os.unlink(f)
 
     elif args.all:
         logger.info("Cleaning all workspaces and toolchains...")
         from .build import discard_all_patch_worktrees
         discard_all_patch_worktrees(ws.dl_dir)
-        if os.path.isdir(ws.output_dir):
-            shutil.rmtree(ws.output_dir)
+        _clean_output_dir(ws.output_dir)
         if os.path.islink(ws.config_path) or os.path.isfile(ws.config_path):
             os.unlink(ws.config_path)
 

@@ -508,14 +508,16 @@ clean-sources:
 clean-all:
 	@$(OVE) clean --all 2>/dev/null || { \
 		echo "Cleaning all workspaces..."; \
-		rm -rf output .config; \
+		if [ -d output ]; then find -H output -mindepth 1 -maxdepth 1 ! -name dev -exec rm -rf {} +; rmdir output 2>/dev/null || true; fi; \
+		rm -f .config; \
 	}
 
 .PHONY: distclean
 distclean:
 	@$(OVE) clean --dist 2>/dev/null || { \
-		echo "Cleaning everything (output, downloads, venv, config)..."; \
-		rm -rf output dl .venv; \
+		echo "Cleaning everything (output except output/dev, downloads, venv, config)..."; \
+		if [ -d output ]; then find -H output -mindepth 1 -maxdepth 1 ! -name dev -exec rm -rf {} +; rmdir output 2>/dev/null || true; fi; \
+		rm -rf dl .venv; \
 		rm -f .config .config.old; \
 	}
 
@@ -648,8 +650,8 @@ help:
 	@echo ""
 	@echo "Clean:"
 	@echo "  clean                   - Clean active workspace"
-	@echo "  clean-all               - Remove all workspaces (output/)"
-	@echo "  distclean               - Full reset (output/, dl/, .venv, .config)"
+	@echo "  clean-all               - Remove all workspaces (output/, keeps output/dev/)"
+	@echo "  distclean               - Full reset (output/ except output/dev/, dl/, .venv, .config)"
 	@echo ""
 	@echo "Scaffolding:"
 	@echo "  ove app new --lang {c,cpp,rust,zig} --name <name>"
