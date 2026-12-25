@@ -97,6 +97,31 @@ class PatchWorktreeTest(_GitSourceCase):
                 check=True, capture_output=True, text=True).stdout,
             "")
 
+    def test_failing_git_apply_with_no_log_file_logs_diagnostics_and_success_is_silent(self):
+        import contextlib
+        import io
+
+        # Valid patch with log_file=None produces zero stdout
+        self._patch_a("bravo")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self._prepare()
+        self.assertEqual(out.getvalue(), "")
+
+        # Bad patch with log_file=None surfaces actual git apply stderr in ERROR logs
+        self._write(
+            os.path.join(self.patches, "0002-bad.patch"),
+            "diff --git a/a.txt b/a.txt\n"
+            "--- a/a.txt\n"
+            "+++ b/a.txt\n"
+            "@@ -1 +1 @@\n"
+            "-wrong-context\n"
+            "+broken\n")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            self._prepare()
+        combined = "\n".join(logs.output)
+        self.assertIn("git apply", combined)
+        self.assertIn("patch does not apply", combined)
+
     def test_damaged_patch_owned_path_is_rebuilt(self):
         self._patch_a("bravo")
         self._prepare()
@@ -282,6 +307,21 @@ class SharedSourceTreeTest(_GitSourceCase):
         self._write(os.path.join(tree, "generated.txt"), "new\n")
         with self.assertRaises(SystemExit):
             _check_source_trees_unchanged(ws)
+
+    def test_check_source_trees_unchanged_allows_rename_patch(self):
+        # Create a patch that renames a.txt -> renamed.txt
+        _run("git", "mv", "a.txt", "renamed.txt", cwd=self.source)
+        diff = subprocess.run(
+            ["git", "diff", "--cached", "-M"], cwd=self.source,
+            check=True, capture_output=True, text=True).stdout
+        _run("git", "reset", "-q", "--hard", "HEAD", cwd=self.source)
+        self._write(os.path.join(self.patches, "0001-rename.patch"), diff)
+
+        ws = self._workspace("rename")
+        tree = self._shared(ws)
+        self.assertTrue(os.path.isfile(os.path.join(tree, "renamed.txt")))
+        self.assertFalse(os.path.exists(os.path.join(tree, "a.txt")))
+        _check_source_trees_unchanged(ws)
 
     def test_clean_all_removes_shared_trees(self):
         self._patch_a("bravo")

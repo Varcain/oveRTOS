@@ -28,13 +28,25 @@ logger = logging.getLogger("ove")
 def _preflight_check(ws):
     """Validate workspace prerequisites before building."""
     rtos = ws.rtos
-    # Verify RTOS sources exist in dl/
-    rtos_dir_map = {
-        "freertos": ["FreeRTOS-Kernel", "STM32CubeF7"],
-        "nuttx": ["nuttx"],
-        "zephyr": ["zephyr-workspace"],
-    }
-    candidates = rtos_dir_map.get(rtos, [])
+    # Verify RTOS sources exist in dl/ (or output/dev/zephyr/ in Zephyr dev mode)
+    if rtos == "zephyr":
+        from . import zephyr as zephyr_dev
+        if zephyr_dev.is_dev_mode(ws.ove_dir):
+            zephyr_dev.require_zephyr(ws.ove_dir, quiet=True)
+        else:
+            zephyr_src = zephyr_dev.pinned_zephyr_dir(ws)
+            if not os.path.isdir(zephyr_src):
+                logger.error(
+                    f"Zephyr sources not found at {zephyr_src}. "
+                    f"Run 'ove download' first.")
+                sys.exit(1)
+        candidates = []
+    else:
+        rtos_dir_map = {
+            "freertos": ["FreeRTOS-Kernel", "STM32CubeF7"],
+            "nuttx": ["nuttx"],
+        }
+        candidates = rtos_dir_map.get(rtos, [])
     if candidates:
         found = any(
             os.path.isdir(os.path.join(ws.ws_dl_dir, d))
@@ -185,7 +197,28 @@ def _patch_tree_matches(worktree, manifest):
         return False
 
 
-def _discard_patch_worktree(source_dir, worktree):
+def _run_quiet_git(cmd, *, cwd, log_file=None):
+    """Run a git plumbing command without leaking output to stdout on success."""
+    if log_file is not None:
+        return run(cmd, cwd=cwd, log_file=log_file)
+    res = run(cmd, cwd=cwd, capture=True, check=False)
+    if res.returncode != 0:
+        combined = "\n".join(
+            s.strip() for s in (res.stderr, res.stdout) if s and s.strip()
+        )
+        tail = combined.splitlines()[-25:] if combined else None
+        ui = current_ui()
+        if ui is not None and (not ui.verbose or ui.json_mode or ui.quiet):
+            ui.fail_phase(f"exit {res.returncode}", tail=tail)
+        else:
+            detail = f":\n{combined}" if combined else ""
+            logger.error(f"Command failed (exit {res.returncode}): "
+                         f"{' '.join(cmd)}{detail}")
+        sys.exit(res.returncode)
+    return res
+
+
+def _discard_patch_worktree(source_dir, worktree, *, log_file=None):
     """Remove a generated worktree and its now-stale Git registration."""
     if os.path.islink(worktree) or os.path.isfile(worktree):
         os.unlink(worktree)
@@ -193,7 +226,8 @@ def _discard_patch_worktree(source_dir, worktree):
         shutil.rmtree(worktree)
     # A deleted worktree becomes prunable immediately. This never touches the
     # source checkout's files or revision.
-    run(["git", "worktree", "prune"], cwd=source_dir)
+    _run_quiet_git(["git", "worktree", "prune"], cwd=source_dir,
+                   log_file=log_file)
 
 
 def _prepare_patched_git_tree(source_dir, worktree, layers, *,
@@ -216,21 +250,21 @@ def _prepare_patched_git_tree(source_dir, worktree, layers, *,
 
     logger.info("Refreshing patched RTOS source: %s", worktree)
     os.makedirs(os.path.dirname(worktree), exist_ok=True)
-    _discard_patch_worktree(source_dir, worktree)
+    _discard_patch_worktree(source_dir, worktree, log_file=log_file)
 
     state_tmp = os.path.join(
         worktree, f"{_PATCH_STATE_FILE}.tmp.{os.getpid()}")
     try:
-        run(["git", "worktree", "add", "--detach", "--force",
-             worktree, manifest["base"]], cwd=source_dir,
-            log_file=log_file)
+        _run_quiet_git(["git", "worktree", "add", "--quiet", "--detach", "--force",
+                        worktree, manifest["base"]], cwd=source_dir,
+                       log_file=log_file)
         for label, patch_path in series:
             logger.debug("Applying %s: %s", label,
                          os.path.basename(patch_path))
             # Updating the worktree index makes new files part of the verified
             # diff as well; a plain git apply would leave them untracked.
-            run(["git", "apply", "--index", patch_path], cwd=worktree,
-                log_file=log_file)
+            _run_quiet_git(["git", "apply", "--index", patch_path], cwd=worktree,
+                           log_file=log_file)
 
         paths = _patched_paths(worktree)
         state = dict(manifest)
@@ -243,7 +277,7 @@ def _prepare_patched_git_tree(source_dir, worktree, layers, *,
     except BaseException:
         if os.path.exists(state_tmp):
             os.unlink(state_tmp)
-        _discard_patch_worktree(source_dir, worktree)
+        _discard_patch_worktree(source_dir, worktree, log_file=log_file)
         raise
 
     return worktree
@@ -253,14 +287,13 @@ _SOURCE_TREES_DIR = ".ove-worktrees"
 _SOURCE_TREES_RECORD = ".ove-source-trees"
 
 
-def _shared_patched_tree(ws, source_dir, layers, *, log_file=None):
-    """Return the patched source tree shared by every workspace with this patch set.
+def _prepare_shared_patched_tree(source_dir, layers, *, log_file=None,
+                                 on_ready=None):
+    """Materialize the patched source tree shared by every user of this patch set.
 
-    The tree is named after its content (source revision plus the ordered patch
-    set), next to the download, so workspaces with the same patches use one
-    checkout. A build must not write into it (_check_source_trees_unchanged).
-    A lock serializes its preparation, and the workspace records it for
-    `ove clean --sources`.
+    Workspace-independent: places the worktree under ``<parent>/.ove-worktrees/``
+    and serializes preparation with a file lock. If *on_ready* is provided, it
+    is called with the prepared worktree path while the lock is held.
     """
     import fcntl
 
@@ -274,8 +307,24 @@ def _shared_patched_tree(ws, source_dir, layers, *, log_file=None):
     with open(tree + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         _prepare_patched_git_tree(source_dir, tree, layers, log_file=log_file)
-        _record_source_tree(ws, tree)
+        if on_ready is not None:
+            on_ready(tree)
     return tree
+
+
+def _shared_patched_tree(ws, source_dir, layers, *, log_file=None):
+    """Return the patched source tree shared by every workspace with this patch set.
+
+    The tree is named after its content (source revision plus the ordered patch
+    set), next to the download, so workspaces with the same patches use one
+    checkout. A build must not write into it (_check_source_trees_unchanged).
+    A lock serializes its preparation, and the workspace records it for
+    `ove clean --sources`.
+    """
+    return _prepare_shared_patched_tree(
+        source_dir, layers, log_file=log_file,
+        on_ready=lambda tree: _record_source_tree(ws, tree),
+    )
 
 
 def _drop_legacy_source_copy(ws, name, download):
@@ -286,7 +335,7 @@ def _drop_legacy_source_copy(ws, name, download):
     logger.info("Removing the workspace's own source copy %s (now shared)", legacy)
     shutil.rmtree(legacy)
     if os.path.isdir(os.path.join(download, ".git")):
-        run(["git", "worktree", "prune"], cwd=download)
+        run(["git", "worktree", "prune"], cwd=download, capture=True)
 
 
 def _check_source_trees_unchanged(ws):
@@ -305,7 +354,8 @@ def _check_source_trees_unchanged(ws):
     for tree in trees:
         if not os.path.isdir(tree):
             continue
-        status = _git_capture(tree, ["status", "--porcelain", "-z"])
+        status = _git_capture(
+            tree, ["status", "--porcelain", "-z", "--no-renames"])
         for entry in status.split("\0"):
             if not entry or entry[3:] == _PATCH_STATE_FILE:
                 continue
@@ -321,6 +371,13 @@ def _check_source_trees_unchanged(ws):
     sys.exit(1)
 
 
+def _source_tree_slot(tree):
+    """Identify the component slot of *tree*, stripping patch key and pin hash."""
+    prefix = tree.rsplit("-", 1)[0]
+    base = re.sub(r"-[0-9a-f]{8}$", "", os.path.basename(prefix))
+    return os.path.dirname(prefix), base
+
+
 def _record_source_tree(ws, tree):
     """Note in the workspace that its build uses a shared source tree."""
     record = os.path.join(ws.build_dir, _SOURCE_TREES_RECORD)
@@ -328,9 +385,8 @@ def _record_source_tree(ws, tree):
     if os.path.isfile(record):
         with open(record) as f:
             trees = {line.strip() for line in f if line.strip()}
-    # The final hyphen separates the source checkout path prefix from its key.
-    source = tree.rsplit("-", 1)[0]
-    updated_trees = {path for path in trees if path.rsplit("-", 1)[0] != source}
+    slot = _source_tree_slot(tree)
+    updated_trees = {path for path in trees if _source_tree_slot(path) != slot}
     updated_trees.add(tree)
     if updated_trees == trees:
         return
@@ -362,7 +418,7 @@ def _discard_source_tree(path):
         source = os.path.dirname(os.path.dirname(os.path.dirname(gitdir)))
     shutil.rmtree(path, ignore_errors=True)
     if source and os.path.isdir(source):
-        run(["git", "worktree", "prune"], cwd=source)
+        run(["git", "worktree", "prune"], cwd=source, capture=True)
 
 
 def discard_unreferenced_source_trees(ove_dir, dl_dir):
@@ -493,7 +549,7 @@ def build_freertos(ws, *, cmake_source=None, extra_cmake_args=()):
     patch_layers = [("board patch", os.path.join(board_dir, "patches"))]
     if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
         from . import lxp
-        lxp_src = lxp.require_lxp(ws.ove_dir)
+        lxp_src = lxp.require_lxp(ws.ove_dir, ws=ws)
         env["OVE_LXP_DIR"] = lxp_src
         patch_layers.append((
             "LXP FreeRTOS port patch",
@@ -548,6 +604,28 @@ def build_freertos(ws, *, cmake_source=None, extra_cmake_args=()):
     _create_run_or_flash_script(ws)
 
 
+def _resolve_zephyr_source(ws, *, manifest=None, log_file=None):
+    """Return the active ZEPHYR_BASE (dev copy or shared patched worktree)."""
+    from . import zephyr as zephyr_dev
+
+    if zephyr_dev.is_dev_mode(ws.ove_dir):
+        return zephyr_dev.ensure_dev_branch(ws)
+
+    zephyr_download = zephyr_dev.pinned_zephyr_dir(ws, manifest=manifest)
+    if not os.path.isdir(zephyr_download):
+        return zephyr_download
+
+    from . import dev_tree
+    patch_layers = dev_tree.patch_layers_for(
+        ws.ove_dir, zephyr_dev.SPEC,
+        board_name=ws.board_name, board_dir=ws.board_dir, app_dir=ws.app_dir)
+
+    # The shared tree sits below the original west workspace so west still
+    # discovers its manifest and modules.
+    return _shared_patched_tree(
+        ws, zephyr_download, patch_layers, log_file=log_file)
+
+
 def build_zephyr(ws):
     """Build Zephyr firmware via west."""
     venv.require_zephyr_python(ws.ove_dir)
@@ -568,24 +646,9 @@ def build_zephyr(ws):
     board_dir = os.path.join(ws.board_dir, "zephyr")
     fw_build = os.path.join(ws.build_dir, "firmware")
 
-    zephyr_download = os.path.join(
-        ws.ws_dl_dir, "zephyr-workspace", "zephyr")
-    zephyr_ws = zephyr_download
-    if os.path.isdir(zephyr_download):
-        patch_layers = [
-            ("global patch",
-             os.path.join(ws.ove_dir, "config", "patches", "zephyr")),
-            ("board patch",
-             os.path.join(ws.board_dir, "zephyr", "patches")),
-        ]
-        if ws.app_dir:
-            patch_layers.append((
-                "app patch", os.path.join(ws.app_dir, "patches", "zephyr")))
-
-        # The shared tree sits below the original west workspace so west still
-        # discovers its manifest and modules.
-        zephyr_ws = _shared_patched_tree(
-            ws, zephyr_download, patch_layers, log_file=ws.build_log)
+    zephyr_ws = _resolve_zephyr_source(ws, manifest=manifest,
+                                       log_file=ws.build_log)
+    if os.path.isdir(zephyr_ws):
         env["ZEPHYR_BASE"] = zephyr_ws
 
     _prepare_zephyr_build_dir(fw_build, zephyr_ws)
@@ -602,7 +665,7 @@ def build_zephyr(ws):
 
     if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
         from . import lxp
-        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir)
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
 
     ui = current_ui()
     if ui is not None:
@@ -794,7 +857,7 @@ def build_nuttx(ws):
     lxp_src = None
     if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
         from . import lxp
-        lxp_src = lxp.require_lxp(ws.ove_dir)
+        lxp_src = lxp.require_lxp(ws.ove_dir, ws=ws)
 
     nuttx_src, apps_src = _setup_nuttx_build_tree(ws, env,
                                                    log_file=ws.build_log)
@@ -1365,6 +1428,30 @@ def build(ws):
     _check_generated_current(ws)
     ui = current_ui()
 
+    dispatch = {
+        "freertos": build_freertos,
+        "zephyr": build_zephyr,
+        "nuttx": build_nuttx,
+    }
+
+    builder = dispatch.get(rtos)
+    if not builder:
+        logger.error(f"unknown RTOS '{rtos}'")
+        sys.exit(1)
+
+    # Switch LXP dev branch before staging rootfs or generating ove_build_id.h
+    # so the embedded build ID matches the branch that actually compiles.
+    if get_bool(ws.config, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        if lxp.is_dev_mode(ws.ove_dir):
+            lxp.ensure_dev_branch(ws, quiet=True)
+
+    # Clear prior shared-tree records after pre-build checks succeed so switching
+    # to dev mode or dropping patches leaves no stale worktree entries behind.
+    record = os.path.join(ws.build_dir, _SOURCE_TREES_RECORD)
+    if os.path.isfile(record):
+        os.unlink(record)
+
     if get_bool(ws.config, "CONFIG_OVE_LINUX"):
         if ui is not None:
             ui.start_phase("Linux Rootfs", "staging rootfs")
@@ -1376,17 +1463,6 @@ def build(ws):
                 ui.finish_phase(f"rootfs.cpio ({size})")
             else:
                 ui.finish_phase("rootfs.cpio not found")
-
-    dispatch = {
-        "freertos": build_freertos,
-        "zephyr": build_zephyr,
-        "nuttx": build_nuttx,
-    }
-
-    builder = dispatch.get(rtos)
-    if not builder:
-        logger.error(f"unknown RTOS '{rtos}'")
-        sys.exit(1)
 
     if get_bool(ws.config, "CONFIG_OVE_ZERO_HEAP"):
         logger.debug("[zero-heap] Fully static build — no dynamic allocation.")

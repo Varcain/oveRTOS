@@ -117,11 +117,15 @@ def cmd_flash(args):
     _check_image_identity(ws, getattr(args, "force", False))
 
     if rtos == "zephyr":
+        from . import zephyr as zephyr_dev
         west = venv.bin_path(ws.ove_dir, "west")
         env = ws.toolchain_env()
-        zephyr_ws = os.path.join(ws.ws_dl_dir, "zephyr-workspace", "zephyr")
-        if os.path.isdir(zephyr_ws):
-            env["ZEPHYR_BASE"] = zephyr_ws
+        if zephyr_dev.is_dev_mode(ws.ove_dir):
+            env["ZEPHYR_BASE"] = zephyr_dev.require_zephyr(ws.ove_dir)
+        else:
+            zephyr_ws = zephyr_dev.pinned_zephyr_dir(ws)
+            if os.path.isdir(zephyr_ws):
+                env["ZEPHYR_BASE"] = zephyr_ws
         fw_build = os.path.join(ws.build_dir, "firmware")
         print("=== Flashing Zephyr firmware ===")
         subprocess.run(

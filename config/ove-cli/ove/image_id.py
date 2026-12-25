@@ -71,11 +71,19 @@ def _lxp_dir(ove_dir):
     return lxp.lxp_dir(ove_dir)
 
 
+def _lxp_revision(ws):
+    from . import lxp
+    rev = _revision(_lxp_dir(ws.ove_dir))
+    if rev and not lxp.is_dev_mode(ws.ove_dir) and lxp.has_patches(ws):
+        rev = {**rev, "dirty": True}
+    return rev
+
+
 def source_ids(ws):
     """Short, dirty-aware source IDs suitable for embedding in firmware text."""
     return {
         "overtos": _short(_revision(ws.ove_dir)),
-        "lxp": _short(_revision(_lxp_dir(ws.ove_dir))),
+        "lxp": _short(_lxp_revision(ws)),
     }
 
 
@@ -126,7 +134,7 @@ def compute(ws, images_dir=None):
         },
         "source": {
             "overtos": _revision(ws.ove_dir),
-            "lxp": _revision(_lxp_dir(ws.ove_dir)),
+            "lxp": _lxp_revision(ws),
         },
         "rootfs": _rootfs(ws),
         "artifacts": artifacts,

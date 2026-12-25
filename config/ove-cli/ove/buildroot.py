@@ -23,16 +23,44 @@ from pathlib import Path
 
 import yaml
 
+from . import dev_tree
 from .manifest import get_component, load_manifest
 from .ui import (AnsiStreamFilter, BuildUI, current_ui, decode_stream_bytes,
                  ensure_open_stdio_fds, format_size, silence_broken_stdout,
                  target_header, write_stdout_safe)
 from .utils import (apply_defconfig_overlay, config_assignments, diff_configs,
                     hashed_dir, run as ove_run, signal_guard,
-                    terminate_process_group, update_symlink)
+                    terminate_process_group)
 from .workspace import Workspace, get_bool
 
 logger = logging.getLogger("ove")
+
+
+def _ws_is_linux(ws):
+    return get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX")
+
+
+def _reset_extra_kept(ove_dir):
+    return [os.path.dirname(dev_tree.switch_path(ove_dir, SPEC))]
+
+
+SPEC = dev_tree.DevSpec(
+    name="buildroot",
+    display_name="Buildroot",
+    manifest_path=("tools", "buildroot"),
+    dl_prefix="buildroot",
+    repo_subdir=None,
+    board_patch_subpath=("patches", "buildroot"),
+    app_patch_subpath=("patches", "buildroot"),
+    ws_matches=_ws_is_linux,
+    modify_note=(
+        "Every Linux workspace now builds its rootfs from it into "
+        "output/buildroot-dev/ (or its build/buildroot-dev/ with its own "
+        "config files; the first build of each profile is a full one, "
+        "about 15 minutes and 9 GB); run 'ove build'."
+    ),
+    reset_extra_kept=_reset_extra_kept,
+)
 
 
 def base(ws):
@@ -149,12 +177,36 @@ def _kconfig_layers(ws):
             for pkg, p in _PACKAGES.items()}
 
 
+def _lxp_patches_touch_uapi(patch_dir):
+    """Return True if any *.patch in *patch_dir* modifies ``include/uapi/``."""
+    for path in dev_tree._patch_files(patch_dir):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if (line.startswith(("diff --git ", "--- ", "+++ "))
+                            and "include/uapi/" in line):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
 def profile(ws):
     """The shared output's name: the base, then a contributing board and app."""
+    from . import lxp
+
     layers, kconfig, name = _layers(ws), _kconfig_layers(ws), base(ws)
-    if layers["board"] or any(k["board"] for k in kconfig.values()):
+    board_dir = getattr(ws, "board_dir", None)
+    app_dir = getattr(ws, "app_dir", None)
+    board_patches = dev_tree._patch_files(dev_tree._board_patch_dir(board_dir, SPEC))
+    app_patches = dev_tree._patch_files(dev_tree._app_patch_dir(app_dir, SPEC))
+    board_uapi = _lxp_patches_touch_uapi(dev_tree._board_patch_dir(board_dir, lxp.SPEC))
+    app_uapi = _lxp_patches_touch_uapi(dev_tree._app_patch_dir(app_dir, lxp.SPEC))
+    if (layers["board"] or any(k["board"] for k in kconfig.values())
+            or board_patches or board_uapi):
         name += f"-{ws.board_name}"
-    if layers["app"] or any(k["app"] for k in kconfig.values()):
+    if (layers["app"] or any(k["app"] for k in kconfig.values())
+            or app_patches or app_uapi):
         name += f"-{ws.app_name}"
     return name
 
@@ -165,18 +217,33 @@ def _customised(ws):
                for name in ("buildroot.config", *(f"{p}.config" for p in _PACKAGES)))
 
 
+def switch_path(ove_dir):
+    """The file that turns Buildroot dev mode on."""
+    return dev_tree.switch_path(ove_dir, SPEC)
+
+
+def is_dev_mode(ove_dir):
+    """Whether Buildroot dev mode is enabled for *ove_dir*."""
+    return dev_tree.is_dev_mode(ove_dir, SPEC)
+
+
 def dev_copy(ove_dir):
     """The editable Buildroot git clone path."""
-    return os.path.join(ove_dir, "output", "dev", "buildroot")
+    return dev_tree.dev_repo(ove_dir, SPEC)
+
+
+def ensure_dev_branch(ws, *, quiet=False):
+    """Ensure output/dev/buildroot is on the ove/* branch matching *ws*."""
+    return dev_tree.ensure_dev_branch(ws, SPEC, quiet=quiet)
 
 
 def _switch(ws):
     """The file that turns dev mode on: builds use the output/dev/buildroot/ copy."""
-    return os.path.join(ws.output_dir, "buildroot-dev", ".ove-dev")
+    return switch_path(ws.ove_dir)
 
 
 def _tree(ws):
-    return "buildroot-dev" if os.path.isfile(_switch(ws)) else "buildroot"
+    return "buildroot-dev" if is_dev_mode(ws.ove_dir) else "buildroot"
 
 
 def _is_dev(out):
@@ -307,7 +374,7 @@ _PACKAGE_EDITORS = tuple(f"{pkg}-{editor}" for pkg, p in _PACKAGES.items()
                          for editor in p.editors)
 
 
-def _setup(ws, out):
+def _setup(ws, out, *, record=True):
     """The pin, source tree, inputs digest, make variables and env for out.
 
     A dev output (under buildroot-dev) builds from the dev copy and is
@@ -317,26 +384,44 @@ def _setup(ws, out):
     lvgl_tag = get_component(manifest, "libraries", "lvgl", "version") or ""
     dev = _is_dev(out)
     if dev:
-        sha, src = "dev", dev_copy(ws.ove_dir)
-        hint = "run 'ove buildroot --modify' (or --reset)"
+        sha = "dev"
+        src = ensure_dev_branch(ws)
     else:
-        sha = get_component(manifest, "tools", "buildroot", "version") or ""
-        src, hint = hashed_dir(ws.dl_dir, "buildroot", sha)[0], "run 'ove download'"
+        pin = get_component(manifest, "tools", "buildroot", "version") or ""
+        dl_src = hashed_dir(ws.dl_dir, "buildroot", pin)[0]
+        if not os.path.isdir(dl_src):
+            logger.error(f"{dl_src} not found: run 'ove download'")
+            sys.exit(1)
+        layers = dev_tree.patch_layers_for(
+            ws.ove_dir, SPEC,
+            board_name=getattr(ws, "board_name", None),
+            board_dir=getattr(ws, "board_dir", None),
+            app_dir=getattr(ws, "app_dir", None),
+        )
+        if any(dev_tree._patch_files(pdir) for _, pdir in layers):
+            from .build import _prepare_shared_patched_tree, _shared_patched_tree
+            if record and getattr(ws, "build_dir", None):
+                src = _shared_patched_tree(ws, dl_src, layers)
+            else:
+                src = _prepare_shared_patched_tree(dl_src, layers)
+            patch_key = src.rsplit("-", 1)[-1]
+            sha = f"{pin}-{patch_key}"
+        else:
+            sha, src = pin, dl_src
     lvgl = hashed_dir(ws.dl_dir, "lvgl", lvgl_tag)[0]
+    if not os.path.isdir(lvgl):
+        logger.error(f"{lvgl} not found: run 'ove download'")
+        sys.exit(1)
     from . import lxp
     lxp_dev = lxp.is_dev_mode(ws.ove_dir)
-    uapi = os.path.join(lxp.lxp_dir(ws.ove_dir, manifest=manifest),
-                        "include", "uapi")
-    uapi_hint = ("run 'ove lxp --modify' (or --reset)" if lxp_dev
-                 else "run 'ove download'")
-    for path, hint in ((src, hint),
-                       (lvgl, "run 'ove download'"),
-                       (uapi, uapi_hint)):
-        if not os.path.isdir(path):
-            logger.error(f"{path} not found: {hint}")
-            sys.exit(1)
-    if dev:
-        logger.info(f"Buildroot dev mode: building from {src}")
+    lxp_src = lxp.require_lxp(ws.ove_dir, manifest=manifest, ws=ws,
+                              quiet=True, record=record)
+    uapi = os.path.join(lxp_src, "include", "uapi")
+    if not os.path.isdir(uapi):
+        uapi_hint = ("run 'ove lxp --modify' (or --reset)" if lxp_dev
+                     else "run 'ove download'")
+        logger.error(f"{uapi} not found: {uapi_hint}")
+        sys.exit(1)
     args = [f"O={out}",
             f"BR2_DL_DIR={os.path.join(ws.dl_dir, 'br2-downloads')}",
             f"OVERTOS_LVBENCH_SITE={lvgl}", f"OVERTOS_LVBENCH_LXP_UAPI={uapi}"]
@@ -360,8 +445,14 @@ def _locked(out, sha):
             fcntl.flock(lock, fcntl.LOCK_EX)
         built = _read(os.path.join(out, ".ove-build"))
         if os.path.isdir(out) and built != sha:
-            why = (f"Buildroot pin changed ({built[:8]} -> {sha[:8]})" if built
-                   else "no finished configuration")
+            if built:
+                b_disp = (built[:8] if "-" not in built
+                          else f"{built[:8]}-{built.rsplit('-', 1)[1][:8]}")
+                s_disp = (sha[:8] if "-" not in sha
+                          else f"{sha[:8]}-{sha.rsplit('-', 1)[1][:8]}")
+                why = f"Buildroot pin changed ({b_disp} -> {s_disp})"
+            else:
+                why = "no finished configuration"
             logger.info(f"{why}: removing {out}")
             shutil.rmtree(out)
         os.makedirs(out, exist_ok=True)
@@ -622,7 +713,13 @@ def ensure_rootfs(ws, force=False, words=()):
                                     env=env).returncode)
         if sha == "dev":
             _dirclean_changed(src, out, [*words, *args], env)
-        at = f"from the dev copy {src}" if sha == "dev" else f"at {sha[:8]}"
+        if sha == "dev":
+            at = f"from the dev copy {src}"
+        elif "-" in sha:
+            pin_part, patch_part = sha.rsplit("-", 1)
+            at = f"at {pin_part[:8]}+{patch_part[:8]}"
+        else:
+            at = f"at {sha[:8]}"
         if ui is not None:
             ui.set_task(f"Building Buildroot {os.path.basename(out)} {at}")
         else:
@@ -827,132 +924,19 @@ def edit_config(ws, editor, variables):
                     os.rmdir(os.path.dirname(priv))  # only if no other ABI's output
 
 
-def _fork(ws):
-    """The fork's url, branch and pin from the manifest."""
-    manifest = load_manifest(ws.ove_dir)
-    return (get_component(manifest, "tools", "buildroot", key)
-            for key in ("url", "branch", "version"))
-
-
-def _clone(copy, pin):
-    """Exit unless copy is a git clone of its own; warn if HEAD lacks the pin."""
-    top = subprocess.run(["git", "-C", copy, "rev-parse", "--show-toplevel"],
-                         capture_output=True, text=True).stdout.strip()
-    if top != os.path.realpath(copy):
-        logger.error(f"{copy} is not a git clone; move it away and rerun")
-        sys.exit(1)
-    if subprocess.run(["git", "-C", copy, "merge-base", "--is-ancestor", pin,
-                       "HEAD"], capture_output=True).returncode:
-        logger.warning(f"{copy}: HEAD does not contain the pin {pin[:8]}")
-
-
 def modify(ws):
-    """Clone the fork at the pin into output/dev/buildroot/ (once); dev mode on."""
-    url, branch, pin = _fork(ws)
-    copy = dev_copy(ws.ove_dir)
-    if os.path.lexists(copy):
-        if not os.path.isdir(copy):
-            logger.error(f"{copy} exists and is not a git clone; move it away and rerun")
-            sys.exit(1)
-        _clone(copy, pin)
-    else:
-        part, ssh = copy + ".part", re.sub(r"^https://([^/]+)/", r"git@\1:", url)
-        shutil.rmtree(part, ignore_errors=True)
-        try:
-            os.makedirs(os.path.dirname(copy), exist_ok=True)
-        except OSError as exc:
-            logger.error(f"Cannot create {os.path.dirname(copy)}: {exc}")
-            sys.exit(1)
-        steps = [["clone", "--no-checkout", "--branch", branch, url, part],
-                 ["-C", part, "fetch", "-q", "origin", pin],
-                 ["-C", part, "checkout", "-q", "-B", branch, pin]]
-        if ssh != url:
-            steps.append(["-C", part, "remote", "set-url", "--push", "origin", ssh])
-        for step in steps:
-            # The clone's progress and errors go straight to the terminal.
-            run = subprocess.run(["git", *step], text=True, stderr=None
-                                 if step[0] == "clone" else subprocess.PIPE)
-            if run.returncode:
-                shutil.rmtree(part, ignore_errors=True)
-                logger.error(f"git {' '.join(step)} failed\n{run.stderr or ''}")
-                sys.exit(1)
-        os.rename(part, copy)
-    push = _git(copy, "remote", "get-url", "--push", "origin").decode().strip()
-    os.makedirs(os.path.dirname(_switch(ws)), exist_ok=True)
-    open(_switch(ws), "w").close()
-    print(f"Buildroot dev copy: {copy} (push URL {push}).\nEvery Linux "
-          "workspace now builds its rootfs from it into output/buildroot-dev/ "
-          "(or its build/buildroot-dev/ with its own config files; the first "
-          "build of each profile is a full one, about 15 minutes and 9 GB); "
-          "run 'ove build'.")
+    """Set up output/dev/buildroot/ with layered patch branches and enable dev mode."""
+    dev_tree.modify(ws, SPEC)
 
 
 def finish(ws):
-    """Pin the copy's HEAD in manifest.yaml, fetched into dl/; dev mode off."""
-    url, branch, pin = _fork(ws)
-    copy = os.path.abspath(dev_copy(ws.ove_dir))
-    if not os.path.isdir(copy):
-        logger.error(f"No Buildroot dev copy in {copy}; run 'ove buildroot --modify'")
-        sys.exit(1)
-    _clone(copy, pin)
-    if subprocess.run(["git", "-C", copy, "symbolic-ref", "-q", "HEAD"],
-                      capture_output=True).returncode:
-        logger.error(f"{copy}: HEAD is detached (a bisect or rebase in progress?); "
-                     "check out a branch first")
-        sys.exit(1)
-    head, files = _copy_state(copy, hashlib.sha256())
-    if files:
-        names = sorted(files)
-        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-        logger.error(f"{copy} has uncommitted changes ({', '.join(names[:5])}{more}); "
-                     "commit or remove them first")
-        sys.exit(1)
-    if subprocess.run(["git", "-C", copy, "cat-file", "-e", f"{pin}^{{commit}}"],
-                      capture_output=True).returncode:
-        logger.error(f"{copy} does not have the pin {pin[:8]}; fetch it first: "
-                     f"git -C {copy} fetch origin")
-        sys.exit(1)
-    log = _git(copy, "log", "--oneline", f"{pin}..HEAD").decode().splitlines()
-    if not log:
-        logger.error(f"Nothing to finish: {copy} has no commits beyond the pin "
-                     f"{pin[:8]}; commit in it, or run 'ove buildroot --reset'")
-        sys.exit(1)
-    path = os.path.join(ws.ove_dir, "manifest.yaml")
-    with open(path) as f:
-        text = f.read()
-    if text.count(pin) != 1:
-        logger.error(f"{path} names the pin {pin[:8]} {text.count(pin)} times, not once")
-        sys.exit(1)
-    from .download import git_fetch_commit
-    dest, link, _ = hashed_dir(ws.dl_dir, "buildroot", head)
-    os.makedirs(ws.dl_dir, exist_ok=True)
-    if not git_fetch_commit(copy, head, dest, "buildroot"):
-        sys.exit(1)
-    with open(path + ".tmp", "w") as f:
-        f.write(text.replace(pin, head))
-    os.replace(path + ".tmp", path)
-    update_symlink(link, dest)
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(_switch(ws))
-    more = [f"... and {len(log) - 20} more"] if len(log) > 20 else []
-    print("\n".join(log[:20] + more))
-    print(f"Pinned {head[:8]} in manifest.yaml; commit it. CI fetches {url}, so push "
-          f"HEAD there before pushing oveRTOS:\n  git -C {copy} push origin HEAD:{branch}\n"
-          "Dev mode is off; the next build of each profile is a full one "
-          "(about 15 minutes and 9 GB).")
+    """Pin latest upstream commit in manifest.yaml and export unpushed patches."""
+    dev_tree.finish(ws, SPEC)
 
 
 def reset(ws):
-    """Switch dev mode off; the copy and the dev outputs stay."""
-    try:
-        os.unlink(_switch(ws))
-    except FileNotFoundError:
-        print("Buildroot dev mode is off.")
-    kept = [d for d in (dev_copy(ws.ove_dir),
-                        os.path.dirname(_switch(ws))) if os.path.isdir(d)]
-    print(f"Building from the pinned Buildroot fork; kept: {', '.join(kept) or 'nothing'} "
-          "(and <workspace>/build/buildroot-dev/ in workspaces with their own "
-          "config files). Run 'ove build' to stage the pinned rootfs.")
+    """Switch Buildroot dev mode off; output/dev/buildroot/ and dev outputs stay."""
+    dev_tree.reset(ws, SPEC)
 
 
 def cmd_buildroot(args):
@@ -983,7 +967,7 @@ def cmd_buildroot(args):
             logger.error("ove buildroot --cache-key describes the pinned build; "
                          "run 'ove lxp --reset' first")
             sys.exit(1)
-        sha, _, digest, _, _ = _setup(ws, out)
+        sha, _, digest, _, _ = _setup(ws, out, record=False)
         print(f"{os.path.basename(out)}-{sha}-{digest}")
         return
     staged = os.environ.get("OVE_LINUX_ROOTFS")

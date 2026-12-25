@@ -216,7 +216,11 @@ def ensure_rtos_build_tree(ws, rtos, env):
         return _setup_nuttx_build_tree(ws, env)
 
     elif rtos == "zephyr":
-        zephyr_base = os.path.join(ws.ws_dl_dir, "zephyr-workspace", "zephyr")
+        from . import zephyr as zephyr_dev
+        if zephyr_dev.is_dev_mode(ws.ove_dir):
+            zephyr_dev.require_zephyr(ws.ove_dir, quiet=True)
+            return None
+        zephyr_base = zephyr_dev.pinned_zephyr_dir(ws)
         if not os.path.isdir(zephyr_base):
             print("error: Zephyr sources not found. "
                   "Run 'ove download' first.")
@@ -252,7 +256,7 @@ def _run_nuttx_menuconfig(ws, env):
     env["OVE_DL_DIR"] = ws.ws_dl_dir
     if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
         from . import lxp
-        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir)
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
 
     # Ensure cmake is configured (creates .config from merged defconfig)
     cmake = _find_cmake()
@@ -330,15 +334,16 @@ def _run_zephyr_menuconfig(ws, env):
 
     board_dir = os.path.join(ws.board_dir, "zephyr")
     fw_build = os.path.join(ws.build_dir, "firmware")
-    os.makedirs(fw_build, exist_ok=True)
 
     west = venv.bin_path(ws.ove_dir, "west")
-    zephyr_ws = os.path.join(ws.ws_dl_dir, "zephyr-workspace", "zephyr")
+    from .build import _prepare_zephyr_build_dir, _resolve_zephyr_source
+    zephyr_ws = _resolve_zephyr_source(ws, manifest=manifest)
     if os.path.isdir(zephyr_ws):
         env["ZEPHYR_BASE"] = zephyr_ws
+    _prepare_zephyr_build_dir(fw_build, zephyr_ws)
     if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
         from . import lxp
-        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir)
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
 
     zephyr_board = yaml_zephyr_board(ws.board_dir)
     if not zephyr_board:

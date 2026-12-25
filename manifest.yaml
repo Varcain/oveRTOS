@@ -45,9 +45,10 @@ tools:
 
   # The Buildroot fork that builds the Linux personality rootfs; `ove download`
   # fetches this commit shallow into dl/buildroot-<hash> for CONFIG_OVE_LINUX
-  # workspaces.  `branch` records where pins come from; `ove buildroot --modify`
-  # clones it into output/dev/buildroot/ for working on the fork, and
-  # `ove buildroot --finish` pins that copy's HEAD here.
+  # workspaces.  `ove buildroot --modify` prepares an editable clone in
+  # output/dev/buildroot/ with layered ove/* patch branches, and `--finish`
+  # pins the newest upstream commit here and exports unpushed commits as
+  # patches.
   buildroot:
     url: "https://github.com/Varcain/buildroot.git"
     branch: "lxp"
@@ -61,6 +62,9 @@ rtos:
     kernel:
       version: "V11.2.0"
       url: "https://github.com/FreeRTOS/FreeRTOS-Kernel.git"
+  # Zephyr west workspace; `ove zephyr --modify` prepares an editable copy in
+  # output/dev/zephyr/ with layered ove/* patch branches, and `--finish` pins
+  # the newest upstream commit here and exports unpushed commits as patches.
   zephyr:
     version: "v4.4.0"
     url: "https://github.com/zephyrproject-rtos/zephyr.git"
@@ -110,9 +114,9 @@ libraries:
     url: "https://github.com/ETLCPP/etl.git"
   # LXP — Linux personality core and RTOS ports; `ove download` fetches this
   # commit shallow into dl/lxp-<hash> for CONFIG_OVE_LINUX workspaces.
-  # `branch` records where pins come from; `ove lxp --modify` clones it into
-  # output/dev/lxp/ for working on LXP, and `ove lxp --finish` pins that copy's HEAD
-  # here.
+  # `ove lxp --modify` prepares an editable clone in output/dev/lxp/ with
+  # layered ove/* patch branches, and `--finish` pins the newest upstream
+  # commit here and exports unpushed commits as patches.
   lxp:
     url: "https://github.com/Varcain/lxp.git"
     branch: "main"

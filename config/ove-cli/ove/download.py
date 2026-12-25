@@ -149,8 +149,13 @@ def _fetch_commit_locked(url, sha, dest, name):
 
     try:
         _git("init", "-q", tmp)
-        _retry(lambda: _git("-C", tmp, "fetch", "-q", "--depth", "1",
-                            url, sha), f"git fetch {name}")
+        fetch_args = ["-C", tmp, "fetch", "-q", "--depth", "1"]
+        if os.path.isdir(url) or url.startswith("file://"):
+            fetch_args.append(
+                "--upload-pack=git -c uploadpack.allowReachableSHA1InWant=true upload-pack"
+            )
+        fetch_args += [url, sha]
+        _retry(lambda: _git(*fetch_args), f"git fetch {name}")
         _git("-C", tmp, "checkout", "-q", "FETCH_HEAD")
         os.rename(tmp, dest)
     except Exception as e:
@@ -299,8 +304,19 @@ def download_picolibc(config, dl_dir, ws_dl_dir=None, manifest=None):
     return ok
 
 
-def download_buildroot(manifest, dl_dir, ws_dl_dir=None):
+def download_buildroot(manifest, dl_dir, ws_dl_dir=None, ove_dir=None):
     """Download the Buildroot fork that builds the Linux personality rootfs."""
+    from . import buildroot as buildroot_dev
+    if ove_dir and buildroot_dev.is_dev_mode(ove_dir):
+        copy = buildroot_dev.dev_copy(ove_dir)
+        if not os.path.isdir(copy):
+            logger.error(
+                f"Buildroot dev mode is enabled but {copy} is missing; "
+                "run 'ove buildroot --modify' (or 'ove buildroot --reset')")
+            return False
+        _note_up_to_date("Buildroot (dev mode)")
+        return True
+
     url = get_component(manifest, "tools", "buildroot", "url")
     sha = get_component(manifest, "tools", "buildroot", "version")
     if not url or not sha:
@@ -316,8 +332,19 @@ def download_buildroot(manifest, dl_dir, ws_dl_dir=None):
     return ok
 
 
-def download_lxp(manifest, dl_dir, ws_dl_dir=None):
+def download_lxp(manifest, dl_dir, ws_dl_dir=None, ove_dir=None):
     """Download LXP (the Linux personality core and RTOS ports)."""
+    from . import lxp as lxp_dev
+    if ove_dir and lxp_dev.is_dev_mode(ove_dir):
+        copy = lxp_dev.dev_copy(ove_dir)
+        if not os.path.isdir(copy):
+            logger.error(
+                f"LXP dev mode is enabled but {copy} is missing; "
+                "run 'ove lxp --modify' (or 'ove lxp --reset')")
+            return False
+        _note_up_to_date("LXP (dev mode)")
+        return True
+
     url = get_component(manifest, "libraries", "lxp", "url")
     sha = get_component(manifest, "libraries", "lxp", "version")
     if not url or not sha:
@@ -338,11 +365,23 @@ def _discard_old_pinned_trees(dl_dir, prefix, sha):
     if not sha or not os.path.isdir(dl_dir):
         return 0
     pattern = re.compile(rf"{re.escape(prefix)}-([0-9a-f]{{8}})(\.part|\.lock)?")
+    worktrees_dir = os.path.join(dl_dir, ".ove-worktrees")
     removed = 0
     for name in sorted(os.listdir(dl_dir)):
         m = pattern.fullmatch(name)
         if not m or m.group(1) == rev_hash(sha):
             continue
+        if not m.group(2) and os.path.isdir(worktrees_dir):
+            wt_prefix = f"{prefix}-{m.group(1)}-"
+            for wt_name in sorted(os.listdir(worktrees_dir)):
+                if not wt_name.startswith(wt_prefix) or wt_name.endswith(".lock"):
+                    continue
+                wt_path = os.path.join(worktrees_dir, wt_name)
+                if not os.path.isdir(wt_path):
+                    continue
+                with open(wt_path + ".lock", "w") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    shutil.rmtree(wt_path, ignore_errors=True)
         path = os.path.join(dl_dir, name)
         if os.path.islink(path) or not os.path.isdir(path):
             os.unlink(path)
@@ -365,6 +404,13 @@ def discard_old_lxp_trees(ove_dir, dl_dir):
     sha = get_component(load_manifest(ove_dir), "libraries", "lxp",
                         "version")
     return _discard_old_pinned_trees(dl_dir, "lxp", sha)
+
+
+def discard_old_zephyr_trees(ove_dir, dl_dir):
+    """Remove Zephyr workspaces of pins other than the manifest's."""
+    rev = get_component(load_manifest(ove_dir), "rtos", "zephyr",
+                        "version")
+    return _discard_old_pinned_trees(dl_dir, "zephyr-workspace", rev)
 
 
 def download_lvgl(manifest, dl_dir, ws_dl_dir=None):
@@ -469,7 +515,20 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
                     ove_dir=None, manifest=None):
     """Download Zephyr sources via west or local path."""
     if get_bool(config, "CONFIG_ZEPHYR_SOURCE_WEST"):
+        from . import zephyr as zephyr_dev
+        if ove_dir and zephyr_dev.is_dev_mode(ove_dir):
+            dev_ws = zephyr_dev.dev_workspace(ove_dir)
+            dev_repo = zephyr_dev.dev_copy(ove_dir)
+            if not os.path.isdir(dev_repo):
+                logger.error(
+                    f"Zephyr dev mode is enabled but {dev_repo} is missing; "
+                    "run 'ove zephyr --modify' (or 'ove zephyr --reset')")
+                return False
+            _note_up_to_date("Zephyr (dev mode)")
+            return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, dev_ws)
+
         url = get_component(manifest, "rtos", "zephyr", "url")
+        branch = get_component(manifest, "rtos", "zephyr", "branch")
         rev = get_component(manifest, "rtos", "zephyr", "version")
 
         zephyr_dir, link, global_link = hashed_dir(dl_dir, "zephyr-workspace", rev,
@@ -488,7 +547,9 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
             _note_fetching("Zephyr", f"initializing west workspace (rev: {rev})...")
             os.makedirs(zephyr_dir, exist_ok=True)
 
-            init_branch = rev if '/' not in rev and len(rev) < 40 else "main"
+            init_branch = (branch if branch
+                           else rev if '/' not in rev and len(rev) < 40
+                           else "main")
             ret = subprocess.run(
                 [west, "init", "-m", url, "--mr", init_branch, zephyr_dir],
                 capture_output=True, text=True)
@@ -498,6 +559,12 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
 
             if init_branch != rev:
                 zephyr_repo = os.path.join(zephyr_dir, "zephyr")
+                if subprocess.run(
+                        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+                        cwd=zephyr_repo, capture_output=True).returncode != 0:
+                    subprocess.run(
+                        ["git", "fetch", "-q", "origin", rev],
+                        cwd=zephyr_repo, capture_output=True, text=True)
                 ret = subprocess.run(
                     ["git", "checkout", rev],
                     cwd=zephyr_repo, capture_output=True, text=True)
@@ -1266,8 +1333,10 @@ def download_all(ws):
         if get_bool(config, "CONFIG_OVE_LINUX"):
             if not lvgl_checked:
                 ok = download_lvgl(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
-            ok = download_lxp(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
-            ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir) and ok
+            ok = download_lxp(manifest, ws.dl_dir, ws.ws_dl_dir,
+                              ove_dir=ws.ove_dir) and ok
+            ok = download_buildroot(manifest, ws.dl_dir, ws.ws_dl_dir,
+                                    ove_dir=ws.ove_dir) and ok
 
         if get_bool(config, "CONFIG_OVE_INFER"):
             ok = download_tflm(config, ws.dl_dir, ws.ws_dl_dir,
@@ -1347,11 +1416,15 @@ def cmd_download(args):
         ws.require_config()
         if getattr(args, "quiet", False):
             return
+        from . import buildroot as buildroot_dev, lxp as lxp_dev, zephyr as zephyr_dev
         wanted = []
         if get_bool(ws.config, "CONFIG_OVE_RTOS_FREERTOS"):
             wanted += ["FreeRTOS-Kernel", "STM32CubeF7", "lvgl"]
         elif get_bool(ws.config, "CONFIG_OVE_RTOS_ZEPHYR"):
-            wanted += ["zephyr-sdk", "zephyr-workspace", "lvgl"]
+            z_label = ("zephyr-workspace (dev mode)"
+                       if zephyr_dev.is_dev_mode(ws.ove_dir)
+                       else "zephyr-workspace")
+            wanted += ["zephyr-sdk", z_label, "lvgl"]
         elif get_bool(ws.config, "CONFIG_OVE_RTOS_NUTTX"):
             wanted += ["nuttx", "nuttx-apps", "lvgl",
                        "CMSIS_5", "CMSIS-DSP"]
@@ -1360,7 +1433,13 @@ def cmd_download(args):
         if get_bool(ws.config, "CONFIG_OVE_NET"):
             wanted += ["lwip", "mbedtls"]
         if get_bool(ws.config, "CONFIG_OVE_LINUX"):
-            wanted += [n for n in ("lvgl", "lxp", "buildroot") if n not in wanted]
+            lxp_label = "lxp (dev mode)" if lxp_dev.is_dev_mode(ws.ove_dir) else "lxp"
+            br_label = ("buildroot (dev mode)"
+                        if buildroot_dev.is_dev_mode(ws.ove_dir)
+                        else "buildroot")
+            for item in ("lvgl", lxp_label, br_label):
+                if item not in wanted:
+                    wanted.append(item)
         write_stdout_safe(f"[dry-run] would download into {sanitize_text(ws.ws_dl_dir)}\n")
         for name in wanted:
             write_stdout_safe(f"[dry-run]   {sanitize_text(name)}\n")

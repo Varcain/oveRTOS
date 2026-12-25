@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 
-from . import lxp, venv
+from . import buildroot, dev_tree, lxp, venv, zephyr
 from .download import qemu_dir
 from .manifest import get_component, load_manifest
 from .workspace import Workspace, find_ove_dir
@@ -268,22 +268,31 @@ def _checks():
         if get_component(manifest, "libraries", "lwip"):
             out.append(_check_manifest_component(
                 ove_dir, "lwip", "lwip-*"))
-        if lxp.is_dev_mode(ove_dir):
-            copy = lxp.dev_copy(ove_dir)
-            if os.path.isdir(copy):
-                out.append({"name": "dl:lxp", "status": _OK,
-                            "path": copy, "version": "dev mode"})
-            else:
-                out.append({"name": "dl:lxp", "status": _WARN,
-                            "detail": "dev mode enabled but output/dev/lxp/ missing — "
-                                      "run 'ove lxp --modify' (or --reset)"})
-        elif get_component(manifest, "libraries", "lxp"):
-            src = lxp.lxp_dir(ove_dir, manifest=manifest)
-            if os.path.isdir(src):
-                out.append({"name": "dl:lxp", "status": _OK, "path": src})
-            else:
-                out.append({"name": "dl:lxp", "status": _WARN,
-                            "detail": "not found under dl/ — run 'ove download'"})
+        for spec in (zephyr.SPEC, lxp.SPEC, buildroot.SPEC):
+            if dev_tree.is_dev_mode(ove_dir, spec):
+                copy = dev_tree.dev_repo(ove_dir, spec)
+                if os.path.isdir(copy):
+                    out.append({"name": f"dl:{spec.name}", "status": _OK,
+                                "path": copy, "version": "dev mode"})
+                else:
+                    rel = os.path.relpath(copy, ove_dir) + "/"
+                    out.append({
+                        "name": f"dl:{spec.name}",
+                        "status": _WARN,
+                        "detail": (f"dev mode enabled but {rel} missing — "
+                                   f"run 'ove {spec.name} --modify' (or --reset)"),
+                    })
+            elif get_component(manifest, *spec.manifest_path):
+                src = dev_tree.active_repo(ove_dir, spec, manifest=manifest)
+                if os.path.isdir(src):
+                    out.append({"name": f"dl:{spec.name}", "status": _OK,
+                                "path": src})
+                else:
+                    out.append({
+                        "name": f"dl:{spec.name}",
+                        "status": _WARN,
+                        "detail": "not found under dl/ — run 'ove download'",
+                    })
 
     # ── Workspace state ──────────────────────────────────────────────
     out.append(_check_workspace())

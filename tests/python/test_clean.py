@@ -32,6 +32,8 @@ def _setup_tree(root, *, with_dev=True):
     (output / "buildroot-dev" / ".ove-dev").touch()
     (output / "lxp-dev").mkdir(parents=True)
     (output / "lxp-dev" / ".ove-dev").touch()
+    (output / "zephyr-dev").mkdir(parents=True)
+    (output / "zephyr-dev" / ".ove-dev").touch()
     (output / "stray.lock").write_text("", encoding="utf-8")
     (output / ".hidden").write_text("dot\n", encoding="utf-8")
     (output / "current").symlink_to(ws_dir)
@@ -45,10 +47,15 @@ def _setup_tree(root, *, with_dev=True):
     if with_dev:
         br = output / "dev" / "buildroot"
         lxp = output / "dev" / "lxp"
+        zep = output / "dev" / "zephyr"
         br.mkdir(parents=True)
         lxp.mkdir(parents=True)
+        zep.mkdir(parents=True)
         (br / "README").write_text("br-dev\n", encoding="utf-8")
         (lxp / "README").write_text("lxp-dev\n", encoding="utf-8")
+        (zep / "README").write_text("zephyr-dev\n", encoding="utf-8")
+        for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+            (output / "dev" / state_name).write_text('{"base_commit": "abc"}\n', encoding="utf-8")
 
 
 class CleanPreservesOutputDevTest(unittest.TestCase):
@@ -80,6 +87,13 @@ class CleanPreservesOutputDevTest(unittest.TestCase):
                 (root / "output/dev/lxp/README").read_text(encoding="utf-8"),
                 "lxp-dev\n",
             )
+            self.assertEqual(
+                (root / "output/dev/zephyr/README").read_text(encoding="utf-8"),
+                "zephyr-dev\n",
+            )
+            for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+                self.assertTrue((root / "output/dev" / state_name).is_file())
+            self.assertFalse((root / "output/zephyr-dev").exists())
             self.assertFalse(os.path.lexists(root / ".config"))
             self.assertTrue((root / "dl/cache").is_dir())
             self.assertTrue((root / ".venv/bin").is_dir())
@@ -110,6 +124,13 @@ class CleanPreservesOutputDevTest(unittest.TestCase):
                 (root / "output/dev/lxp/README").read_text(encoding="utf-8"),
                 "lxp-dev\n",
             )
+            self.assertEqual(
+                (root / "output/dev/zephyr/README").read_text(encoding="utf-8"),
+                "zephyr-dev\n",
+            )
+            for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+                self.assertTrue((root / "output/dev" / state_name).is_file())
+            self.assertFalse((root / "output/zephyr-dev").exists())
             self.assertFalse((root / "dl").exists())
             self.assertFalse((root / ".venv").exists())
             self.assertFalse(os.path.lexists(root / ".config"))
@@ -169,6 +190,13 @@ class MakefileCleanFallbackTest(unittest.TestCase):
                 (root / "output/dev/lxp/README").read_text(encoding="utf-8"),
                 "lxp-dev\n",
             )
+            self.assertEqual(
+                (root / "output/dev/zephyr/README").read_text(encoding="utf-8"),
+                "zephyr-dev\n",
+            )
+            for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+                self.assertTrue((root / "output/dev" / state_name).is_file())
+            self.assertFalse((root / "output/zephyr-dev").exists())
             self.assertFalse((root / "dl").exists())
             self.assertFalse((root / ".venv").exists())
             self.assertFalse(os.path.lexists(root / ".config"))

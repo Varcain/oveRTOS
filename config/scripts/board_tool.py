@@ -893,11 +893,15 @@ def _configure_zephyr(zephyr_base, board_name):
 def _import_zephyr(args):
     zephyr_base = args.zephyr_base
     if not zephyr_base:
-        version = get_component(load_manifest(ove_dir()), "rtos", "zephyr", "version")
-        if not version:
-            sys.exit("Error: Zephyr version missing from manifest.yaml")
-        workspace, _, _ = hashed_dir(dl_dir(), "zephyr-workspace", version)
-        zephyr_base = os.path.join(workspace, "zephyr")
+        from ove import zephyr as zephyr_dev
+        if zephyr_dev.is_dev_mode(ove_dir()):
+            zephyr_base = zephyr_dev.require_zephyr(ove_dir())
+        else:
+            version = get_component(load_manifest(ove_dir()), "rtos", "zephyr", "version")
+            if not version:
+                sys.exit("Error: Zephyr version missing from manifest.yaml")
+            workspace, _, _ = hashed_dir(dl_dir(), "zephyr-workspace", version)
+            zephyr_base = os.path.join(workspace, "zephyr")
     board_name = args.board
 
     print(f"Importing Zephyr board: {board_name}")

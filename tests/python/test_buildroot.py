@@ -22,7 +22,8 @@ from unittest import mock
 
 import yaml
 
-from ove import buildroot
+from ove import buildroot, dev_tree, doctor, download
+from ove.manifest import invalidate_manifest_cache, load_manifest
 from ove.utils import rev_hash
 from ove.workspace import find_ove_dir
 
@@ -84,6 +85,7 @@ class EnsureRootfsTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = root = Path(tmp.name).resolve()
+        self.addCleanup(lambda: invalidate_manifest_cache(str(root)))
         # Workspace.linux_guest_float_abi is None outside FreeRTOS.
         self.ws = SimpleNamespace(ove_dir=str(root), dl_dir=str(root / "dl"),
                                   output_dir=str(root / "output"), config={},
@@ -1163,6 +1165,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertTrue((self.root / "ws/build/buildroot-dev/overtos_fdpic/.ove-copy").is_file())
 
     def test_modify_refuses_a_copy_that_is_not_a_clone(self):
+        self._manifest()
         self._git(self.root, "init", "-q")
         self._git(self.root, "remote", "add", "origin", "x")
         copy = self.root / "output/dev/buildroot"
@@ -1202,7 +1205,7 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertFalse(self.switch.exists())
         copy.parent.unlink()
 
-    def test_modify_clones_the_pin_once_and_reset_keeps_it(self):
+    def test_modify_clones_the_pin_once_with_layered_branches_and_reset_keeps_it(self):
         url, work, bare = ("https://github.com/Varcain/buildroot.git",
                            self.root / "fork", self.root / "fork.git")
         self._git(self.root, "init", "-q", "-b", "lxp", str(work))
@@ -1212,6 +1215,7 @@ class EnsureRootfsTest(unittest.TestCase):
             self._git(work, "commit", "-qm", text)
         self.sha = self._git(work, "rev-parse", "HEAD~")
         self._git(self.root, "clone", "-q", "--bare", str(work), str(bare))
+        self._manifest(url=url)
         copy, kept = self.root / "output/dev/buildroot", self.root / "output/buildroot-dev/p"
         self.ws.require_config = mock.Mock(side_effect=AssertionError)
         self.assertFalse(copy.parent.exists())
@@ -1223,21 +1227,30 @@ class EnsureRootfsTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 self._cmd(**flag)
             return out.getvalue()
-        self.assertIn("run 'ove build'", run(modify=True))
+        out = run(modify=True)
+        self.assertIn("run 'ove build'", out)
+        self.assertIn("Active branch: ove/global", out)
         self.assertEqual(self._git(copy, "rev-parse", "HEAD"), self.sha)
-        self.assertEqual(self._git(copy, "branch", "--show-current"), "lxp")
+        self.assertEqual(self._git(copy, "rev-parse", "ove-base^{commit}"), self.sha)
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "ove/global")
         self.assertEqual(self._git(copy, "config", "remote.origin.url"), url)
         self.assertEqual(self._git(copy, "config", "remote.origin.pushurl"),
                          "git@github.com:Varcain/buildroot.git")
         self.assertTrue(self.switch.exists())
+        # State file lives outside the git clone so git status stays clean
+        self.assertTrue(Path(dev_tree.state_path(str(self.root), buildroot.SPEC)).is_file())
+        self.assertEqual(self._git(copy, "status", "--porcelain"), "")
+
         self._git(copy, "checkout", "-q", "--orphan", "other")
         self._git(copy, "commit", "-qm", "no pin")
         with self.assertLogs("ove", "WARNING") as logs:
             run(modify=True)
-        self.assertIn(f"HEAD does not contain the pin {self.sha[:8]}", logs.output[0])
-        self.assertEqual(self._git(copy, "branch", "--show-current"), "other")
+        self.assertIn("leaving 1 committed change(s)", "\n".join(logs.output))
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "ove/global")
         kept.mkdir()
-        self.assertIn(str(copy), run(reset=True))
+        reset_out = run(reset=True)
+        self.assertIn(str(copy), reset_out)
+        self.assertIn(str(kept.parent), reset_out)
         self.assertFalse(self.switch.exists())
         self.assertTrue(kept.is_dir())
         self.assertIn("dev mode is off", run(reset=True))
@@ -1247,22 +1260,56 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertFalse(self.switch.exists())
         self.assertEqual(sorted(p.name for p in copy.parent.glob("buildroot*")), [])
 
-    def _manifest(self):
+    def _manifest(self, url="https://github.com/Varcain/buildroot.git"):
         path = self.root / "manifest.yaml"
-        path.write_text(f'  # The fork.\n  buildroot:\n    version: "{self.sha}"\n')
+        path.write_text(
+            "tools:\n"
+            "  # The fork.\n"
+            "  buildroot:\n"
+            f'    url: "{url}"\n'
+            '    branch: "lxp"\n'
+            f'    version: "{self.sha}"\n'
+        )
+        invalidate_manifest_cache(str(self.root))
         return path
 
-    def _pinned(self):
-        """A dev copy one commit beyond its base, which the manifest pins."""
-        copy = self._dev()
-        self.sha = self._git(copy, "rev-parse", "HEAD")
+    def _make_remote_and_dev(self):
+        """Create a bare Buildroot remote, write manifest, and run --modify."""
+        work = self.root / "br-upstream-work"
+        bare = self.root / "br-upstream.git"
+        copy = self.root / "output/dev/buildroot"
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(bare, ignore_errors=True)
+        shutil.rmtree(copy, ignore_errors=True)
+        state = Path(dev_tree.state_path(str(self.root), buildroot.SPEC))
+        if state.exists():
+            state.unlink()
+        shutil.copytree(self.src, work)
+        (work / ".gitignore").write_text("/output*\n")
+        (work / "README").write_text("1")
+        self._git(work, "init", "-q", "-b", "lxp")
+        self._git(work, "add", "-A")
+        self._git(work, "commit", "-qm", "base")
+        self.sha = self._git(work, "rev-parse", "HEAD")
+        self._git(self.root, "clone", "-q", "--bare", str(work), str(bare))
+        manifest = self._manifest(url=f"file://{bare}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self._cmd(modify=True)
+        return work, bare, copy, manifest
+
+    def _pinned(self, *, push=True):
+        """A dev copy one commit beyond its base, optionally pushed to origin."""
+        _work, _bare, copy, manifest = self._make_remote_and_dev()
         (copy / "new").write_text("1")
         self._git(copy, "add", "new")
         self._git(copy, "commit", "-qm", "add new")
-        return copy, self._manifest(), self._git(copy, "rev-parse", "HEAD")
+        head = self._git(copy, "rev-parse", "HEAD")
+        if push:
+            self._git(copy, "push", "-q", "origin", "HEAD:lxp")
+        return copy, manifest, head
 
-    def test_finish_pins_the_copy_head_and_switches_dev_mode_off(self):
-        copy, manifest, new = self._pinned()
+    def test_finish_pushed_pins_the_copy_head_and_switches_dev_mode_off(self):
+        copy, manifest, new = self._pinned(push=True)
         text = manifest.read_text()
         (copy / "output-x").touch()  # ignored
         shutil.rmtree(self.root / "dl")  # as after make distclean
@@ -1275,35 +1322,63 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertEqual(self._git(dest, "rev-list", "--count", "HEAD"), "1")
         self.assertEqual(os.path.realpath(self.root / "dl/buildroot"), str(dest))
         self.assertFalse(self.switch.exists())
-        self.assertIn("add new", out.getvalue())
-        self.assertIn(f"git -C {copy} push origin HEAD:lxp", out.getvalue())
+        self.assertIn(f"Pinned Buildroot {self.sha} -> {new}", out.getvalue())
+        self.assertNotIn("Tip: to pin", out.getvalue())
         self.assertEqual(self._calls(), [])
 
+    def test_finish_unpushed_exports_patches_and_partial_push_splits(self):
+        _work, _bare, copy, manifest = self._make_remote_and_dev()
+        (copy / "README").write_text("unpushed 1\n")
+        self._git(copy, "add", "README")
+        self._git(copy, "commit", "-qm", "br: first tweak")
+        first_sha = self._git(copy, "rev-parse", "HEAD")
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self._cmd(finish=True)
+        self.assertEqual(load_manifest(str(self.root))["tools"]["buildroot"]["version"], self.sha)
+        pdir = self.root / "config/patches/buildroot"
+        patches = sorted(p.name for p in pdir.glob("*.patch"))
+        self.assertEqual(len(patches), 1)
+        self.assertIn("br-first-tweak", patches[0])
+        self.assertIn(f"git -C {copy} push origin HEAD:lxp", out.getvalue())
+        self.assertFalse(self.switch.exists())
+
+        # Partial push: push first commit, add a second local commit
+        with contextlib.redirect_stdout(io.StringIO()):
+            self._cmd(modify=True)
+        self._git(copy, "push", "-q", "origin", f"{first_sha}:lxp")
+        (copy / "README").write_text("unpushed 2\n")
+        self._git(copy, "add", "README")
+        self._git(copy, "commit", "-qm", "br: second local tweak")
+        with contextlib.redirect_stdout(io.StringIO()) as out2:
+            self._cmd(finish=True)
+        self.assertIn(f"Pinned Buildroot {self.sha} -> {first_sha}", out2.getvalue())
+        self.assertEqual(load_manifest(str(self.root))["tools"]["buildroot"]["version"], first_sha)
+        patches2 = sorted(p.name for p in pdir.glob("*.patch"))
+        self.assertEqual(len(patches2), 1)
+        self.assertIn("br-second-local-tweak", patches2[0])
+
     def test_finish_refusals_change_nothing(self):
-        def behind(copy, _):
-            self.sha = self._git(copy, "rev-parse", "HEAD")
-            self._manifest()
-            self._git(copy, "reset", "-q", "--hard", "HEAD~")
         for name, change, says in (
                 ("untracked file", lambda c, _: (c / "u").touch(), "(u)"),
                 ("staged edit", lambda c, _: ((c / "README").write_text("2"),
                                               self._git(c, "add", "README")), "(README)"),
-                ("HEAD at the pin", lambda c, _: self._git(c, "reset", "-q", "--hard", "HEAD~"),
-                 "no commits beyond the pin"),
-                ("HEAD behind the pin", behind, "no commits beyond the pin"),
+                ("no changes", lambda c, _: (self._git(c, "reset", "-q", "--hard", "ove-base"),
+                                             self._git(c, "push", "-q", "-f", "origin", "ove-base:lxp")),
+                 "Nothing to finish"),
                 ("detached HEAD", lambda c, _: self._git(c, "checkout", "-q", "--detach"),
                  "HEAD is detached"),
+                ("non-ove branch", lambda c, _: self._git(c, "checkout", "-q", "-b", "topic"),
+                 "not an ove/* patch branch"),
                 ("pin not in the copy", lambda *_: (setattr(self, "sha", "b" * 40),
-                                                    self._manifest()), "does not have the pin"),
-                ("pin twice", lambda _, m: m.write_text(m.read_text() + f"# {self.sha}\n"),
-                 "2 times"),
+                                                    self._manifest(url=f"file://{self.root / 'br-upstream.git'}")),
+                 "does not have the pin"),
                 ("no copy", lambda c, _: shutil.rmtree(c), "No Buildroot dev copy"),
                 ("not a clone", lambda c, _: (shutil.rmtree(c), c.mkdir(),
                                               self._git(self.root, "init", "-q")),
                  "is not a git clone")):
             with self.subTest(name):
-                shutil.rmtree(self.root / "output/dev/buildroot", ignore_errors=True)
-                copy, manifest, new = self._pinned()
+                copy, manifest, new = self._pinned(push=True)
                 change(copy, manifest)
                 text = manifest.read_text()
                 with self.assertLogs("ove", "ERROR") as logs, \
@@ -1316,7 +1391,7 @@ class EnsureRootfsTest(unittest.TestCase):
                 self.assertTrue(self.switch.exists())
 
     def test_finish_keeps_the_pin_when_the_fetch_fails(self):
-        _, manifest, _ = self._pinned()
+        _, manifest, _ = self._pinned(push=True)
         text = manifest.read_text()
         with mock.patch("ove.download.git_fetch_commit", return_value=False), \
                 self.assertRaises(SystemExit) as exit_:
@@ -1326,18 +1401,273 @@ class EnsureRootfsTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.root / "dl/buildroot"))
         self.assertTrue(self.switch.exists())
 
-    def test_finish_warns_about_a_head_without_the_pin(self):
-        copy, manifest, _ = self._pinned()
-        self._git(copy, "checkout", "-q", "--orphan", "other")
-        for i in range(21):
-            self._git(copy, "commit", "-qm", f"no pin {i}", "--allow-empty")
-        with self.assertLogs("ove", "WARNING") as logs, \
+    def test_pinned_buildroot_and_lxp_patches_apply_via_worktree_and_update_cache_key(self):
+        # Turn self.src and pinned LXP into git repos so shared patched worktrees can attach
+        self._git(self.src, "init", "-q", "-b", "lxp")
+        self._git(self.src, "add", "-A")
+        self._git(self.src, "commit", "-qm", "base br")
+        lxp_root = self.lxp_uapi.parents[1]
+        (self.lxp_uapi / "lxp.h").write_text("#define LXP_VER 1\n")
+        self._git(lxp_root, "init", "-q", "-b", "main")
+        self._git(lxp_root, "add", "-A")
+        self._git(lxp_root, "commit", "-qm", "base lxp")
+
+        # Without patches: direct dl/ path and original sha
+        base_key = self._key()
+        sha0, src0, _, _, _ = buildroot._setup(self.ws, str(self.out))
+        self.assertEqual((sha0, src0), (self.sha, str(self.src)))
+
+        # Create a global Buildroot patch modifying configs/overtos_fdpic_defconfig
+        (self.src / "configs/overtos_fdpic_defconfig").write_text("BR2_A=y\nBR2_B=y\nBR2_PATCHED=y\n")
+        br_diff = self._git(self.src, "diff")
+        self._git(self.src, "checkout", "-q", "--", "configs/overtos_fdpic_defconfig")
+        br_pdir = self.root / "config/patches/buildroot"
+        br_pdir.mkdir(parents=True)
+        (br_pdir / "0001-patched-defconfig.patch").write_text(br_diff + "\n")
+
+        sha1, src1, _, _, _ = buildroot._setup(self.ws, str(self.out))
+        self.assertIn(".ove-worktrees", src1)
+        self.assertTrue(sha1.startswith(f"{self.sha}-"))
+        self.assertIn("BR2_PATCHED=y", (Path(src1) / "configs/overtos_fdpic_defconfig").read_text())
+        key1 = self._key()
+        self.assertNotEqual(key1, base_key)
+        self.assertIn(sha1, key1)
+
+        # Create a global LXP patch modifying include/uapi/lxp.h -> Buildroot picks up patched UAPI
+        (self.lxp_uapi / "lxp.h").write_text("#define LXP_VER 2\n")
+        lxp_diff = self._git(lxp_root, "diff")
+        self._git(lxp_root, "checkout", "-q", "--", "include/uapi/lxp.h")
+        lxp_pdir = self.root / "config/patches/lxp"
+        lxp_pdir.mkdir(parents=True)
+        (lxp_pdir / "0001-uapi.patch").write_text(lxp_diff + "\n")
+
+        _, _, _, args2, _ = buildroot._setup(self.ws, str(self.out))
+        uapi_arg = next(a for a in args2 if a.startswith("OVERTOS_LVBENCH_LXP_UAPI="))
+        uapi_path = Path(uapi_arg.split("=", 1)[1])
+        self.assertIn(".ove-worktrees", str(uapi_path))
+        self.assertEqual((uapi_path / "lxp.h").read_text(), "#define LXP_VER 2\n")
+        self.assertNotEqual(self._key(), key1)
+
+    def test_buildroot_dev_branch_auto_switch_and_guards(self):
+        work, bare, copy, _ = self._make_remote_and_dev()
+        # Add a board-specific Buildroot patch for 'stm32' on a distinct file
+        (work / "configs/overtos_fdpic_defconfig").write_text("BR2_A=y\nBR2_B=y\nBR2_STM32=y\n")
+        b_diff = self._git(work, "diff")
+        self._git(work, "checkout", "-q", "--", "configs/overtos_fdpic_defconfig")
+        stm_dir = self.root / "boards/stm32"
+        (stm_dir / "patches/buildroot").mkdir(parents=True)
+        (stm_dir / "patches/buildroot/0001-stm32.patch").write_text(b_diff + "\n")
+
+        stm_ws = SimpleNamespace(**{**vars(self.ws), "board_name": "stm32",
+                                    "board_dir": str(stm_dir)})
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "ove/global")
+
+        # Dirty cross-branch switch fails fast
+        (copy / "README").write_text("dirty\n")
+        with self.assertLogs("ove", "ERROR") as logs, self.assertRaises(SystemExit):
+            buildroot.ensure_dev_branch(stm_ws)
+        self.assertIn("README", "\n".join(logs.output))
+
+        # Commit on ove/global, switch to stm32 -> warns leaving commit and creates ove/board/stm32
+        self._git(copy, "add", "README")
+        self._git(copy, "commit", "-qm", "wip: br global")
+        with self.assertLogs("ove", "WARNING") as logs:
+            buildroot.ensure_dev_branch(stm_ws)
+        self.assertIn("leaving 1 committed change(s)", "\n".join(logs.output))
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "ove/board/stm32")
+
+        # Detached HEAD and custom branch are left alone
+        self._git(copy, "checkout", "-q", "--detach", "HEAD")
+        buildroot.ensure_dev_branch(self.ws)
+        self.assertIsNone(dev_tree._current_branch(str(copy)))
+        self._git(copy, "checkout", "-q", "-b", "custom-br")
+        buildroot.ensure_dev_branch(self.ws)
+        self.assertEqual(self._git(copy, "branch", "--show-current"), "custom-br")
+
+    def test_download_buildroot_and_doctor_check_dev_and_pinned_states(self):
+        self._manifest()
+        manifest = load_manifest(str(self.root))
+        self.switch.parent.mkdir(parents=True, exist_ok=True)
+        self.switch.touch()
+
+        # download_buildroot in dev mode: missing copy -> False; present copy -> True
+        with mock.patch.object(download, "git_fetch_commit") as fetch, \
+                self.assertLogs("ove", "ERROR"):
+            self.assertFalse(download.download_buildroot(
+                manifest, str(self.root / "dl"), ove_dir=str(self.root)))
+        fetch.assert_not_called()
+
+        copy = Path(buildroot.dev_copy(str(self.root)))
+        copy.mkdir(parents=True)
+        with mock.patch.object(download, "git_fetch_commit") as fetch, \
+                self.assertLogs("ove", "INFO") as logs:
+            self.assertTrue(download.download_buildroot(
+                manifest, str(self.root / "dl"), ove_dir=str(self.root)))
+        fetch.assert_not_called()
+        self.assertIn("Buildroot (dev mode)", "\n".join(logs.output))
+
+        # doctor dl:buildroot checks
+        def check_br():
+            with mock.patch.object(doctor, "find_ove_dir", return_value=str(self.root)), \
+                    mock.patch.object(doctor, "load_manifest", return_value=manifest), \
+                    mock.patch.object(doctor, "_check_binary", return_value={"name": "b", "status": "OK"}), \
+                    mock.patch.object(doctor, "_check_downloaded_binary", return_value={"name": "d", "status": "OK"}), \
+                    mock.patch.object(doctor, "_check_venv_python", return_value={"name": "v", "status": "OK"}), \
+                    mock.patch.object(doctor, "_check_workspace", return_value={"name": "w", "status": "OK"}), \
+                    mock.patch.object(doctor, "qemu_dir", return_value=None):
+                results = doctor._checks()
+            return next(r for r in results if r["name"] == "dl:buildroot")
+
+        # Dev mode present -> OK (dev mode)
+        res = check_br()
+        self.assertEqual(res["status"], "OK")
+        self.assertEqual(res["version"], "dev mode")
+
+        # Dev mode missing -> WARN
+        shutil.rmtree(copy)
+        res = check_br()
+        self.assertEqual(res["status"], "WARN")
+        self.assertIn("output/dev/buildroot/", res["detail"])
+
+        # Pinned present -> OK; pinned missing -> WARN
+        self.switch.unlink()
+        self.assertEqual(check_br()["status"], "OK")
+        shutil.rmtree(self.src)
+        self.assertEqual(check_br()["status"], "WARN")
+
+    def test_profile_includes_board_and_app_buildroot_patches(self):
+        # Baseline without defconfig lines or patches
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
+
+        # Board Buildroot patch alone isolates profile in both pinned and dev modes
+        board_pdir = self.root / "brd/patches/buildroot"
+        board_pdir.mkdir(parents=True)
+        (board_pdir / "0001-board.patch").write_text("diff\n")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-brd")
+        self.switch.parent.mkdir(parents=True, exist_ok=True)
+        self.switch.touch()
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-brd")
+        self.switch.unlink()
+
+        # App Buildroot patch adds -app (alone or with board patch)
+        app_pdir = self.root / "app/patches/buildroot"
+        app_pdir.mkdir(parents=True)
+        (app_pdir / "0001-app.patch").write_text("diff\n")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-brd-app")
+        shutil.rmtree(board_pdir)
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-app")
+        shutil.rmtree(app_pdir)
+
+        # Board/app LXP patches touching include/uapi/ also isolate profile;
+        # non-uapi LXP patches do not.
+        lxp_board_pdir = self.root / "brd/patches/lxp"
+        lxp_board_pdir.mkdir(parents=True)
+        (lxp_board_pdir / "0001-non-uapi.patch").write_text(
+            "diff --git a/src/core.c b/src/core.c\n--- a/src/core.c\n+++ b/src/core.c\n")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic")
+        (lxp_board_pdir / "0002-uapi.patch").write_text(
+            "diff --git a/include/uapi/lxp.h b/include/uapi/lxp.h\n"
+            "--- a/include/uapi/lxp.h\n+++ b/include/uapi/lxp.h\n")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-brd")
+        lxp_app_pdir = self.root / "app/patches/lxp"
+        lxp_app_pdir.mkdir(parents=True)
+        (lxp_app_pdir / "0001-app-uapi.patch").write_text(
+            "diff --git a/include/uapi/app.h b/include/uapi/app.h\n"
+            "--- a/include/uapi/app.h\n+++ b/include/uapi/app.h\n")
+        self.assertEqual(buildroot.profile(self.ws), "overtos_fdpic-brd-app")
+
+    def test_cache_key_and_ensure_lxp_subprocess_stdout_clean_and_no_build_dir(self):
+        # Turn Buildroot + LXP into real git checkouts with fresh patches on an unbuilt ws
+        self._git(self.src, "init", "-q", "-b", "lxp")
+        self._git(self.src, "add", "-A")
+        self._git(self.src, "commit", "-qm", "base br")
+        lxp_root = self.lxp_uapi.parents[1]
+        (self.lxp_uapi / "lxp.h").write_text("#define LXP_VER 1\n")
+        self._git(lxp_root, "init", "-q", "-b", "main")
+        self._git(lxp_root, "add", "-A")
+        self._git(lxp_root, "commit", "-qm", "base lxp")
+
+        # Create real Buildroot and LXP patches
+        (self.src / "configs/overtos_fdpic_defconfig").write_text("BR2_A=y\nBR2_B=y\nBR2_P=y\n")
+        br_diff = self._git(self.src, "diff")
+        self._git(self.src, "checkout", "-q", "--", "configs/overtos_fdpic_defconfig")
+        (self.root / "config/patches/buildroot").mkdir(parents=True)
+        (self.root / "config/patches/buildroot/0001-p.patch").write_text(br_diff + "\n")
+
+        (self.lxp_uapi / "lxp.h").write_text("#define LXP_VER 9\n")
+        lxp_diff = self._git(lxp_root, "diff")
+        self._git(lxp_root, "checkout", "-q", "--", "include/uapi/lxp.h")
+        (self.root / "config/patches/lxp").mkdir(parents=True)
+        (self.root / "config/patches/lxp/0001-uapi.patch").write_text(lxp_diff + "\n")
+
+        # Write a real manifest.yaml + minimal workspace .config so subprocess `ove` runs cleanly
+        (self.root / "manifest.yaml").write_text(
+            "tools:\n"
+            "  buildroot:\n"
+            '    url: "https://example.invalid/br.git"\n'
+            '    branch: "lxp"\n'
+            f'    version: "{self.sha}"\n'
+            "libraries:\n"
+            "  lvgl:\n"
+            f'    version: "{self.lvgl_tag}"\n'
+            '    url: "https://example.invalid/lvgl.git"\n'
+            "  lxp:\n"
+            '    url: "https://example.invalid/lxp.git"\n'
+            '    branch: "main"\n'
+            f'    version: "{self.lxp_sha}"\n'
+        )
+        (self.root / "Config.in").touch()
+        ws_dir = self.root / "unbuilt-ws"
+        ws_dir.mkdir()
+        (ws_dir / ".config").write_text(
+            'CONFIG_OVE_LINUX=y\nCONFIG_OVE_BOARD_NAME="brd"\nCONFIG_OVE_APP_NAME="app"\n'
+        )
+        env = {
+            **os.environ,
+            "PYTHONPATH": str(ROOT / "config/ove-cli"),
+            "OVE_WORKSPACE_DIR": str(ws_dir),
+        }
+        import sys as _sys
+        res = subprocess.run(
+            [_sys.executable, "-m", "ove.cli", "buildroot", "--cache-key"],
+            cwd=str(self.root), env=env, capture_output=True, text=True, check=True,
+        )
+        # Stdout must contain ONLY the single cache-key line (no git worktree noise)
+        lines = res.stdout.splitlines()
+        self.assertEqual(len(lines), 1, f"Unexpected stdout: {res.stdout!r}")
+        self.assertRegex(lines[0], rf"^overtos_fdpic-{self.sha}-[0-9a-f]{{16}}-[0-9a-f]{{64}}$")
+        # --cache-key must NOT create ws_dir/build or .ove-source-trees
+        self.assertFalse((ws_dir / "build").exists())
+
+        # Also test ensure_lxp on a fresh uncached worktree in a subprocess -> clean stdout
+        shutil.rmtree(self.root / "dl/.ove-worktrees", ignore_errors=True)
+        res2 = subprocess.run(
+            [_sys.executable, "-c",
+             f"from ove import lxp; print(lxp.ensure_lxp({str(self.root)!r}))"],
+            cwd=str(self.root), env=env, capture_output=True, text=True, check=True,
+        )
+        lxp_lines = res2.stdout.splitlines()
+        self.assertEqual(len(lxp_lines), 1, f"Unexpected stdout: {res2.stdout!r}")
+        self.assertIn(".ove-worktrees", lxp_lines[0])
+        self.assertNotIn("HEAD is now at", res2.stdout)
+
+    def test_download_dry_run_annotates_dev_mode_components(self):
+        ws = SimpleNamespace(
+            ove_dir=str(self.root), ws_dl_dir=str(self.root / "dl"),
+            config={"CONFIG_OVE_RTOS_ZEPHYR": True, "CONFIG_OVE_LINUX": True},
+            require_config=lambda: None,
+        )
+        for sw_name in ("zephyr-dev", "lxp-dev", "buildroot-dev"):
+            sw = self.root / "output" / sw_name / ".ove-dev"
+            sw.parent.mkdir(parents=True, exist_ok=True)
+            sw.touch()
+        with mock.patch.object(download, "Workspace", lambda: ws), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            self._cmd(finish=True)
-        self.assertIn(f"HEAD does not contain the pin {self.sha[:8]}", logs.output[0])
-        self.assertIn("no pin 20\n", out.getvalue())
-        self.assertIn("no pin 1\n... and 1 more\nPinned", out.getvalue())
-        self.assertIn(self._git(copy, "rev-parse", "HEAD"), manifest.read_text())
+            download.cmd_download(SimpleNamespace(dry_run=True, quiet=False))
+        text = out.getvalue()
+        self.assertIn("zephyr-workspace (dev mode)", text)
+        self.assertIn("lxp (dev mode)", text)
+        self.assertIn("buildroot (dev mode)", text)
 
     def test_missing_source_says_run_download(self):
         shutil.rmtree(self.src)

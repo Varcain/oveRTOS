@@ -123,16 +123,15 @@ def main():
                    help="Print <profile>-<pin>-<inputs digest>, a key for "
                         "caching the rootfs, and exit")
     g.add_argument("--modify", action="store_true",
-                   help="Clone the Buildroot fork into output/dev/buildroot/ "
-                        "(once) and build every Linux workspace's rootfs from "
-                        "it")
+                   help="Prepare output/dev/buildroot/ with layered patch "
+                        "branches (ove/global, ove/board/<board>, "
+                        "ove/app/...) and switch Buildroot dev mode on")
     g.add_argument("--reset", action="store_true",
-                   help="Build from the pinned fork again (keeps "
+                   help="Build from the pinned Buildroot fork again (keeps "
                         "output/dev/buildroot/ and its outputs)")
     g.add_argument("--finish", action="store_true",
-                   help="Pin the dev copy's HEAD in manifest.yaml (fetching it "
-                        "into dl/) and switch dev mode off; then push the copy "
-                        "before oveRTOS")
+                   help="Pin latest upstream commit in manifest.yaml, export "
+                        "unpushed commits as patches, and switch dev mode off")
 
     # ── lxp ────────────────────────────────────────────────────────────
     p = sub.add_parser("lxp",
@@ -140,14 +139,31 @@ def main():
                             "an editable dev copy in output/dev/lxp/ (--modify)")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--modify", action="store_true",
-                   help="Clone LXP into output/dev/lxp/ (once) and build every "
-                        "Linux workspace and host test from it")
+                   help="Prepare output/dev/lxp/ with layered patch "
+                        "branches (ove/global, ove/board/<board>, "
+                        "ove/app/...) and switch LXP dev mode on")
     g.add_argument("--reset", action="store_true",
                    help="Build from pinned LXP again (keeps output/dev/lxp/)")
     g.add_argument("--finish", action="store_true",
-                   help="Pin the dev copy's HEAD in manifest.yaml (fetching it "
-                        "into dl/) and switch dev mode off; then push the copy "
-                        "before oveRTOS")
+                   help="Pin latest upstream commit in manifest.yaml, export "
+                        "unpushed commits as patches, and switch dev mode off")
+
+    # ── zephyr ─────────────────────────────────────────────────────────
+    p = sub.add_parser("zephyr",
+                       help="Switch between pinned Zephyr (manifest.yaml) and "
+                            "an editable west workspace in output/dev/zephyr/ "
+                            "(--modify)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--modify", action="store_true",
+                   help="Prepare output/dev/zephyr/ with layered patch "
+                        "branches (ove/global, ove/board/<board>, "
+                        "ove/app/...) and switch Zephyr dev mode on")
+    g.add_argument("--reset", action="store_true",
+                   help="Build from pinned Zephyr again (keeps "
+                        "output/dev/zephyr/)")
+    g.add_argument("--finish", action="store_true",
+                   help="Pin latest upstream commit in manifest.yaml, export "
+                        "unpushed commits as patches, and switch dev mode off")
 
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs
@@ -222,8 +238,8 @@ def main():
                    help="Clean all workspaces (output/, preserving output/dev/)")
     p.add_argument("--sources", action="store_true",
                    help="Remove shared patched RTOS source trees no workspace "
-                        "under output/ uses, and Buildroot/LXP checkouts "
-                        "of other pins")
+                        "under output/ uses, and Buildroot/LXP/Zephyr "
+                        "checkouts of other pins")
     p.add_argument("--dist", action="store_true",
                    help="Full reset (output/ except output/dev/, dl/, .venv, "
                         ".config)")
@@ -434,6 +450,10 @@ def _dispatch(parser, args):
         from .lxp import cmd_lxp
         cmd_lxp(args)
 
+    elif args.command == "zephyr":
+        from .zephyr import cmd_zephyr
+        cmd_zephyr(args)
+
     elif args.command == "allconfigs":
         from .allconfigs import cmd_allconfigs
         cmd_allconfigs(args)
@@ -555,11 +575,15 @@ def _cmd_clean(args):
         from .build import discard_unreferenced_source_trees
         removed = discard_unreferenced_source_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} unused shared source tree(s)")
-        from .download import discard_old_buildroot_trees, discard_old_lxp_trees
+        from .download import (discard_old_buildroot_trees,
+                               discard_old_lxp_trees,
+                               discard_old_zephyr_trees)
         removed = discard_old_buildroot_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} old Buildroot tree(s)")
         removed = discard_old_lxp_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} old LXP tree(s)")
+        removed = discard_old_zephyr_trees(ws.ove_dir, ws.dl_dir)
+        logger.info(f"Removed {removed} old Zephyr workspace(s)")
 
     else:
         # Shared patched source trees stay: other workspaces may use them

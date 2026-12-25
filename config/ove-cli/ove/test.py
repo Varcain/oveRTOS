@@ -2064,11 +2064,13 @@ def test_i2c_retirement_zephyr(ove_dir, output_dir):
         source_dir=os.path.join(ove_dir, "tests", "i2c_async_zephyr"), owned_timeout=30)
     if result.failed:
         return result
+    west = venv.bin_path(ove_dir, "west")
+    ws_dir = _resolve_zephyr_test_workspace(ove_dir, west)
     env = _zephyr_sdk_build_env(ove_dir)
-    env["ZEPHYR_BASE"] = os.path.join(output_dir, "tests", "i2c_async_zephyr",
-                                    "zephyr-workspace", "zephyr")
+    env["ZEPHYR_BASE"] = os.path.join(ws_dir, "zephyr")
     build = os.path.join(output_dir, "tests", "i2c_async_zephyr_arm")
-    run([venv.bin_path(ove_dir, "west"), "build", "-b", "mps2/an500",
+    _prepare_zephyr_build_dir(build, env["ZEPHYR_BASE"])
+    run([west, "build", "-b", "mps2/an500",
          "-d", build, os.path.join(ove_dir, "tests", "i2c_async_zephyr")], env=env)
     rc = _run_owned_test_process(
         ["qemu-system-arm", "-M", "mps2-an500", "-cpu", "cortex-m7", "-m", "16",
@@ -2904,38 +2906,58 @@ def test_nuttx_startup(ove_dir, output_dir):
     return result
 
 
-def _run_zephyr_native_sim(ove_dir, output_dir, *, build_subdir, label,
-                            source_dir=None, owned_timeout=None):
-    """Build and run a Zephyr native_sim test."""
-    _require_zephyr_python(ove_dir)
-    import hashlib
-    build = os.path.join(output_dir, "tests", build_subdir)
-    dl_dir = os.path.join(ove_dir, "dl")
-    west = venv.bin_path(ove_dir, "west")
+def _resolve_zephyr_test_workspace(ove_dir, west):
+    """Return the Zephyr west workspace for test suites (active dev tree or pinned)."""
+    from . import zephyr as zephyr_dev
+    if zephyr_dev.is_dev_mode(ove_dir):
+        zephyr_dev.require_zephyr(ove_dir)
+        return zephyr_dev.dev_workspace(ove_dir)
 
+    dl_dir = os.path.join(ove_dir, "dl")
     manifest = load_manifest(ove_dir)
     default_rev = get_component(manifest, "rtos", "zephyr", "version")
     zephyr_url = get_component(manifest, "rtos", "zephyr", "url")
+    zephyr_branch = get_component(manifest, "rtos", "zephyr", "branch")
     dl_hash = hashlib.sha256(default_rev.encode()).hexdigest()[:8]
-
-    logger.info("Building Zephyr native_sim tests (%s)", label)
-    os.makedirs(build, exist_ok=True)
 
     hash_dir = os.path.join(dl_dir, f"zephyr-workspace-{dl_hash}")
     if not os.path.isdir(os.path.join(hash_dir, "zephyr")):
         logger.debug("Zephyr workspace not found -- downloading...")
-        run([west, "init", "-m",
-              zephyr_url,
-              "--mr", "main", hash_dir])
-        run(["git", "-C", os.path.join(hash_dir, "zephyr"),
-              "checkout", default_rev])
+        init_branch = (zephyr_branch if zephyr_branch
+                       else default_rev if "/" not in default_rev and len(default_rev) < 40
+                       else "main")
+        run([west, "init", "-m", zephyr_url, "--mr", init_branch, hash_dir])
+        zephyr_repo = os.path.join(hash_dir, "zephyr")
+        if (os.path.isdir(zephyr_repo)
+                and subprocess.run(
+                    ["git", "cat-file", "-e", f"{default_rev}^{{commit}}"],
+                    cwd=zephyr_repo, capture_output=True).returncode != 0):
+            run(["git", "-C", zephyr_repo, "fetch", "-q", "origin", default_rev])
+        run(["git", "-C", zephyr_repo, "checkout", default_rev])
         run([west, "update"], cwd=hash_dir)
+        if os.path.isdir(hash_dir):
+            with open(os.path.join(hash_dir, ".west_update_done"), "w",
+                      encoding="utf-8") as f:
+                f.write(default_rev + "\n")
+    return hash_dir
 
-    link = os.path.join(build, "zephyr-workspace")
-    atomic_symlink(hash_dir, link)
+
+def _run_zephyr_native_sim(ove_dir, output_dir, *, build_subdir, label,
+                            source_dir=None, owned_timeout=None):
+    """Build and run a Zephyr native_sim test."""
+    _require_zephyr_python(ove_dir)
+    build = os.path.join(output_dir, "tests", build_subdir)
+    west = venv.bin_path(ove_dir, "west")
+
+    logger.info("Building Zephyr native_sim tests (%s)", label)
+    os.makedirs(build, exist_ok=True)
+
+    ws_dir = _resolve_zephyr_test_workspace(ove_dir, west)
+    zephyr_base = os.path.join(ws_dir, "zephyr")
+    _prepare_zephyr_build_dir(build, zephyr_base)
 
     env = dict(os.environ)
-    env["ZEPHYR_BASE"] = os.path.join(link, "zephyr")
+    env["ZEPHYR_BASE"] = zephyr_base
     env["ZEPHYR_TOOLCHAIN_VARIANT"] = "host"
     build_cmd = [
         west, "build",
@@ -3198,26 +3220,13 @@ def _build_renode_stm32f746_zephyr(ove_dir, output_dir, *, label, zero_heap=Fals
     CMake invocation.  The HW runner uses this to pass `-DOVE_HW=ON`.
     """
     _require_zephyr_python(ove_dir)
-    import hashlib
-    dl_dir = os.path.join(ove_dir, "dl")
     build = os.path.join(output_dir, "tests", label)
     west = venv.bin_path(ove_dir, "west")
-
-    manifest = load_manifest(ove_dir)
-    default_rev = get_component(manifest, "rtos", "zephyr", "version")
-    zephyr_url = get_component(manifest, "rtos", "zephyr", "url")
-    dl_hash = hashlib.sha256(default_rev.encode()).hexdigest()[:8]
 
     logger.info(f"Building {label}")
     os.makedirs(build, exist_ok=True)
 
-    hash_dir = os.path.join(dl_dir, f"zephyr-workspace-{dl_hash}")
-    if not os.path.isdir(os.path.join(hash_dir, "zephyr")):
-        logger.debug("Zephyr workspace not found -- downloading...")
-        run([west, "init", "-m", zephyr_url, "--mr", "main", hash_dir])
-        run(["git", "-C", os.path.join(hash_dir, "zephyr"),
-             "checkout", default_rev])
-        run([west, "update"], cwd=hash_dir)
+    hash_dir = _resolve_zephyr_test_workspace(ove_dir, west)
 
     env = _zephyr_sdk_build_env(ove_dir)
     # A pristine rebuild removes symlinks inside the build directory.
@@ -3576,31 +3585,16 @@ def _run_zephyr_qemu(ove_dir, output_dir, *, src_subdir, label,
     the guest's semihosting exit status is zero.
     """
     _require_zephyr_python(ove_dir)
-    import hashlib
     if board is None:
         board = zephyr_board(_board_dir(ove_dir, "qemu-mps2-an500"))
-    dl_dir = os.path.join(ove_dir, "dl")
     build = (os.path.join(output_dir, build_subdir) if build_subdir
              else os.path.join(output_dir, "tests", label))
     west = venv.bin_path(ove_dir, "west")
 
-    manifest = load_manifest(ove_dir)
-    default_rev = get_component(manifest, "rtos", "zephyr", "version")
-    zephyr_url = get_component(manifest, "rtos", "zephyr", "url")
-    dl_hash = hashlib.sha256(default_rev.encode()).hexdigest()[:8]
-
     logger.info(f"Building {label}")
     os.makedirs(build, exist_ok=True)
 
-    hash_dir = os.path.join(dl_dir, f"zephyr-workspace-{dl_hash}")
-    if not os.path.isdir(os.path.join(hash_dir, "zephyr")):
-        logger.debug("Zephyr workspace not found -- downloading...")
-        run([west, "init", "-m",
-              zephyr_url,
-              "--mr", "main", hash_dir])
-        run(["git", "-C", os.path.join(hash_dir, "zephyr"),
-              "checkout", default_rev])
-        run([west, "update"], cwd=hash_dir)
+    hash_dir = _resolve_zephyr_test_workspace(ove_dir, west)
 
     env = _zephyr_sdk_build_env(ove_dir)
     env["ZEPHYR_BASE"] = os.path.join(hash_dir, "zephyr")
