@@ -124,22 +124,7 @@ endmenu
 menu "Zephyr"
     visible if OVE_RTOS_ZEPHYR
 
-    choice ZEPHYR_SOURCE_METHOD
-        prompt "Source method"
-        default ZEPHYR_SOURCE_WEST
-
-    config ZEPHYR_SOURCE_WEST
-        bool "West workspace (recommended)"
-    config ZEPHYR_SOURCE_LOCAL
-        bool "Local Zephyr installation"
-    endchoice
-
-    config ZEPHYR_LOCAL_PATH
-        string "Local Zephyr base path"
-        depends on ZEPHYR_SOURCE_LOCAL
-
-    comment "West manifest URL and revision are controlled by manifest.yaml"
-        depends on ZEPHYR_SOURCE_WEST
+    comment "West manifest URL and revision are controlled by manifest.yaml (use 'ove zephyr --modify' for local edits)"
 
     menu "Kernel Configuration"
         config ZEPHYR_HEAP_MEM_POOL_SIZE
@@ -184,22 +169,7 @@ endmenu
 menu "NuttX"
     visible if OVE_RTOS_NUTTX
 
-    choice NUTTX_SOURCE_METHOD
-        prompt "Source method"
-        default NUTTX_SOURCE_GIT
-
-    config NUTTX_SOURCE_GIT
-        bool "Git repository"
-    config NUTTX_SOURCE_LOCAL
-        bool "Local directory"
-    endchoice
-
-    config NUTTX_LOCAL_PATH
-        string "Local NuttX path"
-        depends on NUTTX_SOURCE_LOCAL
-
-    comment "Git URLs and versions are controlled by manifest.yaml"
-        depends on NUTTX_SOURCE_GIT
+    comment "Git URLs and versions are controlled by manifest.yaml (use 'ove nuttx --modify' for local edits)"
 
     menu "Kernel Configuration"
         config NUTTX_PROGNAME

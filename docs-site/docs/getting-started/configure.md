@@ -63,7 +63,7 @@ At the bottom of `oveRTOS Modules`, enable `Zero-heap build` (`OVE_ZERO_HEAP`) t
 
 ### Backend-Specific Submenus
 
-After selecting a backend, a dedicated menu appears with source method and kernel configuration options. For advanced NuttX or Zephyr kernel tuning, use the dedicated targets:
+After selecting a backend, a dedicated menu appears with kernel configuration options. For advanced NuttX or Zephyr kernel tuning, use the dedicated targets:
 
 ```bash
 make nuttx-menuconfig   # NuttX native kernel config TUI

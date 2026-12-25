@@ -6,7 +6,6 @@
 
 """Board listing and import via config/scripts/board_tool.py."""
 
-import glob
 import os
 import subprocess
 import sys
@@ -16,7 +15,7 @@ from .workspace import Workspace, find_ove_dir
 
 
 def _find_nuttx_base(ove_dir, ws):
-    """Find the NuttX source tree (dev copy, manifest-pinned, or legacy dl/).
+    """Find the NuttX source tree (dev copy, manifest-pinned, or dl/).
 
     Returns the path if found, or None.
     """
@@ -25,27 +24,13 @@ def _find_nuttx_base(ove_dir, ws):
     if nuttx_dev.is_dev_mode(ove_dir):
         return nuttx_dev.require_nuttx(ove_dir)
 
-    # 1. Manifest-pinned dl/nuttx-<hash>
-    pinned = nuttx_dev.pinned_nuttx_dir(ws)
-    if os.path.isdir(pinned):
-        return pinned
-
-    # 2. Active workspace dl/
-    candidate = os.path.join(ws.ws_dl_dir, "nuttx")
-    if os.path.isdir(candidate):
-        return candidate
-
-    # 3. Shared dl/
-    candidate = os.path.join(ove_dir, "dl", "nuttx")
-    if os.path.isdir(candidate):
-        return candidate
-
-    # 4. Any other workspace dl/
-    output_dir = os.path.join(ove_dir, "output")
-    if os.path.isdir(output_dir):
-        for match in sorted(glob.glob(os.path.join(output_dir, "**", "dl", "nuttx"))):
-            if os.path.isdir(match):
-                return match
+    for candidate in (
+        nuttx_dev.nuttx_dir(ove_dir),
+        os.path.join(ws.ws_dl_dir, "nuttx"),
+        os.path.join(ove_dir, "dl", "nuttx"),
+    ):
+        if os.path.isdir(candidate):
+            return candidate
 
     return None
 

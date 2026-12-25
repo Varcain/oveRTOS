@@ -213,20 +213,17 @@ macro(ove_nuttx_build_tflm)
         # Newlib in the default search conflicts with NuttX's libc
         # (div_t redefinition).  Strip defaults, re-add in the order
         # that makes #include_next resolve to NuttX's C headers.
-        # Prefer the active NUTTX_DIR (tracks dev mode and patched worktrees),
-        # falling back to configure-time paths in ove_config.cmake.
-        if(DEFINED NUTTX_DIR)
+        if(DEFINED NUTTX_DIR AND NOT "${NUTTX_DIR}" STREQUAL "")
             set(_ove_tflm_nuttx_inc "${NUTTX_DIR}/include")
             file(GLOB _ove_nuttx_libm_dirs "${NUTTX_DIR}/libs/libm/*/include")
             if(_ove_nuttx_libm_dirs)
                 list(SORT _ove_nuttx_libm_dirs)
                 list(GET _ove_nuttx_libm_dirs 0 _ove_tflm_nuttx_libm_inc)
             else()
-                set(_ove_tflm_nuttx_libm_inc "${OVE_NUTTX_LIBM_INC}")
+                set(_ove_tflm_nuttx_libm_inc "")
             endif()
         else()
-            set(_ove_tflm_nuttx_inc "${OVE_NUTTX_INC}")
-            set(_ove_tflm_nuttx_libm_inc "${OVE_NUTTX_LIBM_INC}")
+            message(FATAL_ERROR "NUTTX_DIR is not set")
         endif()
         set(_TFLM_PREFIX_H "${CMAKE_CURRENT_BINARY_DIR}/tflm_nuttx_prefix.h")
         file(WRITE "${_TFLM_PREFIX_H}"
@@ -244,8 +241,12 @@ macro(ove_nuttx_build_tflm)
             endforeach()
             target_compile_options(${_tflm_target} PRIVATE
                 "-isystem${CMAKE_BINARY_DIR}/include"
-                "-isystem${_ove_tflm_nuttx_inc}"
-                "-isystem${_ove_tflm_nuttx_libm_inc}"
+                "-isystem${_ove_tflm_nuttx_inc}")
+            if(_ove_tflm_nuttx_libm_inc)
+                target_compile_options(${_tflm_target} PRIVATE
+                    "-isystem${_ove_tflm_nuttx_libm_inc}")
+            endif()
+            target_compile_options(${_tflm_target} PRIVATE
                 "-I${OVE_DIR}/backends/nuttx/include")
         endforeach()
         set_property(GLOBAL APPEND PROPERTY NUTTX_EXTRA_LIBRARIES ove_tflm)

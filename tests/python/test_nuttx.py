@@ -7,6 +7,7 @@
 """Tests for NuttX kernel & apps dev mode, layered branches, finish, and wiring."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -325,14 +326,12 @@ class NuttxModifyResetStatusAndBranchTest(_NuttxFixture):
             nuttx.ensure_dev_branch(qemu_ws)
         self.assertEqual(_git(repo, "symbolic-ref", "--short", "HEAD"), "my-nuttx-topic")
 
-    def test_pinned_dir_local_and_missing_manifest_fallbacks(self):
+    def test_pinned_dir_missing_manifest_fallback(self):
         ws = self._make_ws(rtos="nuttx", board="qemu-mps2-an500")
         ws.ws_dl_dir = str(self.root / "ws-dl")
-        ws.config = {"CONFIG_NUTTX_SOURCE_LOCAL": True}
-        self.assertEqual(nuttx.pinned_nuttx_dir(ws), os.path.join(ws.ws_dl_dir, "nuttx"))
-        self.assertEqual(nuttx.pinned_apps_dir(ws), os.path.join(ws.ws_dl_dir, "nuttx-apps"))
+        self.assertEqual(nuttx.pinned_nuttx_dir(ws), str(self.dl_kernel))
+        self.assertEqual(nuttx.pinned_apps_dir(ws), str(self.dl_apps))
 
-        ws.config = {}
         (self.root / "manifest.yaml").unlink()
         invalidate_manifest_cache(str(self.root))
         self.assertEqual(nuttx.pinned_nuttx_dir(ws), os.path.join(ws.ws_dl_dir, "nuttx"))
@@ -578,6 +577,14 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         # Pinned mode: board._find_nuttx_base returns manifest-pinned dir
         self.assertEqual(ove_board._find_nuttx_base(str(self.root), stm_ws), str(self.dl_kernel))
 
+        # Arbitrary output/<other>/dl/nuttx trees are ignored when pinned/dl trees are absent
+        other_dl_nuttx = self.root / "output/other-ws/dl/nuttx"
+        other_dl_nuttx.mkdir(parents=True)
+        with mock.patch.object(nuttx, "nuttx_dir", return_value=str(self.root / "dl/missing")):
+            isolated_ws = self._make_ws(rtos="nuttx", board="stm32f746g-discovery")
+            isolated_ws.ws_dl_dir = str(self.root / "empty-ws-dl")
+            self.assertIsNone(ove_board._find_nuttx_base(str(self.root), isolated_ws))
+
         # Real Workspace with NO .config must not raise MissingConfigError
         cfg_file = self.root / ".config"
         if cfg_file.exists():
@@ -590,13 +597,45 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
                 str(self.dl_kernel),
             )
 
-        # Dev mode: board._find_nuttx_base, rtos_menuconfig, and templates use dev copy
+        # board_tool._import_nuttx resolves manifest-pinned dir when --nuttx-base is omitted
+        spec = importlib.util.spec_from_file_location(
+            "board_tool_nuttx_under_test", str(ROOT / "config/scripts/board_tool.py"))
+        board_tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(board_tool)
+
+        captured_pinned = {}
+        with mock.patch.object(board_tool, "ove_dir", return_value=str(self.root)), \
+                mock.patch.object(board_tool, "_find_nuttx_board_dir",
+                                  side_effect=lambda nb, _b: (
+                                      captured_pinned.setdefault("nbase", nb),
+                                      (_ for _ in ()).throw(RuntimeError("stop-after-resolve")),
+                                  )):
+            with self.assertRaisesRegex(RuntimeError, "stop-after-resolve"):
+                board_tool._import_nuttx(SimpleNamespace(
+                    nuttx_base=None, board="stm32f746g-disco", config="nsh",
+                    ove_name=None, non_interactive=True, overwrite=False))
+        self.assertEqual(captured_pinned["nbase"], str(self.dl_kernel))
+
+        # Dev mode: board._find_nuttx_base, board_tool._import_nuttx, and rtos_menuconfig use dev copy
         self._cmd(stm_ws, modify=True)
         self._cmd(stm_ws, apps=True, modify=True)
         self.assertEqual(
             ove_board._find_nuttx_base(str(self.root), stm_ws),
             nuttx.dev_copy(str(self.root)),
         )
+
+        captured_dev = {}
+        with mock.patch.object(board_tool, "ove_dir", return_value=str(self.root)), \
+                mock.patch.object(board_tool, "_find_nuttx_board_dir",
+                                  side_effect=lambda nb, _b: (
+                                      captured_dev.setdefault("nbase", nb),
+                                      (_ for _ in ()).throw(RuntimeError("stop-after-resolve")),
+                                  )):
+            with self.assertRaisesRegex(RuntimeError, "stop-after-resolve"):
+                board_tool._import_nuttx(SimpleNamespace(
+                    nuttx_base=None, board="stm32f746g-disco", config="nsh",
+                    ove_name=None, non_interactive=True, overwrite=False))
+        self.assertEqual(captured_dev["nbase"], nuttx.dev_copy(str(self.root)))
 
         # _check_rtos_sources and _setup_nuttx_build_tree resolve dev dirs
         build._check_rtos_sources(stm_ws, "nuttx")
@@ -626,7 +665,7 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
             rtos_menuconfig._run_nuttx_menuconfig(stm_ws, {})
         self.assertFalse((cmake_build / "CMakeCache.txt").exists())
 
-        # configure/templates.py resolves _NUTTX_INC and _NUTTX_LIBM_INC from dev copy
+        # configure/templates.py populates GCC C++ sysroot paths without baking _NUTTX_INC
         tc_bin = self.root / "tc/bin"
         tc_bin.mkdir(parents=True)
         (tc_bin / "arm-none-eabi-gcc").write_text("", encoding="utf-8")
@@ -634,7 +673,7 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         tpl_dir = self.root / "config/templates"
         tpl_dir.mkdir(parents=True)
         for name in ("ove_config.h.j2", "ove_config.cmake.j2", "nuttx_defconfig.j2"):
-            (tpl_dir / name).write_text("/* {{ config.get('_NUTTX_INC', '') }} */\n", encoding="utf-8")
+            (tpl_dir / name).write_text("/* {{ config.get('_GCC_BUILTIN_INC', '') }} */\n", encoding="utf-8")
 
         tpl_ws = self._make_ws(
             rtos="nuttx",
@@ -646,15 +685,13 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
                                return_value=("/inc", "/sys", "15", "arm-none-eabi")), \
                 contextlib.redirect_stdout(io.StringIO()):
             cfg_templates.generate_configs(tpl_ws)
-        self.assertEqual(
-            tpl_ws.config["_NUTTX_INC"],
-            os.path.join(nuttx.dev_copy(str(self.root)), "include"),
-        )
-        self.assertIn(nuttx.dev_copy(str(self.root)), tpl_ws.config["_NUTTX_LIBM_INC"])
+        self.assertEqual(tpl_ws.config["_GCC_BUILTIN_INC"], "/inc")
+        self.assertNotIn("_NUTTX_INC", tpl_ws.config)
+        self.assertNotIn("_NUTTX_LIBM_INC", tpl_ws.config)
 
     def test_download_nuttx_dev_mode_sha_pin_dry_run_and_discard(self):
         manifest = load_manifest(str(self.root))
-        cfg = {"CONFIG_NUTTX_SOURCE_GIT": True}
+        cfg = {}
 
         # Dev mode enabled but copy missing -> returns False without calling git
         sw = Path(nuttx.switch_path(str(self.root)))
@@ -891,13 +928,18 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         shared.assert_called_once()
         unchanged.assert_called_once()
 
-    def test_ove_nuttx_cmake_tflm_prefers_nuttx_dir(self):
+    def test_ove_nuttx_cmake_tflm_resolves_from_nuttx_dir(self):
         cmake_text = (ROOT / "cmake/OveNuttX.cmake").read_text(encoding="utf-8")
-        self.assertIn("if(DEFINED NUTTX_DIR)", cmake_text)
+        self.assertIn('if(DEFINED NUTTX_DIR AND NOT "${NUTTX_DIR}" STREQUAL "")', cmake_text)
         self.assertIn('set(_ove_tflm_nuttx_inc "${NUTTX_DIR}/include")', cmake_text)
         self.assertIn('file(GLOB _ove_nuttx_libm_dirs "${NUTTX_DIR}/libs/libm/*/include")', cmake_text)
         self.assertIn('"-isystem${_ove_tflm_nuttx_inc}"', cmake_text)
         self.assertIn('"-isystem${_ove_tflm_nuttx_libm_inc}"', cmake_text)
+        self.assertNotIn("OVE_NUTTX_INC", cmake_text)
+        self.assertNotIn("OVE_NUTTX_LIBM_INC", cmake_text)
+        tpl_text = (ROOT / "config/templates/ove_config.cmake.j2").read_text(encoding="utf-8")
+        self.assertNotIn("OVE_NUTTX_INC", tpl_text)
+        self.assertNotIn("OVE_NUTTX_LIBM_INC", tpl_text)
 
     def test_doctor_and_completion(self):
         def check(name):

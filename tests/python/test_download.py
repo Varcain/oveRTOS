@@ -188,6 +188,36 @@ class DownloadAllGateTest(unittest.TestCase):
         self.assertEqual(self._calls({"CONFIG_OVE_LINUX": "y"}), (1, 1, 1))
         self.assertEqual(self._calls({}), (0, 0, 0))
 
+    def test_linux_skips_extra_lvgl_after_zephyr_or_nuttx(self):
+        for rtos_key, patch_target in (
+            ("CONFIG_OVE_RTOS_ZEPHYR", "download_zephyr"),
+            ("CONFIG_OVE_RTOS_NUTTX", "download_nuttx"),
+        ):
+            with self.subTest(rtos=rtos_key), \
+                    mock.patch.object(download, "download_zephyr_sdk",
+                                      return_value="/sdk"), \
+                    mock.patch.object(download, patch_target,
+                                      return_value=True):
+                with tempfile.TemporaryDirectory() as root:
+                    ws = SimpleNamespace(
+                        require_config=lambda: None, ove_dir=root,
+                        config={rtos_key: True, "CONFIG_OVE_LINUX": True},
+                        dl_dir=os.path.join(root, "dl"),
+                        ws_dl_dir=os.path.join(root, "ws-dl"),
+                        build_dir=os.path.join(root, "build"),
+                        toolchains_dir=os.path.join(root, "tc"))
+                    with mock.patch.object(download, "load_manifest",
+                                           return_value={}), \
+                            mock.patch.object(download, "warn_if_dirty"), \
+                            mock.patch.object(download, "download_lvgl",
+                                              return_value=True) as lvgl, \
+                            mock.patch.object(download, "download_lxp",
+                                              return_value=True), \
+                            mock.patch.object(download, "download_buildroot",
+                                              return_value=True):
+                        download.download_all(ws)
+                self.assertEqual(lvgl.call_count, 0)
+
 
 class QemuKindTest(unittest.TestCase):
     OVE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

@@ -36,8 +36,7 @@ from collections import deque
 from pathlib import Path
 
 from ove.download import find_zephyr_sdk, zephyr_sdk_env
-from ove.manifest import get_component, load_manifest
-from ove.utils import hashed_dir
+from ove.manifest import load_manifest
 from ove.workspace import parse_dotconfig
 
 try:
@@ -894,14 +893,10 @@ def _import_zephyr(args):
     zephyr_base = args.zephyr_base
     if not zephyr_base:
         from ove import zephyr as zephyr_dev
-        if zephyr_dev.is_dev_mode(ove_dir()):
-            zephyr_base = zephyr_dev.require_zephyr(ove_dir())
-        else:
-            version = get_component(load_manifest(ove_dir()), "rtos", "zephyr", "version")
-            if not version:
-                sys.exit("Error: Zephyr version missing from manifest.yaml")
-            workspace, _, _ = hashed_dir(dl_dir(), "zephyr-workspace", version)
-            zephyr_base = os.path.join(workspace, "zephyr")
+        root = ove_dir()
+        zephyr_base = (zephyr_dev.require_zephyr(root)
+                       if zephyr_dev.is_dev_mode(root)
+                       else zephyr_dev.zephyr_dir(root))
     board_name = args.board
 
     print(f"Importing Zephyr board: {board_name}")
@@ -971,7 +966,16 @@ def _import_zephyr(args):
 
 
 def _import_nuttx(args):
-    nuttx_base = args.nuttx_base or os.path.join(dl_dir(), "nuttx")
+    nuttx_base = args.nuttx_base
+    if not nuttx_base:
+        from ove import nuttx as nuttx_dev
+        root = ove_dir()
+        if nuttx_dev.is_dev_mode(root):
+            nuttx_base = nuttx_dev.require_nuttx(root)
+        else:
+            candidate = nuttx_dev.nuttx_dir(root)
+            nuttx_base = (candidate if os.path.isdir(candidate)
+                          else os.path.join(dl_dir(), "nuttx"))
     board_name = args.board
     config_variant = args.config or "nsh"
 

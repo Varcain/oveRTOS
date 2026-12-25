@@ -272,24 +272,6 @@ def download_toolchain(config, dl_dir, toolchains_dir, manifest=None):
     return True
 
 
-def symlink_local(src, dest, name):
-    """Create a symlink from src to dest."""
-    src = os.path.abspath(src)
-    if not os.path.exists(src):
-        logger.error(f"local path does not exist: {src}")
-        return False
-
-    if os.path.exists(dest) and not os.path.islink(dest):
-        # Regular file/dir already present — refuse to overwrite.
-        logger.debug(f"{name}: destination already exists: {dest}")
-        return True
-
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    atomic_symlink(src, dest)
-    logger.debug(f"{name}: linked {src} -> {dest}")
-    return True
-
-
 def download_picolibc(config, dl_dir, ws_dl_dir=None, manifest=None):
     """Download picolibc source (FreeRTOS unified-libc dependency).
 
@@ -532,187 +514,165 @@ def _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
 
 def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
                     ove_dir=None, manifest=None):
-    """Download Zephyr sources via west or local path."""
-    if get_bool(config, "CONFIG_ZEPHYR_SOURCE_WEST"):
-        from . import zephyr as zephyr_dev
-        if ove_dir and zephyr_dev.is_dev_mode(ove_dir):
-            dev_ws = zephyr_dev.dev_workspace(ove_dir)
-            dev_repo = zephyr_dev.dev_copy(ove_dir)
-            if not os.path.isdir(dev_repo):
-                logger.error(
-                    f"Zephyr dev mode is enabled but {dev_repo} is missing; "
-                    "run 'ove zephyr --modify' (or 'ove zephyr --reset')")
-                return False
-            _note_up_to_date("Zephyr (dev mode)")
-            return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, dev_ws)
-
-        url = get_component(manifest, "rtos", "zephyr", "url")
-        branch = get_component(manifest, "rtos", "zephyr", "branch")
-        rev = get_component(manifest, "rtos", "zephyr", "version")
-
-        zephyr_dir, link, global_link = hashed_dir(dl_dir, "zephyr-workspace", rev,
-                                      ws_dl_dir)
-        west_done_marker = os.path.join(zephyr_dir, ".west_update_done")
-        if os.path.isfile(west_done_marker):
-            _note_up_to_date("Zephyr")
-            update_symlink(link, zephyr_dir)
-            return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir)
-
-        west = _find_west(ove_dir or ".")
-
-        # Run west init if not already initialized
-        west_config = os.path.join(zephyr_dir, ".west")
-        if not os.path.isdir(west_config):
-            _note_fetching("Zephyr", f"initializing west workspace (rev: {rev})...")
-            os.makedirs(zephyr_dir, exist_ok=True)
-
-            init_branch = (branch if branch
-                           else rev if '/' not in rev and len(rev) < 40
-                           else "main")
-            ret = subprocess.run(
-                [west, "init", "-m", url, "--mr", init_branch, zephyr_dir],
-                capture_output=True, text=True)
-            if ret.returncode != 0:
-                logger.error(f"west init failed: {ret.stderr}")
-                return False
-
-            if init_branch != rev:
-                zephyr_repo = os.path.join(zephyr_dir, "zephyr")
-                if subprocess.run(
-                        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
-                        cwd=zephyr_repo, capture_output=True).returncode != 0:
-                    subprocess.run(
-                        ["git", "fetch", "-q", "origin", rev],
-                        cwd=zephyr_repo, capture_output=True, text=True)
-                ret = subprocess.run(
-                    ["git", "checkout", rev],
-                    cwd=zephyr_repo, capture_output=True, text=True)
-                if ret.returncode != 0:
-                    logger.error(f"git checkout {rev} failed: {ret.stderr}")
-                    return False
-        else:
-            _note_fetching("Zephyr", "running west update...")
-
-        # Always run west update if marker is missing
-        ret = subprocess.run(
-            [west, "update"],
-            cwd=zephyr_dir, capture_output=True, text=True)
-        if ret.returncode != 0:
-            logger.error(f"west update failed: {ret.stderr}")
+    """Download Zephyr sources via west."""
+    from . import zephyr as zephyr_dev
+    if ove_dir and zephyr_dev.is_dev_mode(ove_dir):
+        dev_ws = zephyr_dev.dev_workspace(ove_dir)
+        dev_repo = zephyr_dev.dev_copy(ove_dir)
+        if not os.path.isdir(dev_repo):
+            logger.error(
+                f"Zephyr dev mode is enabled but {dev_repo} is missing; "
+                "run 'ove zephyr --modify' (or 'ove zephyr --reset')")
             return False
+        _note_up_to_date("Zephyr (dev mode)")
+        return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, dev_ws)
 
-        if not _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
-            return False
+    url = get_component(manifest, "rtos", "zephyr", "url")
+    branch = get_component(manifest, "rtos", "zephyr", "branch")
+    rev = get_component(manifest, "rtos", "zephyr", "version")
 
-        # Mark as complete
-        with open(west_done_marker, "w") as f:
-            f.write(rev + "\n")
-
+    zephyr_dir, link, global_link = hashed_dir(dl_dir, "zephyr-workspace", rev,
+                                  ws_dl_dir)
+    west_done_marker = os.path.join(zephyr_dir, ".west_update_done")
+    if os.path.isfile(west_done_marker):
+        _note_up_to_date("Zephyr")
         update_symlink(link, zephyr_dir)
-        _note_fetched("Zephyr")
-        return True
+        return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir)
 
-    elif get_bool(config, "CONFIG_ZEPHYR_SOURCE_LOCAL"):
-        path = get_str(config, "CONFIG_ZEPHYR_LOCAL_PATH")
-        if path:
-            return symlink_local(path,
-                                 os.path.join(build_dir, "zephyr"), "Zephyr")
-        logger.error("ZEPHYR_LOCAL_PATH not set")
+    west = _find_west(ove_dir or ".")
+
+    # Run west init if not already initialized
+    west_config = os.path.join(zephyr_dir, ".west")
+    if not os.path.isdir(west_config):
+        _note_fetching("Zephyr", f"initializing west workspace (rev: {rev})...")
+        os.makedirs(zephyr_dir, exist_ok=True)
+
+        init_branch = (branch if branch
+                       else rev if '/' not in rev and len(rev) < 40
+                       else "main")
+        ret = subprocess.run(
+            [west, "init", "-m", url, "--mr", init_branch, zephyr_dir],
+            capture_output=True, text=True)
+        if ret.returncode != 0:
+            logger.error(f"west init failed: {ret.stderr}")
+            return False
+
+        if init_branch != rev:
+            zephyr_repo = os.path.join(zephyr_dir, "zephyr")
+            if subprocess.run(
+                    ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+                    cwd=zephyr_repo, capture_output=True).returncode != 0:
+                subprocess.run(
+                    ["git", "fetch", "-q", "origin", rev],
+                    cwd=zephyr_repo, capture_output=True, text=True)
+            ret = subprocess.run(
+                ["git", "checkout", rev],
+                cwd=zephyr_repo, capture_output=True, text=True)
+            if ret.returncode != 0:
+                logger.error(f"git checkout {rev} failed: {ret.stderr}")
+                return False
+    else:
+        _note_fetching("Zephyr", "running west update...")
+
+    # Always run west update if marker is missing
+    ret = subprocess.run(
+        [west, "update"],
+        cwd=zephyr_dir, capture_output=True, text=True)
+    if ret.returncode != 0:
+        logger.error(f"west update failed: {ret.stderr}")
         return False
 
-    return False
+    if not _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
+        return False
+
+    # Mark as complete
+    with open(west_done_marker, "w") as f:
+        f.write(rev + "\n")
+
+    update_symlink(link, zephyr_dir)
+    _note_fetched("Zephyr")
+    return True
 
 
 def download_nuttx(config, dl_dir, build_dir, ws_dl_dir=None, manifest=None,
                    ove_dir=None):
     """Download NuttX kernel, apps, and CMSIS dependencies."""
+    from . import nuttx as nuttx_dev
+
     ok = True
+    kernel_dev = bool(ove_dir and nuttx_dev.is_dev_mode(ove_dir))
+    apps_dev = bool(ove_dir and nuttx_dev.is_apps_dev_mode(ove_dir))
+    if kernel_dev and not os.path.isdir(nuttx_dev.dev_copy(ove_dir)):
+        logger.error(
+            f"NuttX dev mode is enabled but {nuttx_dev.dev_copy(ove_dir)} "
+            "is missing; run 'ove nuttx --modify' (or 'ove nuttx --reset')")
+        return False
+    if apps_dev and not os.path.isdir(nuttx_dev.apps_dev_copy(ove_dir)):
+        logger.error(
+            "NuttX apps dev mode is enabled but "
+            f"{nuttx_dev.apps_dev_copy(ove_dir)} is missing; "
+            "run 'ove nuttx --apps --modify' (or 'ove nuttx --apps --reset')")
+        return False
 
-    if get_bool(config, "CONFIG_NUTTX_SOURCE_GIT"):
-        from . import nuttx as nuttx_dev
-
-        kernel_dev = bool(ove_dir and nuttx_dev.is_dev_mode(ove_dir))
-        apps_dev = bool(ove_dir and nuttx_dev.is_apps_dev_mode(ove_dir))
-        if kernel_dev and not os.path.isdir(nuttx_dev.dev_copy(ove_dir)):
-            logger.error(
-                f"NuttX dev mode is enabled but {nuttx_dev.dev_copy(ove_dir)} "
-                "is missing; run 'ove nuttx --modify' (or 'ove nuttx --reset')")
-            return False
-        if apps_dev and not os.path.isdir(nuttx_dev.apps_dev_copy(ove_dir)):
-            logger.error(
-                "NuttX apps dev mode is enabled but "
-                f"{nuttx_dev.apps_dev_copy(ove_dir)} is missing; "
-                "run 'ove nuttx --apps --modify' (or 'ove nuttx --apps --reset')")
-            return False
-
-        if kernel_dev:
-            _note_up_to_date("NuttX (dev mode)")
-        else:
-            nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
-            nuttx_rev = get_component(
-                manifest, "rtos", "nuttx", "kernel", "version")
-            if not nuttx_url or not nuttx_rev:
-                logger.error("nuttx kernel version/url missing from manifest.yaml")
-                ok = False
-            else:
-                dest, link, global_link = hashed_dir(
-                    dl_dir, "nuttx", nuttx_rev, ws_dl_dir)
-                ok = _git_fetch_rev(nuttx_url, nuttx_rev, dest, "NuttX") and ok
-                if os.path.isdir(dest):
-                    update_symlink(link, dest)
-                    if global_link:
-                        update_symlink(global_link, dest)
-
-        if apps_dev:
-            _note_up_to_date("NuttX apps (dev mode)")
-        else:
-            apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
-            apps_rev = get_component(
-                manifest, "rtos", "nuttx", "apps", "version")
-            if not apps_url or not apps_rev:
-                logger.error("nuttx apps version/url missing from manifest.yaml")
-                ok = False
-            else:
-                dest, link, global_link = hashed_dir(
-                    dl_dir, "nuttx-apps", apps_rev, ws_dl_dir)
-                ok = _git_fetch_rev(apps_url, apps_rev, dest, "NuttX apps") and ok
-                if os.path.isdir(dest):
-                    update_symlink(link, dest)
-                    if global_link:
-                        update_symlink(global_link, dest)
-
-        cmsis5_url = get_component(manifest, "libraries", "cmsis5", "url")
-        cmsis5_tag = get_component(
-            manifest, "libraries", "cmsis5", "version")
-        dest, link, global_link = hashed_dir(dl_dir, "CMSIS_5", cmsis5_tag, ws_dl_dir)
-        ok = git_clone(cmsis5_url, cmsis5_tag, dest, "CMSIS-5") and ok
-        if os.path.isdir(dest):
-            update_symlink(link, dest)
-            if global_link:
-                update_symlink(global_link, dest)
-
-        cmsis_dsp_url = get_component(
-            manifest, "libraries", "cmsis-dsp", "url")
-        cmsis_dsp_tag = get_component(
-            manifest, "libraries", "cmsis-dsp", "version")
-        dest, link, global_link = hashed_dir(dl_dir, "CMSIS-DSP", cmsis_dsp_tag, ws_dl_dir)
-        ok = git_clone(cmsis_dsp_url, cmsis_dsp_tag, dest, "CMSIS-DSP") and ok
-        if os.path.isdir(dest):
-            update_symlink(link, dest)
-            if global_link:
-                update_symlink(global_link, dest)
-
-        # External LVGL — NuttX no longer uses bundled nuttx-apps LVGL.
-        ok = download_lvgl(manifest, dl_dir, ws_dl_dir) and ok
-
-    elif get_bool(config, "CONFIG_NUTTX_SOURCE_LOCAL"):
-        path = get_str(config, "CONFIG_NUTTX_LOCAL_PATH")
-        if path:
-            ok = symlink_local(path,
-                               os.path.join(build_dir, "nuttx"), "NuttX") and ok
-        else:
-            logger.error("NUTTX_LOCAL_PATH not set")
+    if kernel_dev:
+        _note_up_to_date("NuttX (dev mode)")
+    else:
+        nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
+        nuttx_rev = get_component(
+            manifest, "rtos", "nuttx", "kernel", "version")
+        if not nuttx_url or not nuttx_rev:
+            logger.error("nuttx kernel version/url missing from manifest.yaml")
             ok = False
+        else:
+            dest, link, global_link = hashed_dir(
+                dl_dir, "nuttx", nuttx_rev, ws_dl_dir)
+            ok = _git_fetch_rev(nuttx_url, nuttx_rev, dest, "NuttX") and ok
+            if os.path.isdir(dest):
+                update_symlink(link, dest)
+                if global_link:
+                    update_symlink(global_link, dest)
+
+    if apps_dev:
+        _note_up_to_date("NuttX apps (dev mode)")
+    else:
+        apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
+        apps_rev = get_component(
+            manifest, "rtos", "nuttx", "apps", "version")
+        if not apps_url or not apps_rev:
+            logger.error("nuttx apps version/url missing from manifest.yaml")
+            ok = False
+        else:
+            dest, link, global_link = hashed_dir(
+                dl_dir, "nuttx-apps", apps_rev, ws_dl_dir)
+            ok = _git_fetch_rev(apps_url, apps_rev, dest, "NuttX apps") and ok
+            if os.path.isdir(dest):
+                update_symlink(link, dest)
+                if global_link:
+                    update_symlink(global_link, dest)
+
+    cmsis5_url = get_component(manifest, "libraries", "cmsis5", "url")
+    cmsis5_tag = get_component(
+        manifest, "libraries", "cmsis5", "version")
+    dest, link, global_link = hashed_dir(dl_dir, "CMSIS_5", cmsis5_tag, ws_dl_dir)
+    ok = git_clone(cmsis5_url, cmsis5_tag, dest, "CMSIS-5") and ok
+    if os.path.isdir(dest):
+        update_symlink(link, dest)
+        if global_link:
+            update_symlink(global_link, dest)
+
+    cmsis_dsp_url = get_component(
+        manifest, "libraries", "cmsis-dsp", "url")
+    cmsis_dsp_tag = get_component(
+        manifest, "libraries", "cmsis-dsp", "version")
+    dest, link, global_link = hashed_dir(dl_dir, "CMSIS-DSP", cmsis_dsp_tag, ws_dl_dir)
+    ok = git_clone(cmsis_dsp_url, cmsis_dsp_tag, dest, "CMSIS-DSP") and ok
+    if os.path.isdir(dest):
+        update_symlink(link, dest)
+        if global_link:
+            update_symlink(global_link, dest)
+
+    # External LVGL — NuttX no longer uses bundled nuttx-apps LVGL.
+    ok = download_lvgl(manifest, dl_dir, ws_dl_dir) and ok
 
     return ok
 
@@ -1374,15 +1334,15 @@ def download_all(ws):
             ok = download_zephyr(config, ws.dl_dir, ws.build_dir,
                                  ws.ws_dl_dir, ws.ove_dir,
                                  manifest=manifest) and ok
-            lvgl_checked = get_bool(config, "CONFIG_ZEPHYR_SOURCE_WEST")
+            lvgl_checked = True
         elif get_bool(config, "CONFIG_OVE_RTOS_NUTTX"):
             ok = download_nuttx(config, ws.dl_dir, ws.build_dir,
                                 ws.ws_dl_dir, manifest=manifest,
                                 ove_dir=ws.ove_dir) and ok
-            lvgl_checked = get_bool(config, "CONFIG_NUTTX_SOURCE_GIT")
+            lvgl_checked = True
 
         # The Linux personality rootfs builds the same way on every RTOS. Its
-        # lvbench package needs LVGL even when the RTOS sources are local.
+        # lvbench package needs LVGL even if no RTOS backend was downloaded above.
         if get_bool(config, "CONFIG_OVE_LINUX"):
             if not lvgl_checked:
                 ok = download_lvgl(manifest, ws.dl_dir, ws.ws_dl_dir) and ok

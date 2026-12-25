@@ -935,17 +935,15 @@ class ZephyrFinishTest(_ZephyrFixture):
         self.assertEqual(_git(repo, "rev-parse", "HEAD"), child_tip)
         self.assertFalse(zephyr.is_dev_mode(str(self.root)))
 
-    def test_pinned_zephyr_dir_local_and_missing_manifest_fallbacks(self):
+    def test_pinned_zephyr_dir_missing_manifest_fallback(self):
         ws = self._make_ws(rtos="zephyr", board="qemu-mps2-an500")
         ws.ws_dl_dir = str(self.root / "ws-dl")
         fallback = os.path.join(ws.ws_dl_dir, "zephyr-workspace", "zephyr")
+        pinned = os.path.join(zephyr.pinned_workspace(str(self.root)), "zephyr")
 
-        # CONFIG_ZEPHYR_SOURCE_LOCAL=True -> fallback
-        ws.config = {"CONFIG_ZEPHYR_SOURCE_LOCAL": True}
-        self.assertEqual(zephyr.pinned_zephyr_dir(ws), fallback)
+        self.assertEqual(zephyr.pinned_zephyr_dir(ws), pinned)
 
         # Missing manifest -> fallback
-        ws.config = {}
         (self.root / "manifest.yaml").unlink()
         invalidate_manifest_cache(str(self.root))
         self.assertEqual(zephyr.pinned_zephyr_dir(ws), fallback)
@@ -1102,7 +1100,7 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
             ove_run.cmd_flash(SimpleNamespace(force=False))
         self.assertEqual(seen_flash_env["ZEPHYR_BASE"], str(repo))
 
-        # board_tool._import_zephyr resolves dev copy in dev mode
+        # board_tool._import_zephyr resolves dev copy in dev mode and pinned dir otherwise
         spec = importlib.util.spec_from_file_location(
             "board_tool_under_test", str(ROOT / "config/scripts/board_tool.py"))
         board_tool = importlib.util.module_from_spec(spec)
@@ -1120,6 +1118,20 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
                     zephyr_base=None, board="stm32f746g_disco",
                     ove_name=None, non_interactive=True, overwrite=False))
         self.assertEqual(captured["zbase"], str(repo))
+
+        self._cmd(self._make_ws(), reset=True)
+        captured_pinned = {}
+        with mock.patch.object(board_tool, "ove_dir", return_value=str(self.root)), \
+                mock.patch.object(board_tool, "_configure_zephyr",
+                                  side_effect=lambda zb, _b: (
+                                      captured_pinned.setdefault("zbase", zb),
+                                      (_ for _ in ()).throw(RuntimeError("stop-after-resolve")),
+                                  )):
+            with self.assertRaisesRegex(RuntimeError, "stop-after-resolve"):
+                board_tool._import_zephyr(SimpleNamespace(
+                    zephyr_base=None, board="stm32f746g_disco",
+                    ove_name=None, non_interactive=True, overwrite=False))
+        self.assertEqual(captured_pinned["zbase"], zephyr.zephyr_dir(str(self.root)))
 
     def test_doctor_clean_sources_download_and_completion(self):
         def check_zephyr():
@@ -1140,7 +1152,7 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
         with mock.patch.object(download.subprocess, "run") as dl_run, \
                 self.assertLogs("ove", "ERROR"):
             ok = download.download_zephyr(
-                {"CONFIG_ZEPHYR_SOURCE_WEST": True},
+                {},
                 str(self.root / "dl"),
                 str(self.root / "output/ws/build"),
                 ove_dir=str(self.root),
@@ -1178,7 +1190,7 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
         with mock.patch.object(download, "_ensure_lvgl", return_value=True) as ensure_lvgl, \
                 mock.patch.object(download.subprocess, "run") as dl_run:
             ok = download.download_zephyr(
-                {"CONFIG_ZEPHYR_SOURCE_WEST": True},
+                {},
                 str(self.root / "dl"),
                 str(self.root / "output/ws/build"),
                 ove_dir=str(self.root),

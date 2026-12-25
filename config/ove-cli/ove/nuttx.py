@@ -16,7 +16,7 @@ import os
 from . import dev_tree
 from .manifest import get_component, load_manifest
 from .utils import hashed_dir
-from .workspace import Workspace, get_bool
+from .workspace import Workspace
 
 
 def _ws_is_nuttx(ws):
@@ -53,12 +53,6 @@ APPS_SPEC = dev_tree.DevSpec(
 
 def _pinned_dir(ws, spec: dev_tree.DevSpec, manifest=None):
     fallback = os.path.join(ws.ws_dl_dir, spec.dl_prefix)
-    try:
-        cfg = getattr(ws, "config", None) or {}
-    except FileNotFoundError:
-        cfg = {}
-    if get_bool(cfg, "CONFIG_NUTTX_SOURCE_LOCAL"):
-        return fallback
     if manifest is None:
         try:
             manifest = load_manifest(ws.ove_dir)
@@ -94,8 +88,7 @@ def dev_copy(ove_dir):
 def pinned_nuttx_dir(ws, manifest=None):
     """Return the manifest-addressed pinned NuttX kernel dir for *ws*.
 
-    Falls back to ``<ws.ws_dl_dir>/nuttx`` when ``CONFIG_NUTTX_SOURCE_LOCAL``
-    is set or the manifest is absent/unpinned.
+    Falls back to ``<ws.ws_dl_dir>/nuttx`` when the manifest is absent/unpinned.
     """
     return _pinned_dir(ws, KERNEL_SPEC, manifest=manifest)
 
@@ -138,8 +131,8 @@ def apps_dev_copy(ove_dir):
 def pinned_apps_dir(ws, manifest=None):
     """Return the manifest-addressed pinned NuttX apps dir for *ws*.
 
-    Falls back to ``<ws.ws_dl_dir>/nuttx-apps`` when
-    ``CONFIG_NUTTX_SOURCE_LOCAL`` is set or the manifest is absent/unpinned.
+    Falls back to ``<ws.ws_dl_dir>/nuttx-apps`` when the manifest is
+    absent/unpinned.
     """
     return _pinned_dir(ws, APPS_SPEC, manifest=manifest)
 

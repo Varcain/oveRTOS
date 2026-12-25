@@ -165,16 +165,6 @@ def generate_configs(ws):
                     cxx_dirs.append(d)
             config["_GCC_BUILTIN_INC"] = builtin
             config["_GCC_CXX_DIRS"] = cxx_dirs
-            from .. import nuttx as nuttx_dev
-            nuttx_src = (
-                nuttx_dev.nuttx_dir(ws.ove_dir)
-                if nuttx_dev.is_dev_mode(ws.ove_dir)
-                else nuttx_dev.pinned_nuttx_dir(ws)
-            )
-            config["_NUTTX_INC"] = os.path.join(nuttx_src, "include")
-            libm = glob.glob(os.path.join(
-                nuttx_src, "libs", "libm", "*", "include"))
-            config["_NUTTX_LIBM_INC"] = libm[0] if libm else ""
 
     # Resolve lv_conf.h directory once so cmake doesn't repeat the search.
     if get_bool(config, "CONFIG_OVE_LVGL"):

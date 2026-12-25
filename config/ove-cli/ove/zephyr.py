@@ -30,7 +30,7 @@ from .dev_tree import (
 )
 from .manifest import get_component, load_manifest
 from .utils import hashed_dir, update_symlink
-from .workspace import Workspace, get_bool
+from .workspace import Workspace
 
 logger = logging.getLogger("ove")
 
@@ -287,13 +287,10 @@ def pinned_workspace(ove_dir, manifest=None):
 def pinned_zephyr_dir(ws, manifest=None):
     """Return the manifest-addressed pinned ZEPHYR_BASE for *ws*.
 
-    Falls back to ``<ws.ws_dl_dir>/zephyr-workspace/zephyr`` when
-    ``CONFIG_ZEPHYR_SOURCE_LOCAL`` is set or the manifest has no Zephyr pin.
+    Falls back to ``<ws.ws_dl_dir>/zephyr-workspace/zephyr`` when the
+    manifest is absent or has no Zephyr pin.
     """
     fallback = os.path.join(ws.ws_dl_dir, "zephyr-workspace", "zephyr")
-    cfg = getattr(ws, "config", None) or {}
-    if get_bool(cfg, "CONFIG_ZEPHYR_SOURCE_LOCAL"):
-        return fallback
     if manifest is None:
         try:
             manifest = load_manifest(ws.ove_dir)
