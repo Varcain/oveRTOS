@@ -1121,10 +1121,9 @@ class BuildLxpWiringTest(unittest.TestCase):
                     mock.patch("ove.download.download_zephyr_sdk", return_value="sdk"), \
                     mock.patch("ove.download.zephyr_sdk_env", side_effect=lambda env, _: dict(env)), \
                     mock.patch("ove.manifest.load_manifest"), \
-                    mock.patch("ove.rtos_menuconfig.ensure_rtos_config_applied", return_value=None), \
+                    mock.patch("ove.rtos_menuconfig.write_zephyr_merged_conf", return_value=None), \
                     mock.patch("ove.build.yaml_zephyr_board", return_value="mps2/an500"), \
                     mock.patch("ove.build.run", run_mock), \
-                    mock.patch("ove.build._check_rtos_config_drift"), \
                     mock.patch("ove.build._check_source_trees_unchanged"), \
                     mock.patch("ove.build._create_run_or_flash_script"), \
                     mock.patch("ove.lxp.require_lxp", return_value=str(lxp_dir)):
@@ -1194,8 +1193,9 @@ class BuildLxpWiringTest(unittest.TestCase):
             nx_cfg.write_text("CONFIG_A=y\n", encoding="utf-8")
 
             nx_run = mock.Mock(return_value=SimpleNamespace(returncode=0))
-            with mock.patch.object(rtos_menuconfig, "ensure_rtos_build_tree",
-                                   return_value=(str(root / "nx"), str(root / "apps"))), \
+            with mock.patch("ove.build._check_rtos_sources"), \
+                    mock.patch("ove.build._setup_nuttx_build_tree",
+                               return_value=(str(root / "nx"), str(root / "apps"))), \
                     mock.patch.object(rtos_menuconfig, "nuttx_board_config",
                                       return_value="mps2-an500:nsh"), \
                     mock.patch("ove.build._drop_stale_cmake_cache"), \
@@ -1216,7 +1216,7 @@ class BuildLxpWiringTest(unittest.TestCase):
                     mock.patch("ove.download.download_zephyr_sdk", return_value="sdk"), \
                     mock.patch("ove.download.zephyr_sdk_env", side_effect=lambda env, _: dict(env)), \
                     mock.patch("ove.manifest.load_manifest"), \
-                    mock.patch.object(rtos_menuconfig, "ensure_rtos_build_tree"), \
+                    mock.patch("ove.build._check_rtos_sources"), \
                     mock.patch.object(rtos_menuconfig, "yaml_zephyr_board",
                                       return_value="mps2/an500"), \
                     mock.patch.object(rtos_menuconfig, "merge_rtos_config_layers",

@@ -25,10 +25,9 @@ from .workspace import Workspace, get_bool
 logger = logging.getLogger("ove")
 
 
-def _preflight_check(ws):
-    """Validate workspace prerequisites before building."""
-    rtos = ws.rtos
-    # Verify RTOS sources exist in dl/ (or output/dev/<rtos>/ in dev mode)
+def _check_rtos_sources(ws, rtos=None):
+    """Verify RTOS sources exist in dl/ (or output/dev/<rtos>/ in dev mode)."""
+    rtos = rtos or ws.rtos
     if rtos == "zephyr":
         from . import zephyr as zephyr_dev
         if zephyr_dev.is_dev_mode(ws.ove_dir):
@@ -40,8 +39,8 @@ def _preflight_check(ws):
                     f"Zephyr sources not found at {zephyr_src}. "
                     f"Run 'ove download' first.")
                 sys.exit(1)
-        candidates = []
-    elif rtos == "nuttx":
+        return
+    if rtos == "nuttx":
         from . import nuttx as nuttx_dev
         if nuttx_dev.is_dev_mode(ws.ove_dir):
             nuttx_dev.require_nuttx(ws.ove_dir, quiet=True)
@@ -61,12 +60,11 @@ def _preflight_check(ws):
                     f"NuttX apps sources not found at {apps_src}. "
                     f"Run 'ove download' first.")
                 sys.exit(1)
-        candidates = []
-    else:
-        rtos_dir_map = {
-            "freertos": ["FreeRTOS-Kernel", "STM32CubeF7"],
-        }
-        candidates = rtos_dir_map.get(rtos, [])
+        return
+    rtos_dir_map = {
+        "freertos": ["FreeRTOS-Kernel", "STM32CubeF7"],
+    }
+    candidates = rtos_dir_map.get(rtos, [])
     if candidates:
         found = any(
             os.path.isdir(os.path.join(ws.ws_dl_dir, d))
@@ -78,6 +76,12 @@ def _preflight_check(ws):
                 f"(checked: {', '.join(candidates)}). "
                 f"Run 'ove download' first.")
             sys.exit(1)
+
+
+def _preflight_check(ws):
+    """Validate workspace prerequisites before building."""
+    rtos = ws.rtos
+    _check_rtos_sources(ws, rtos)
 
     # Verify toolchain is available when cross-compiling
     if ws.toolchain_dir:
@@ -646,21 +650,36 @@ def _resolve_zephyr_source(ws, *, manifest=None, log_file=None):
         ws, zephyr_download, patch_layers, log_file=log_file)
 
 
-def build_zephyr(ws):
-    """Build Zephyr firmware via west."""
-    venv.require_zephyr_python(ws.ove_dir)
-    env = ws.toolchain_env()
+def _zephyr_build_env(ws, env=None, *, manifest=None):
+    """Build environment for Zephyr west invocations (SDK + optional LXP)."""
     from .download import download_zephyr_sdk, zephyr_sdk_env
     from .manifest import load_manifest
 
-    manifest = load_manifest(ws.ove_dir)
+    if env is None:
+        env = ws.toolchain_env()
+    if manifest is None:
+        manifest = load_manifest(ws.ove_dir)
     sdk_dir = download_zephyr_sdk(ws.dl_dir, ws.toolchains_dir,
                                   manifest=manifest)
     if sdk_dir is None:
         logger.error("Zephyr SDK unavailable; run "
                      "'ove ensure-toolchain zephyr-sdk'")
         sys.exit(1)
-    env = zephyr_sdk_env(env, sdk_dir)
+    env = dict(zephyr_sdk_env(env, sdk_dir))
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        env["OVE_LXP_DIR"] = lxp.require_lxp(
+            ws.ove_dir, manifest=manifest, ws=ws)
+    return env
+
+
+def build_zephyr(ws):
+    """Build Zephyr firmware via west."""
+    venv.require_zephyr_python(ws.ove_dir)
+    from .manifest import load_manifest
+
+    manifest = load_manifest(ws.ove_dir)
+    env = _zephyr_build_env(ws, manifest=manifest)
 
     west = venv.bin_path(ws.ove_dir, "west")
     board_dir = os.path.join(ws.board_dir, "zephyr")
@@ -673,19 +692,14 @@ def build_zephyr(ws):
 
     _prepare_zephyr_build_dir(fw_build, zephyr_ws)
 
-    # Apply layered config (build guard — fresh by construction)
-    from .rtos_menuconfig import ensure_rtos_config_applied
-    conf_file = ensure_rtos_config_applied(ws, "zephyr")
+    from .rtos_menuconfig import write_zephyr_merged_conf
+    conf_file = write_zephyr_merged_conf(ws)
 
     # Map oveRTOS board name to Zephyr board identifier
     zephyr_board = yaml_zephyr_board(ws.board_dir)
     if not zephyr_board:
         logger.error(f"no rtos.zephyr.board in {ws.board_name}/board.yaml")
         sys.exit(1)
-
-    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
-        from . import lxp
-        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
 
     ui = current_ui()
     if ui is not None:
@@ -728,7 +742,6 @@ def build_zephyr(ws):
         if os.path.isfile(src_path):
             shutil.copy2(src_path, os.path.join(ws.images_dir, dst))
 
-    _check_rtos_config_drift(ws, dot_config)
     _check_source_trees_unchanged(ws)
     _create_run_or_flash_script(ws, rtos="zephyr")
 
@@ -883,10 +896,30 @@ def _write_nuttx_defconfig(ws, nuttx_src, board_cfg, *, user_layer=True):
     return defconfig
 
 
+def _nuttx_build_env(ws, env=None):
+    """Build environment for NuttX CMake invocations."""
+    env = dict(ws.toolchain_env() if env is None else env)
+    env["OVE_DIR"] = ws.ove_dir
+    env["OVE_GEN_DIR"] = ws.gen_dir
+    env["OVE_APP_DIR"] = ws.app_dir
+    env["OVE_DL_DIR"] = ws.ws_dl_dir
+    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
+        from . import lxp
+        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
+
+    # LVGL paths for Rust bindgen
+    env["LVGL_INCLUDE_PATH"] = os.path.join(ws.ws_dl_dir, "lvgl")
+    env["LVGL_PARENT_PATH"] = ws.ws_dl_dir
+    if ws.board_dir:
+        lv_conf_dir = os.path.join(ws.board_dir, "nuttx")
+        if os.path.isfile(os.path.join(lv_conf_dir, "lv_conf.h")):
+            env["LV_CONF_PATH"] = lv_conf_dir
+    return env
+
+
 def build_nuttx(ws):
     """Build NuttX firmware via CMake."""
     cmake = _find_cmake()
-    env = ws.toolchain_env()
     ui = current_ui()
 
     if ui is not None:
@@ -894,10 +927,7 @@ def build_nuttx(ws):
     else:
         logger.info("Building NuttX firmware")
 
-    lxp_src = None
-    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
-        from . import lxp
-        lxp_src = lxp.require_lxp(ws.ove_dir, ws=ws)
+    env = _nuttx_build_env(ws)
 
     nuttx_src, apps_src = _setup_nuttx_build_tree(ws, env,
                                                    log_file=ws.build_log)
@@ -935,22 +965,6 @@ def build_nuttx(ws):
         os.makedirs(cmake_build)
         with open(hash_file, "w") as f:
             f.write(current_hash + "\n")
-
-    # Export build paths as environment variables for CMake and cargo/zig
-    env["OVE_DIR"] = ws.ove_dir
-    env["OVE_GEN_DIR"] = ws.gen_dir
-    env["OVE_APP_DIR"] = ws.app_dir
-    env["OVE_DL_DIR"] = ws.ws_dl_dir
-    if lxp_src:
-        env["OVE_LXP_DIR"] = lxp_src
-
-    # LVGL paths for Rust bindgen
-    lvgl_inc = os.path.join(ws.ws_dl_dir, "lvgl")
-    env["LVGL_INCLUDE_PATH"] = lvgl_inc
-    env["LVGL_PARENT_PATH"] = ws.ws_dl_dir
-    lv_conf_dir = os.path.join(ws.board_dir, "nuttx")
-    if os.path.isfile(os.path.join(lv_conf_dir, "lv_conf.h")):
-        env["LV_CONF_PATH"] = lv_conf_dir
 
     # CMake configure
     cmake_args = _nuttx_cmake_configure_args(
@@ -1385,21 +1399,6 @@ def _check_generated_current(ws):
             "still holds the previous configuration and this build would "
             "silently use it. Run 'ove configure' first.")
         sys.exit(1)
-
-
-def _check_rtos_config_drift(ws, config_path):
-    """Warn if RTOS .config changed during build (post-build drift detection)."""
-    sentinel = os.path.join(ws.workspace_dir, ".rtos_config_applied_sha256")
-    if not os.path.isfile(sentinel) or not os.path.isfile(config_path):
-        return
-    from .utils import hash_file
-    current_hash = hash_file(config_path)
-    with open(sentinel) as f:
-        expected_hash = f.read().strip()
-    if current_hash != expected_hash:
-        logger.warning("RTOS config was modified during build "
-              "(possible CMake reconfigure or Kconfig dependency resolution).")
-        logger.debug("Run 'ove rtos-menuconfig' to inspect.")
 
 
 def _stage_linux_rootfs(ws, build_rootfs=False):

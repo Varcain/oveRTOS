@@ -4,7 +4,7 @@
 #
 # This file is part of oveRTOS.
 
-"""RTOS native menuconfig — Buildroot-style nested config with build guard."""
+"""RTOS native menuconfig — Buildroot-style nested config layering."""
 
 import os
 import shutil
@@ -13,7 +13,7 @@ import sys
 from . import venv
 from .configure import configure_all
 from .board_yaml import nuttx_board_config, zephyr_board as yaml_zephyr_board
-from .utils import apply_defconfig_overlay, diff_configs, hash_file, run
+from .utils import apply_defconfig_overlay, diff_configs, run
 from .workspace import Workspace, get_bool
 
 
@@ -58,8 +58,6 @@ def _merge_nuttx_layers(ws):
                                        olddefconfig for apps that don't
                                        enable the feature.
     """
-    from .workspace import get_bool
-
     base = os.path.join(ws.gen_dir, "nuttx_defconfig")
     merged = os.path.join(ws.gen_dir, "merged_nuttx_defconfig")
 
@@ -131,56 +129,11 @@ def _merge_zephyr_layers(ws):
     return merged
 
 
-def ensure_rtos_config_applied(ws, rtos, nuttx_build=None, apps_build=None,
-                               board_dir=None, env=None, log_file=None):
-    """Build guard: unconditionally re-merge all 4 layers and apply.
+def write_zephyr_merged_conf(ws):
+    """Merge layers 1, 3, and optional 4 (rtos.config) into merged_prj.conf.
 
-    Called at the top of build_zephyr() to guarantee the RTOS build tree
-    has a fresh, correct config.
-
-    For NuttX CMake builds, defconfig overlays are applied by
-    build_nuttx() directly via _write_nuttx_defconfig() before
-    cmake configure.  This function only records the drift sentinel.
-
-    For Zephyr, returns the absolute path to the merged prj.conf so the
-    caller can pass it via -DCONF_FILE to west build.
-    """
-    if rtos == "nuttx":
-        _apply_nuttx_guard(ws, nuttx_build, apps_build, env, log_file)
-        return None
-    elif rtos == "zephyr":
-        return _apply_zephyr_guard(ws)
-
-
-def _apply_nuttx_guard(ws, nuttx_build, apps_build, env, log_file):
-    """Apply all 4 config layers for the NuttX CMake build.
-
-    Precondition: _setup_nuttx_build_tree() must have been called first.
-
-    With CMake, defconfig overlays are merged into the workspace's copy of
-    the board's defconfig, which NuttX's CMake build reads (OVE_DEFCONFIG)
-    and expands with olddefconfig during cmake configure.
-
-    This function is kept as a no-op for the CMake flow since
-    build_nuttx() writes that defconfig via _write_nuttx_defconfig()
-    before cmake configure.  It only records the hash sentinel for
-    post-build drift detection.
-    """
-    cmake_build = os.path.join(ws.build_dir, "nuttx-cmake")
-    nuttx_config = os.path.join(cmake_build, ".config")
-
-    if os.path.isfile(nuttx_config):
-        sentinel = os.path.join(ws.workspace_dir,
-                                ".rtos_config_applied_sha256")
-        with open(sentinel, "w") as f:
-            f.write(hash_file(nuttx_config) + "\n")
-
-
-def _apply_zephyr_guard(ws):
-    """Merge all layers into gen_dir/merged_prj.conf (never touches board dir).
-
-    Returns the absolute path to the merged prj.conf so the caller can
-    pass it to west build via -DCONF_FILE.
+    Returns the absolute path to the merged file for -DEXTRA_CONF_FILE,
+    or None if no base config was produced.
     """
     merged = merge_rtos_config_layers(ws, "zephyr")
     if not merged:
@@ -192,62 +145,52 @@ def _apply_zephyr_guard(ws):
             out.write("\n# --- User customizations ---\n")
             out.write(inp.read())
 
-    # Store hash for drift detection
-    sentinel = os.path.join(ws.workspace_dir, ".rtos_config_applied_sha256")
-    with open(sentinel, "w") as f:
-        f.write(hash_file(merged) + "\n")
-
     return os.path.abspath(merged)
 
 
-def ensure_rtos_build_tree(ws, rtos, env):
-    """Ensure RTOS build tree exists with a valid .config.
+def _run_menuconfig_and_save_delta(ws, label, config_path, ref_path, cmd, env):
+    """Launch native menuconfig and persist any delta against ref_path."""
+    with open(config_path) as f:
+        pre_content = f.read()
 
-    For NuttX: delegates to build.py._setup_nuttx_build_tree().
-    For Zephyr: verifies west workspace exists.
-    """
-    if rtos == "nuttx":
-        from . import nuttx as nuttx_dev
-        if nuttx_dev.is_dev_mode(ws.ove_dir):
-            nuttx_dev.require_nuttx(ws.ove_dir, quiet=True)
-        else:
-            nuttx_src = nuttx_dev.pinned_nuttx_dir(ws)
-            if not os.path.isdir(nuttx_src):
-                print("error: NuttX sources not found. "
-                      "Run 'ove download' first.")
-                sys.exit(1)
-        if nuttx_dev.is_apps_dev_mode(ws.ove_dir):
-            nuttx_dev.require_apps(ws.ove_dir, quiet=True)
-        else:
-            apps_src = nuttx_dev.pinned_apps_dir(ws)
-            if not os.path.isdir(apps_src):
-                print("error: NuttX apps sources not found. "
-                      "Run 'ove download' first.")
-                sys.exit(1)
-        from .build import _setup_nuttx_build_tree
-        return _setup_nuttx_build_tree(ws, env)
+    print(f"=== Launching {label} native menuconfig ===")
+    print("  Save and exit to apply changes. Exit without saving to cancel.")
+    result = run(cmd, env=env, check=False)
 
-    elif rtos == "zephyr":
-        from . import zephyr as zephyr_dev
-        if zephyr_dev.is_dev_mode(ws.ove_dir):
-            zephyr_dev.require_zephyr(ws.ove_dir, quiet=True)
-            return None
-        zephyr_base = zephyr_dev.pinned_zephyr_dir(ws)
-        if not os.path.isdir(zephyr_base):
-            print("error: Zephyr sources not found. "
-                  "Run 'ove download' first.")
-            sys.exit(1)
-        return None
+    if result.returncode != 0:
+        print(f"error: {label} menuconfig exited with code {result.returncode}")
+        sys.exit(result.returncode)
+
+    with open(config_path) as f:
+        post_content = f.read()
+
+    if pre_content == post_content:
+        print("No changes made.")
+        return
+
+    delta = diff_configs(ref_path, config_path)
+    if delta:
+        with open(ws.rtos_config_path, "w") as f:
+            f.write(delta)
+        n = sum(1 for line in delta.splitlines()
+                if line.startswith("CONFIG_") or line.startswith("# CONFIG_"))
+        print(f"{n} options changed, saved to {ws.rtos_config_path}")
+    else:
+        if os.path.isfile(ws.rtos_config_path):
+            os.unlink(ws.rtos_config_path)
+        print("All changes reverted to base config. rtos.config removed.")
 
 
 def _run_nuttx_menuconfig(ws, env):
     """NuttX native menuconfig flow (CMake-based)."""
-    import shutil as _shutil
+    from .build import (_check_rtos_sources, _drop_stale_cmake_cache,
+                        _find_cmake, _nuttx_build_env,
+                        _nuttx_cmake_configure_args, _setup_nuttx_build_tree,
+                        _write_nuttx_defconfig)
 
-    nuttx_src, apps_src = ensure_rtos_build_tree(ws, "nuttx", env)
+    _check_rtos_sources(ws, "nuttx")
+    nuttx_src, apps_src = _setup_nuttx_build_tree(ws, env)
     cmake_build = os.path.join(ws.build_dir, "nuttx-cmake")
-    from .build import (_drop_stale_cmake_cache, _find_cmake,
-                        _nuttx_cmake_configure_args, _write_nuttx_defconfig)
     _drop_stale_cmake_cache(cmake_build, nuttx_src, apps_dir=apps_src)
     os.makedirs(cmake_build, exist_ok=True)
 
@@ -261,101 +204,51 @@ def _run_nuttx_menuconfig(ws, env):
     defconfig = _write_nuttx_defconfig(ws, nuttx_src, nuttx_board_cfg,
                                        user_layer=False)
 
-    # Export env for CMake
-    env["OVE_DIR"] = ws.ove_dir
-    env["OVE_GEN_DIR"] = ws.gen_dir
-    env["OVE_APP_DIR"] = ws.app_dir
-    env["OVE_DL_DIR"] = ws.ws_dl_dir
-    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
-        from . import lxp
-        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
+    env = _nuttx_build_env(ws, env)
 
     # Ensure cmake is configured (creates .config from merged defconfig)
     cmake = _find_cmake()
     # Remove cached .config to force re-init from modified defconfig
-    config_path = os.path.join(cmake_build, ".config")
-    if os.path.isfile(config_path):
-        os.unlink(config_path)
+    nuttx_config = os.path.join(cmake_build, ".config")
+    if os.path.isfile(nuttx_config):
+        os.unlink(nuttx_config)
     run(_nuttx_cmake_configure_args(cmake, ws, nuttx_src, apps_src,
                                     nuttx_board_cfg, defconfig),
         env=env, cwd=nuttx_src)
 
-    nuttx_config = os.path.join(cmake_build, ".config")
-
     # Snapshot reference (layers 1-3 only, no user customizations)
     ref_tmp = os.path.join(ws.gen_dir, ".nuttx_reference_config")
-    _shutil.copy2(nuttx_config, ref_tmp)
+    shutil.copy2(nuttx_config, ref_tmp)
 
     # Layer 4: overlay existing rtos.config so menuconfig shows current state
     if os.path.isfile(ws.rtos_config_path):
         apply_defconfig_overlay(nuttx_config, ws.rtos_config_path)
 
-    # Snapshot pre-menuconfig for no-save detection
-    with open(nuttx_config) as f:
-        pre_content = f.read()
-
-    # Launch native menuconfig via cmake build target
-    print("=== Launching NuttX native menuconfig ===")
-    print("  Save and exit to apply changes. Exit without saving to cancel.")
-    result = run([cmake, "--build", os.path.abspath(cmake_build),
-                  "-t", "menuconfig"],
-                 env=env, check=False)
-
-    if result.returncode != 0:
-        print(f"error: NuttX menuconfig exited with code {result.returncode}")
-        sys.exit(result.returncode)
-
-    # Check if user saved
-    with open(nuttx_config) as f:
-        post_content = f.read()
-
-    if pre_content == post_content:
-        print("No changes made.")
-        return
-
-    # Compute delta: reference (layers 1-3) vs post-menuconfig
-    delta = diff_configs(ref_tmp, nuttx_config)
-    if delta:
-        with open(ws.rtos_config_path, "w") as f:
-            f.write(delta)
-        n = sum(1 for line in delta.splitlines()
-                if line.startswith("CONFIG_") or line.startswith("# CONFIG_"))
-        print(f"{n} options changed, saved to {ws.rtos_config_path}")
-    else:
-        if os.path.isfile(ws.rtos_config_path):
-            os.unlink(ws.rtos_config_path)
-        print("All changes reverted to base config. rtos.config removed.")
+    _run_menuconfig_and_save_delta(
+        ws, "NuttX", nuttx_config, ref_tmp,
+        [cmake, "--build", os.path.abspath(cmake_build), "-t", "menuconfig"],
+        env)
 
 
 def _run_zephyr_menuconfig(ws, env):
     """Zephyr native menuconfig flow."""
     venv.require_zephyr_python(ws.ove_dir)
-    from .download import download_zephyr_sdk, zephyr_sdk_env
     from .manifest import load_manifest
+    from .build import (_check_rtos_sources, _prepare_zephyr_build_dir,
+                        _resolve_zephyr_source, _zephyr_build_env)
 
+    _check_rtos_sources(ws, "zephyr")
     manifest = load_manifest(ws.ove_dir)
-    sdk_dir = download_zephyr_sdk(ws.dl_dir, ws.toolchains_dir,
-                                  manifest=manifest)
-    if sdk_dir is None:
-        print("error: Zephyr SDK unavailable. "
-              "Run 'ove ensure-toolchain zephyr-sdk'.")
-        sys.exit(1)
-    env = zephyr_sdk_env(env, sdk_dir)
-
-    ensure_rtos_build_tree(ws, "zephyr", env)
+    env = _zephyr_build_env(ws, env, manifest=manifest)
 
     board_dir = os.path.join(ws.board_dir, "zephyr")
     fw_build = os.path.join(ws.build_dir, "firmware")
 
     west = venv.bin_path(ws.ove_dir, "west")
-    from .build import _prepare_zephyr_build_dir, _resolve_zephyr_source
     zephyr_ws = _resolve_zephyr_source(ws, manifest=manifest)
     if os.path.isdir(zephyr_ws):
         env["ZEPHYR_BASE"] = zephyr_ws
     _prepare_zephyr_build_dir(fw_build, zephyr_ws)
-    if get_bool(getattr(ws, "config", None) or {}, "CONFIG_OVE_LINUX"):
-        from . import lxp
-        env["OVE_LXP_DIR"] = lxp.require_lxp(ws.ove_dir, ws=ws)
 
     zephyr_board = yaml_zephyr_board(ws.board_dir)
     if not zephyr_board:
@@ -365,15 +258,18 @@ def _run_zephyr_menuconfig(ws, env):
     # Layers 1-3: merge into gen_dir/merged_prj.conf (NO user layer yet)
     merged = os.path.abspath(merge_rtos_config_layers(ws, "zephyr"))
 
+    cmake_only_cmd = [
+        west, "build", "--cmake-only",
+        "-b", zephyr_board, "-d", fw_build, board_dir,
+        "--", f"-DOVE_DIR={ws.ove_dir}",
+        f"-DOVE_APP_DIR={ws.app_dir}",
+        f"-DOVE_GEN_DIR={ws.gen_dir}",
+        f"-DEXTRA_CONF_FILE={merged}",
+    ]
+
     # cmake-only build with base config -> generates reference .config
     print("  Preparing Zephyr build tree (cmake-only)...")
-    run([west, "build", "--cmake-only",
-         "-b", zephyr_board, "-d", fw_build, board_dir,
-         "--", f"-DOVE_DIR={ws.ove_dir}",
-         f"-DOVE_APP_DIR={ws.app_dir}",
-         f"-DOVE_GEN_DIR={ws.gen_dir}",
-         f"-DEXTRA_CONF_FILE={merged}"],
-        env=env)
+    run(cmake_only_cmd, env=env)
 
     # Snapshot reference (base only)
     zephyr_config = os.path.join(fw_build, "zephyr", ".config")
@@ -385,48 +281,12 @@ def _run_zephyr_menuconfig(ws, env):
         with open(merged, "a") as out, open(ws.rtos_config_path) as inp:
             out.write("\n# --- User customizations ---\n")
             out.write(inp.read())
-        run([west, "build", "--cmake-only",
-             "-b", zephyr_board, "-d", fw_build, board_dir,
-             "--", f"-DOVE_DIR={ws.ove_dir}",
-             f"-DOVE_APP_DIR={ws.app_dir}",
-             f"-DOVE_GEN_DIR={ws.gen_dir}",
-             f"-DEXTRA_CONF_FILE={merged}"],
-            env=env)
+        run(cmake_only_cmd, env=env)
 
-    # Snapshot pre-menuconfig for no-save detection
-    with open(zephyr_config) as f:
-        pre_content = f.read()
-
-    # Launch native menuconfig
-    print("=== Launching Zephyr native menuconfig ===")
-    print("  Save and exit to apply changes. Exit without saving to cancel.")
-    result = run([west, "build", "-t", "menuconfig", "-d", fw_build],
-                 env=env, check=False)
-
-    if result.returncode != 0:
-        print(f"error: Zephyr menuconfig exited with code {result.returncode}")
-        sys.exit(result.returncode)
-
-    # Check if user saved
-    with open(zephyr_config) as f:
-        post_content = f.read()
-
-    if pre_content == post_content:
-        print("No changes made.")
-        return
-
-    # Compute delta: reference (layers 1-3) vs post-menuconfig
-    delta = diff_configs(ref_tmp, zephyr_config)
-    if delta:
-        with open(ws.rtos_config_path, "w") as f:
-            f.write(delta)
-        n = sum(1 for line in delta.splitlines()
-                if line.startswith("CONFIG_") or line.startswith("# CONFIG_"))
-        print(f"{n} options changed, saved to {ws.rtos_config_path}")
-    else:
-        if os.path.isfile(ws.rtos_config_path):
-            os.unlink(ws.rtos_config_path)
-        print("All changes reverted to base config. rtos.config removed.")
+    _run_menuconfig_and_save_delta(
+        ws, "Zephyr", zephyr_config, ref_tmp,
+        [west, "build", "-t", "menuconfig", "-d", fw_build],
+        env)
 
 
 def cmd_rtos_menuconfig(args):

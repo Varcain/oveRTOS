@@ -598,8 +598,9 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
             nuttx.dev_copy(str(self.root)),
         )
 
-        # rtos_menuconfig.ensure_rtos_build_tree resolves dev dirs
-        k_menu, a_menu = rtos_menuconfig.ensure_rtos_build_tree(stm_ws, "nuttx", {})
+        # _check_rtos_sources and _setup_nuttx_build_tree resolve dev dirs
+        build._check_rtos_sources(stm_ws, "nuttx")
+        k_menu, a_menu = build._setup_nuttx_build_tree(stm_ws, {})
         self.assertEqual(k_menu, nuttx.dev_copy(str(self.root)))
         self.assertEqual(a_menu, nuttx.apps_dev_copy(str(self.root)))
 

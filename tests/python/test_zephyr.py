@@ -967,11 +967,10 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
         with mock.patch("ove.build.venv"), \
                 mock.patch("ove.download.download_zephyr_sdk", return_value="sdk"), \
                 mock.patch("ove.download.zephyr_sdk_env", side_effect=lambda env, _: dict(env)), \
-                mock.patch("ove.rtos_menuconfig.ensure_rtos_config_applied", return_value=None), \
+                mock.patch("ove.rtos_menuconfig.write_zephyr_merged_conf", return_value=None), \
                 mock.patch("ove.build.yaml_zephyr_board", return_value="stm32f746g_disco"), \
                 mock.patch("ove.build.run", side_effect=fake_run), \
                 mock.patch("ove.build._shared_patched_tree") as shared, \
-                mock.patch("ove.build._check_rtos_config_drift"), \
                 mock.patch("ove.build._check_source_trees_unchanged"), \
                 mock.patch("ove.build._create_run_or_flash_script"), \
                 self.assertLogs("ove", "INFO") as logs:

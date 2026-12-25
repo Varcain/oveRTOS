@@ -43,12 +43,11 @@ class ZephyrBuildSequenceTest(unittest.TestCase):
             mock.patch("ove.download.download_zephyr_sdk", return_value="sdk"),
             mock.patch("ove.download.zephyr_sdk_env", side_effect=lambda env, _: env),
             mock.patch("ove.manifest.load_manifest"),
-            mock.patch("ove.rtos_menuconfig.ensure_rtos_config_applied",
+            mock.patch("ove.rtos_menuconfig.write_zephyr_merged_conf",
                        return_value="merged_prj.conf"),
             mock.patch("ove.build.yaml_zephyr_board", return_value="mps2/an500"),
             mock.patch("ove.build.run", side_effect=self._run),
             mock.patch("ove.build._check_config_landed", side_effect=self._landed),
-            mock.patch("ove.build._check_rtos_config_drift"),
             mock.patch("ove.build._check_source_trees_unchanged"),
             mock.patch("ove.build._create_run_or_flash_script"),
         ]
