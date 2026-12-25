@@ -15,32 +15,50 @@
 # error-handler hook instead of `throw`, matching the rest of the
 # binding's "errors are values" posture.
 #
-# Public macro:
+# Public function:
 #
-#   ove_use_etl()
-#       Adds the ETL include directory globally.  No-op if ETL is not
-#       vendored under ${OVE_DL_DIR}/etl/include (e.g. C-only builds).
+#   ove_use_etl([TARGET <target>])
+#       Adds the ETL include directory and CXX-scoped ETL_NO_EXCEPTIONS
+#       define — on <target> (PRIVATE) when TARGET is given, or at
+#       directory scope when omitted.  No-op if ETL is not vendored
+#       under ${OVE_DL_DIR}/etl/include (e.g. C-only builds).
 #
 # Apps and bindings consume ETL via `#include <etl/vector.h>` etc.;
 # nothing else is required.
 
-macro(ove_use_etl)
-    set(_OVE_ETL_INCLUDE "${OVE_DL_DIR}/etl/include")
+if(_OVE_ETL_INCLUDED)
+    return()
+endif()
+set(_OVE_ETL_INCLUDED TRUE)
 
-    if(EXISTS "${_OVE_ETL_INCLUDE}/etl/vector.h")
-        include_directories(${_OVE_ETL_INCLUDE})
+function(ove_use_etl)
+    cmake_parse_arguments(_OVE_ETL "" "TARGET" "" ${ARGN})
+    if(_OVE_ETL_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR
+            "ove_use_etl: unexpected arguments: ${_OVE_ETL_UNPARSED_ARGUMENTS}")
+    endif()
 
+    set(_etl_include "${OVE_DL_DIR}/etl/include")
+
+    if(DEFINED OVE_DL_DIR AND EXISTS "${_etl_include}/etl/vector.h")
         # Match oveRTOS's `-fno-exceptions -fno-rtti` defaults: ETL routes
         # capacity-full / out-of-range / illegal-state through a global
         # error-handler hook instead of throwing.  Without this define ETL
         # falls back to `throw etl::*_exception(...)`, which fails to link
         # under `-fno-exceptions`.
-        add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:ETL_NO_EXCEPTIONS>)
+        if(_OVE_ETL_TARGET)
+            target_include_directories(${_OVE_ETL_TARGET} PRIVATE ${_etl_include})
+            target_compile_definitions(${_OVE_ETL_TARGET} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:ETL_NO_EXCEPTIONS>)
+        else()
+            include_directories(${_etl_include})
+            add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:ETL_NO_EXCEPTIONS>)
+        endif()
 
-        message(STATUS "  ETL: ${_OVE_ETL_INCLUDE}")
+        message(STATUS "  ETL: ${_etl_include}")
     else()
         message(STATUS
-            "  ETL: not vendored at ${_OVE_ETL_INCLUDE} "
+            "  ETL: not vendored at ${_etl_include} "
             "(run 'ove download' if your app uses ETL containers)")
     endif()
-endmacro()
+endfunction()

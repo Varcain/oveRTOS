@@ -4,8 +4,9 @@
 # Reads OVE_APP_LANG from ove_config.cmake (already included).
 #
 # C:    adds APP_SOURCES as-is
-# C++:  enables CXX, sets C++20, adds -fno-exceptions -fno-rtti
+# C++:  sets C++23, adds -fno-exceptions -fno-rtti unless OVE_CXX_NOEXCEPT_NORTTI=OFF
 # Rust: delegates to ove_rust.cmake
+# Zig:  delegates to ove_zig.cmake
 
 function(ove_apply_app_language TARGET)
     if(NOT DEFINED OVE_APP_LANG)
@@ -20,9 +21,16 @@ function(ove_apply_app_language TARGET)
         # C++: set standard and add flags (CXX enabled by ove_setup_project)
         set_property(TARGET ${TARGET} PROPERTY CXX_STANDARD 23)
         set_property(TARGET ${TARGET} PROPERTY CXX_STANDARD_REQUIRED ON)
-        target_compile_options(${TARGET} PRIVATE
-            $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>
-        )
+        if(NOT DEFINED OVE_CXX_NOEXCEPT_NORTTI)
+            option(OVE_CXX_NOEXCEPT_NORTTI
+                "Compile C++ with -fno-exceptions -fno-rtti (smaller firmware)" ON)
+        endif()
+        if(OVE_CXX_NOEXCEPT_NORTTI)
+            target_compile_options(${TARGET} PRIVATE
+                $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+                $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+            )
+        endif()
         target_sources(${TARGET} PRIVATE ${APP_SOURCES})
 
     elseif(OVE_APP_LANG STREQUAL "rust")

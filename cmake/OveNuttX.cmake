@@ -107,13 +107,9 @@ macro(ove_nuttx_setup)
         list(APPEND _OVE_NX_INCLUDE_DIRS ${APP_INCLUDE_DIRS})
     endif()
 
-    # C++ bindings + ETL fixed-capacity containers (header-only).  ETL
-    # is no-op when the dl/etl tree isn't present (C-only builds).
+    # C++ bindings (ETL is attached to the app target in ove_nuttx_register_app).
     if(OVE_APP_LANG STREQUAL "cpp")
         list(APPEND _OVE_NX_INCLUDE_DIRS ${OVE_DIR}/bindings/cpp)
-        if(EXISTS "${OVE_DL_DIR}/etl/include/etl/vector.h")
-            list(APPEND _OVE_NX_INCLUDE_DIRS ${OVE_DL_DIR}/etl/include)
-        endif()
     endif()
 
     message(STATUS "oveRTOS NuttX app setup")
@@ -363,6 +359,8 @@ macro(ove_nuttx_register_app)
     # declarations libstdc++ needs, so dropping the toolchain's body is
     # safe.
     if(OVE_APP_LANG STREQUAL "cpp")
+        include(${OVE_DIR}/cmake/OveEtl.cmake)
+        ove_use_etl(TARGET ${_OVE_NX_TARGET})
         target_compile_options(${_OVE_NX_TARGET} PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:-std=c++23>
             $<$<COMPILE_LANGUAGE:CXX>:-D_STDLIB_H_=1>)

@@ -53,32 +53,14 @@ function(ove_build_zig_lib TARGET)
     endif()
     _ove_binding_align_arm_float_target(
         OVE_ZIG_TARGET "${OVE_ZIG_TARGET}")
-    # Detect float ABI: Zephyr on QEMU uses soft float (nofp)
-    if(OVE_ZIG_TARGET MATCHES "eabihf$" AND OVE_RTOS STREQUAL "zephyr")
-        # Check if Zephyr is actually using hard float
-        if(NOT CONFIG_FPU OR NOT CONFIG_FP_HARDABI)
-            string(REGEX REPLACE "eabihf$" "eabi" OVE_ZIG_TARGET "${OVE_ZIG_TARGET}")
-        endif()
-    endif()
-    # NuttX: align with CONFIG_ARCH_FPU (soft float unless the kernel
-    # opts in). Mismatched ABIs cause ld "uses VFP register arguments"
-    # errors against the soft-float NuttX libraries.
-    if(OVE_ZIG_TARGET MATCHES "eabihf$" AND OVE_RTOS STREQUAL "nuttx")
-        if(NOT CONFIG_ARCH_FPU)
-            string(REGEX REPLACE "eabihf$" "eabi" OVE_ZIG_TARGET "${OVE_ZIG_TARGET}")
-        endif()
-    endif()
     list(APPEND ZIG_TARGET_ARGS "-target" "${OVE_ZIG_TARGET}")
 
-    # Map MCU to Zig CPU model
+    # Map MCU to Zig CPU model (Zig spells Cortex-M names with underscores)
     if(DEFINED OVE_MCU)
-        string(TOLOWER "${OVE_MCU}" _MCU_LOWER)
-        if(_MCU_LOWER MATCHES "stm32f7" OR _MCU_LOWER MATCHES "cortex.m7" OR _MCU_LOWER MATCHES "cmsdk_cm7")
-            list(APPEND ZIG_CPU_ARGS "-mcpu=cortex_m7")
-        elseif(_MCU_LOWER MATCHES "stm32f4" OR _MCU_LOWER MATCHES "cortex.m4" OR _MCU_LOWER MATCHES "cmsdk_cm4")
-            list(APPEND ZIG_CPU_ARGS "-mcpu=cortex_m4")
-        elseif(_MCU_LOWER MATCHES "stm32h7")
-            list(APPEND ZIG_CPU_ARGS "-mcpu=cortex_m7")
+        ove_binding_cortex_cpu("${OVE_MCU}" _ZIG_CPU)
+        if(_ZIG_CPU)
+            string(REPLACE "-" "_" _ZIG_CPU "${_ZIG_CPU}")
+            list(APPEND ZIG_CPU_ARGS "-mcpu=${_ZIG_CPU}")
         endif()
     endif()
 

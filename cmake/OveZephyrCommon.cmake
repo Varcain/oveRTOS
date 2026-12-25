@@ -122,9 +122,6 @@ endmacro()
 macro(ove_zephyr_include_app_sources)
     if(EXISTS "${OVE_GEN_DIR}/app_sources.cmake")
         include(${OVE_GEN_DIR}/app_sources.cmake)
-    elseif(EXISTS "${OVE_APP_DIR}/CMakeLists.txt")
-        message(WARNING "Using legacy app CMakeLists.txt — migrate to app.yaml")
-        include(${OVE_APP_DIR}/CMakeLists.txt)
     else()
         message(FATAL_ERROR "No app build description found. Run 'ove configure' first.")
     endif()
@@ -185,10 +182,9 @@ macro(ove_zephyr_add_common_includes)
     # ETL — header-only fixed-capacity containers for C++ apps.  Added
     # to `app` only so it's not paid for in C-only builds.  No-op when
     # the dl/etl tree is absent.
-    if(OVE_APP_LANG STREQUAL "cpp" AND EXISTS "${OVE_DL_DIR}/etl/include/etl/vector.h")
-        target_include_directories(app PRIVATE ${OVE_DL_DIR}/etl/include)
-        target_compile_definitions(app PRIVATE
-            $<$<COMPILE_LANGUAGE:CXX>:ETL_NO_EXCEPTIONS>)
+    if(OVE_APP_LANG STREQUAL "cpp")
+        include(${OVE_DIR}/cmake/OveEtl.cmake)
+        ove_use_etl(TARGET app)
     endif()
 
     # Picolibc's <stdlib.h> guards malloc/calloc/free/realloc behind

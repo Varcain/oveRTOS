@@ -17,8 +17,14 @@
 #       CMAKE_C_COMPILER. Sets OUTVAR to "" if not resolvable.
 #
 #   _ove_binding_align_arm_float_target(OUTVAR TARGET)
-#       For FreeRTOS ARM builds, rewrites a conventional eabi/eabihf Rust or
-#       Zig target suffix to match OVE_ARM_FLOAT_ABI.
+#       Aligns an eabi/eabihf Rust or Zig target suffix with the active
+#       RTOS float ABI (FreeRTOS OVE_ARM_FLOAT_ABI, Zephyr CONFIG_FPU +
+#       CONFIG_FP_HARDABI, NuttX CONFIG_ARCH_FPU).
+#
+#   ove_binding_cortex_cpu(MCU OUT_VAR)
+#       Maps an MCU string (e.g. OVE_MCU) to its canonical Cortex-M CPU
+#       name (cortex-m33, cortex-m7, cortex-m4, cortex-m3, cortex-m0plus,
+#       cortex-m0), or empty if unknown.
 #
 #   _ove_binding_write_sizes_probe(OUT_C_PATH ROOT_INCLUDES)
 #       Writes a C file at OUT_C_PATH containing sizeof/alignof arrays for
@@ -109,8 +115,52 @@ function(_ove_binding_align_arm_float_target OUTVAR TARGET_NAME)
                 "[ove] Binding target ${TARGET_NAME} -> ${_target} "
                 "(${OVE_ARM_FLOAT_ABI} ABI)")
         endif()
+    elseif(OVE_RTOS STREQUAL "zephyr")
+        # Zephyr on QEMU (or without hard-float FPU enabled) uses soft float;
+        # linking a hard-float staticlib against it fails with VFP ABI mismatch.
+        if(_target MATCHES "eabihf$" AND
+           (NOT CONFIG_FPU OR NOT CONFIG_FP_HARDABI))
+            string(REGEX REPLACE "eabihf$" "eabi" _target "${_target}")
+        endif()
+    elseif(OVE_RTOS STREQUAL "nuttx")
+        # NuttX uses soft float unless CONFIG_ARCH_FPU is enabled.
+        if(_target MATCHES "eabihf$" AND NOT CONFIG_ARCH_FPU)
+            string(REGEX REPLACE "eabihf$" "eabi" _target "${_target}")
+        endif()
     endif()
     set(${OUTVAR} "${_target}" PARENT_SCOPE)
+endfunction()
+
+
+function(ove_binding_cortex_cpu MCU OUT_VAR)
+    string(TOLOWER "${MCU}" _mcu)
+    set(_cpu "")
+    if(_mcu MATCHES "cortex.m33" OR _mcu MATCHES "cmsdk_cm33"
+       OR _mcu MATCHES "stm32u5" OR _mcu MATCHES "stm32l5"
+       OR _mcu MATCHES "stm32h5" OR _mcu MATCHES "nrf53"
+       OR _mcu MATCHES "nrf91")
+        set(_cpu "cortex-m33")
+    elseif(_mcu MATCHES "stm32f7" OR _mcu MATCHES "stm32h7"
+           OR _mcu MATCHES "cortex.m7" OR _mcu MATCHES "cmsdk_cm7")
+        set(_cpu "cortex-m7")
+    elseif(_mcu MATCHES "stm32f4" OR _mcu MATCHES "stm32f3"
+           OR _mcu MATCHES "stm32l4" OR _mcu MATCHES "stm32g4"
+           OR _mcu MATCHES "nrf52" OR _mcu MATCHES "cortex.m4"
+           OR _mcu MATCHES "cmsdk_cm4")
+        set(_cpu "cortex-m4")
+    elseif(_mcu MATCHES "stm32f[12]" OR _mcu MATCHES "cortex.m3"
+           OR _mcu MATCHES "cmsdk_cm3")
+        set(_cpu "cortex-m3")
+    elseif(_mcu MATCHES "cortex.m0(plus|\\+)"
+           OR _mcu MATCHES "cmsdk_cm0(plus|\\+)"
+           OR _mcu MATCHES "stm32l0" OR _mcu MATCHES "stm32g0"
+           OR _mcu MATCHES "rp2040")
+        set(_cpu "cortex-m0plus")
+    elseif(_mcu MATCHES "cortex.m0" OR _mcu MATCHES "cmsdk_cm0"
+           OR _mcu MATCHES "stm32f0")
+        set(_cpu "cortex-m0")
+    endif()
+    set(${OUT_VAR} "${_cpu}" PARENT_SCOPE)
 endfunction()
 
 

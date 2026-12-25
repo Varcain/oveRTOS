@@ -37,20 +37,6 @@ function(ove_build_rust_crate TARGET)
     endif()
     _ove_binding_align_arm_float_target(
         OVE_RUST_TARGET "${OVE_RUST_TARGET}")
-    # Align float ABI with the RTOS kernel. Zephyr on QEMU and NuttX
-    # with CONFIG_ARCH_FPU disabled both use soft float; linking a
-    # hard-float Rust staticlib against them raises ld's "uses VFP
-    # register arguments" error.
-    if(OVE_RUST_TARGET MATCHES "eabihf$" AND OVE_RTOS STREQUAL "zephyr")
-        if(NOT CONFIG_FPU OR NOT CONFIG_FP_HARDABI)
-            string(REGEX REPLACE "eabihf$" "eabi" OVE_RUST_TARGET "${OVE_RUST_TARGET}")
-        endif()
-    endif()
-    if(OVE_RUST_TARGET MATCHES "eabihf$" AND OVE_RTOS STREQUAL "nuttx")
-        if(NOT CONFIG_ARCH_FPU)
-            string(REGEX REPLACE "eabihf$" "eabi" OVE_RUST_TARGET "${OVE_RUST_TARGET}")
-        endif()
-    endif()
     set(RUST_LIB_DIR "${CARGO_TARGET_DIR}/${OVE_RUST_TARGET}/release")
     set(RUST_TARGET_ARGS "--target;${OVE_RUST_TARGET}")
 
@@ -134,18 +120,7 @@ function(ove_build_rust_crate TARGET)
     # so we let the triple imply features and pin only the model.
     set(_RUST_FLAGS "")
     if(DEFINED OVE_MCU)
-        string(TOLOWER "${OVE_MCU}" _MCU_LOWER)
-        set(_RUST_CPU "")
-        if(_MCU_LOWER MATCHES "stm32f7" OR _MCU_LOWER MATCHES "stm32h7"
-           OR _MCU_LOWER MATCHES "cortex.m7" OR _MCU_LOWER MATCHES "cmsdk_cm7")
-            set(_RUST_CPU "cortex-m7")
-        elseif(_MCU_LOWER MATCHES "stm32f4" OR _MCU_LOWER MATCHES "cortex.m4"
-               OR _MCU_LOWER MATCHES "cmsdk_cm4")
-            set(_RUST_CPU "cortex-m4")
-        elseif(_MCU_LOWER MATCHES "stm32f3" OR _MCU_LOWER MATCHES "cortex.m3"
-               OR _MCU_LOWER MATCHES "cmsdk_cm3")
-            set(_RUST_CPU "cortex-m3")
-        endif()
+        ove_binding_cortex_cpu("${OVE_MCU}" _RUST_CPU)
         if(_RUST_CPU)
             set(_RUST_FLAGS "-Ctarget-cpu=${_RUST_CPU}")
         endif()

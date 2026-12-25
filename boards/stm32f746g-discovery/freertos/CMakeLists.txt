@@ -13,6 +13,7 @@ project(firmware C ASM)
 
 include(${CMAKE_CURRENT_LIST_DIR}/../../../cmake/OveCommon.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../../cmake/OveFreeRTOS.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../../cmake/OveStm32Cube.cmake)
 
 ove_setup_project()
 
