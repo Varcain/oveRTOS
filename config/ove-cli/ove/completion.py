@@ -26,7 +26,7 @@ from .test import TEST_TARGETS
 _SUBCOMMANDS = [
     "defconfig", "defconfig-fragments", "menuconfig", "rtos-menuconfig",
     "savedefconfig", "download", "ensure-toolchain", "configure", "build", "all",
-    "buildroot", "lxp", "zephyr", "allconfigs", "alldefconfigs", "docs-demos",
+    "buildroot", "lxp", "zephyr", "nuttx", "allconfigs", "alldefconfigs", "docs-demos",
     "run", "flash", "test", "benchmarks", "clean", "lint", "format", "ci",
     "manifest", "doctor", "board", "completion", "vscode", "app",
 ]
@@ -75,6 +75,9 @@ _ove_complete() {
             ;;
         lxp|zephyr)
             COMPREPLY=( $(compgen -W "--modify --reset --finish" -- "$cur") )
+            ;;
+        nuttx)
+            COMPREPLY=( $(compgen -W "--apps --modify --reset --finish" -- "$cur") )
             ;;
         board)
             COMPREPLY=( $(compgen -W "list import" -- "$cur") )
@@ -140,6 +143,9 @@ _ove() {
         lxp|zephyr)
             _values 'option' '--modify' '--reset' '--finish'
             ;;
+        nuttx)
+            _values 'option' '--apps' '--modify' '--reset' '--finish'
+            ;;
         board)
             _values 'subcommand' 'list' 'import'
             ;;
@@ -170,9 +176,10 @@ complete -c ove -n '__fish_seen_subcommand_from manifest' -l check
 complete -c ove -n '__fish_seen_subcommand_from doctor build all test' -l json
 complete -c ove -n '__fish_seen_subcommand_from download configure build all' -l dry-run
 complete -c ove -n '__fish_seen_subcommand_from buildroot' -l cache-key -d 'Print rootfs cache key'
-complete -c ove -n '__fish_seen_subcommand_from buildroot lxp zephyr' -l modify -d 'Clone dev copy and enable dev mode'
-complete -c ove -n '__fish_seen_subcommand_from buildroot lxp zephyr' -l reset -d 'Switch back to pinned revision'
-complete -c ove -n '__fish_seen_subcommand_from buildroot lxp zephyr' -l finish -d 'Pin upstream commit or export patches'
+complete -c ove -n '__fish_seen_subcommand_from nuttx' -l apps -d 'Operate on nuttx-apps'
+complete -c ove -n '__fish_seen_subcommand_from buildroot lxp zephyr nuttx' -l modify -d 'Clone dev copy and enable dev mode'
+complete -c ove -n '__fish_seen_subcommand_from buildroot lxp zephyr nuttx' -l reset -d 'Switch back to pinned revision'
+complete -c ove -n '__fish_seen_subcommand_from buildroot lxp zephyr nuttx' -l finish -d 'Pin upstream commit or export patches'
 complete -c ove -n '__fish_seen_subcommand_from board' -a 'list import'
 complete -c ove -n '__fish_seen_subcommand_from app' -a 'new'
 complete -c ove -n '__fish_seen_subcommand_from app' -l lang -a '%(app_langs)s'

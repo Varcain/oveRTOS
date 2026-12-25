@@ -34,6 +34,10 @@ def _setup_tree(root, *, with_dev=True):
     (output / "lxp-dev" / ".ove-dev").touch()
     (output / "zephyr-dev").mkdir(parents=True)
     (output / "zephyr-dev" / ".ove-dev").touch()
+    (output / "nuttx-dev").mkdir(parents=True)
+    (output / "nuttx-dev" / ".ove-dev").touch()
+    (output / "nuttx-apps-dev").mkdir(parents=True)
+    (output / "nuttx-apps-dev" / ".ove-dev").touch()
     (output / "stray.lock").write_text("", encoding="utf-8")
     (output / ".hidden").write_text("dot\n", encoding="utf-8")
     (output / "current").symlink_to(ws_dir)
@@ -48,13 +52,24 @@ def _setup_tree(root, *, with_dev=True):
         br = output / "dev" / "buildroot"
         lxp = output / "dev" / "lxp"
         zep = output / "dev" / "zephyr"
-        br.mkdir(parents=True)
-        lxp.mkdir(parents=True)
-        zep.mkdir(parents=True)
-        (br / "README").write_text("br-dev\n", encoding="utf-8")
-        (lxp / "README").write_text("lxp-dev\n", encoding="utf-8")
-        (zep / "README").write_text("zephyr-dev\n", encoding="utf-8")
-        for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+        ntx = output / "dev" / "nuttx"
+        ntx_apps = output / "dev" / "nuttx-apps"
+        for d, label in (
+            (br, "br-dev\n"),
+            (lxp, "lxp-dev\n"),
+            (zep, "zephyr-dev\n"),
+            (ntx, "nuttx-dev\n"),
+            (ntx_apps, "nuttx-apps-dev\n"),
+        ):
+            d.mkdir(parents=True)
+            (d / "README").write_text(label, encoding="utf-8")
+        for state_name in (
+            ".buildroot-state.json",
+            ".lxp-state.json",
+            ".zephyr-state.json",
+            ".nuttx-state.json",
+            ".nuttx-apps-state.json",
+        ):
             (output / "dev" / state_name).write_text('{"base_commit": "abc"}\n', encoding="utf-8")
 
 
@@ -91,9 +106,25 @@ class CleanPreservesOutputDevTest(unittest.TestCase):
                 (root / "output/dev/zephyr/README").read_text(encoding="utf-8"),
                 "zephyr-dev\n",
             )
-            for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+            self.assertEqual(
+                (root / "output/dev/nuttx/README").read_text(encoding="utf-8"),
+                "nuttx-dev\n",
+            )
+            self.assertEqual(
+                (root / "output/dev/nuttx-apps/README").read_text(encoding="utf-8"),
+                "nuttx-apps-dev\n",
+            )
+            for state_name in (
+                ".buildroot-state.json",
+                ".lxp-state.json",
+                ".zephyr-state.json",
+                ".nuttx-state.json",
+                ".nuttx-apps-state.json",
+            ):
                 self.assertTrue((root / "output/dev" / state_name).is_file())
             self.assertFalse((root / "output/zephyr-dev").exists())
+            self.assertFalse((root / "output/nuttx-dev").exists())
+            self.assertFalse((root / "output/nuttx-apps-dev").exists())
             self.assertFalse(os.path.lexists(root / ".config"))
             self.assertTrue((root / "dl/cache").is_dir())
             self.assertTrue((root / ".venv/bin").is_dir())
@@ -128,9 +159,25 @@ class CleanPreservesOutputDevTest(unittest.TestCase):
                 (root / "output/dev/zephyr/README").read_text(encoding="utf-8"),
                 "zephyr-dev\n",
             )
-            for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+            self.assertEqual(
+                (root / "output/dev/nuttx/README").read_text(encoding="utf-8"),
+                "nuttx-dev\n",
+            )
+            self.assertEqual(
+                (root / "output/dev/nuttx-apps/README").read_text(encoding="utf-8"),
+                "nuttx-apps-dev\n",
+            )
+            for state_name in (
+                ".buildroot-state.json",
+                ".lxp-state.json",
+                ".zephyr-state.json",
+                ".nuttx-state.json",
+                ".nuttx-apps-state.json",
+            ):
                 self.assertTrue((root / "output/dev" / state_name).is_file())
             self.assertFalse((root / "output/zephyr-dev").exists())
+            self.assertFalse((root / "output/nuttx-dev").exists())
+            self.assertFalse((root / "output/nuttx-apps-dev").exists())
             self.assertFalse((root / "dl").exists())
             self.assertFalse((root / ".venv").exists())
             self.assertFalse(os.path.lexists(root / ".config"))
@@ -194,9 +241,25 @@ class MakefileCleanFallbackTest(unittest.TestCase):
                 (root / "output/dev/zephyr/README").read_text(encoding="utf-8"),
                 "zephyr-dev\n",
             )
-            for state_name in (".buildroot-state.json", ".lxp-state.json", ".zephyr-state.json"):
+            self.assertEqual(
+                (root / "output/dev/nuttx/README").read_text(encoding="utf-8"),
+                "nuttx-dev\n",
+            )
+            self.assertEqual(
+                (root / "output/dev/nuttx-apps/README").read_text(encoding="utf-8"),
+                "nuttx-apps-dev\n",
+            )
+            for state_name in (
+                ".buildroot-state.json",
+                ".lxp-state.json",
+                ".zephyr-state.json",
+                ".nuttx-state.json",
+                ".nuttx-apps-state.json",
+            ):
                 self.assertTrue((root / "output/dev" / state_name).is_file())
             self.assertFalse((root / "output/zephyr-dev").exists())
+            self.assertFalse((root / "output/nuttx-dev").exists())
+            self.assertFalse((root / "output/nuttx-apps-dev").exists())
             self.assertFalse((root / "dl").exists())
             self.assertFalse((root / ".venv").exists())
             self.assertFalse(os.path.lexists(root / ".config"))

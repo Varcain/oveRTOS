@@ -68,6 +68,10 @@ rtos:
   zephyr:
     version: "v4.4.0"
     url: "https://github.com/zephyrproject-rtos/zephyr.git"
+  # Apache NuttX kernel and apps; `ove nuttx [--apps] --modify` prepares
+  # editable copies in output/dev/nuttx/ and output/dev/nuttx-apps/ with
+  # layered ove/* patch branches, and `--finish` pins the newest upstream
+  # commit here and exports unpushed commits as patches.
   nuttx:
     kernel:
       version: "nuttx-12.12.0"

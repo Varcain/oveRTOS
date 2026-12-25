@@ -28,7 +28,7 @@ logger = logging.getLogger("ove")
 def _preflight_check(ws):
     """Validate workspace prerequisites before building."""
     rtos = ws.rtos
-    # Verify RTOS sources exist in dl/ (or output/dev/zephyr/ in Zephyr dev mode)
+    # Verify RTOS sources exist in dl/ (or output/dev/<rtos>/ in dev mode)
     if rtos == "zephyr":
         from . import zephyr as zephyr_dev
         if zephyr_dev.is_dev_mode(ws.ove_dir):
@@ -41,10 +41,30 @@ def _preflight_check(ws):
                     f"Run 'ove download' first.")
                 sys.exit(1)
         candidates = []
+    elif rtos == "nuttx":
+        from . import nuttx as nuttx_dev
+        if nuttx_dev.is_dev_mode(ws.ove_dir):
+            nuttx_dev.require_nuttx(ws.ove_dir, quiet=True)
+        else:
+            nuttx_src = nuttx_dev.pinned_nuttx_dir(ws)
+            if not os.path.isdir(nuttx_src):
+                logger.error(
+                    f"NuttX sources not found at {nuttx_src}. "
+                    f"Run 'ove download' first.")
+                sys.exit(1)
+        if nuttx_dev.is_apps_dev_mode(ws.ove_dir):
+            nuttx_dev.require_apps(ws.ove_dir, quiet=True)
+        else:
+            apps_src = nuttx_dev.pinned_apps_dir(ws)
+            if not os.path.isdir(apps_src):
+                logger.error(
+                    f"NuttX apps sources not found at {apps_src}. "
+                    f"Run 'ove download' first.")
+                sys.exit(1)
+        candidates = []
     else:
         rtos_dir_map = {
             "freertos": ["FreeRTOS-Kernel", "STM32CubeF7"],
-            "nuttx": ["nuttx"],
         }
         candidates = rtos_dir_map.get(rtos, [])
     if candidates:
@@ -727,24 +747,32 @@ def _setup_nuttx_build_tree(ws, env, log_file=None):
     defconfig (_write_nuttx_defconfig) live in the workspace, which the
     oveRTOS NuttX patches point the build at.
     """
-    nuttx_layers = [
-        ("global patch", os.path.join(ws.ove_dir, "config", "patches", "nuttx")),
-        ("board patch", os.path.join(ws.board_dir, "nuttx", "patches")),
-    ]
-    if ws.app_dir:
-        nuttx_layers.append((
-            "app patch", os.path.join(ws.app_dir, "patches", "nuttx")))
-    nuttx_src = _shared_patched_tree(
-        ws, os.path.join(ws.ws_dl_dir, "nuttx"), nuttx_layers,
-        log_file=log_file)
-    apps_src = _shared_patched_tree(
-        ws, os.path.join(ws.ws_dl_dir, "nuttx-apps"),
-        [("global patch",
-          os.path.join(ws.ove_dir, "config", "patches", "nuttx-apps"))],
-        log_file=log_file)
-    for name, download in (("nuttx", "nuttx"), ("nuttx-apps", "nuttx-apps")):
+    from . import dev_tree, nuttx as nuttx_dev
+
+    if nuttx_dev.is_dev_mode(ws.ove_dir):
+        nuttx_src = nuttx_dev.ensure_dev_branch(ws)
+    else:
+        nuttx_download = nuttx_dev.pinned_nuttx_dir(ws)
+        nuttx_layers = dev_tree.patch_layers_for(
+            ws.ove_dir, nuttx_dev.KERNEL_SPEC,
+            board_name=ws.board_name, board_dir=ws.board_dir,
+            app_dir=ws.app_dir)
+        nuttx_src = _shared_patched_tree(
+            ws, nuttx_download, nuttx_layers, log_file=log_file)
+        _drop_legacy_source_copy(ws, "nuttx", os.path.realpath(nuttx_download))
+
+    if nuttx_dev.is_apps_dev_mode(ws.ove_dir):
+        apps_src = nuttx_dev.ensure_apps_dev_branch(ws)
+    else:
+        apps_download = nuttx_dev.pinned_apps_dir(ws)
+        apps_layers = dev_tree.patch_layers_for(
+            ws.ove_dir, nuttx_dev.APPS_SPEC,
+            board_name=ws.board_name, board_dir=ws.board_dir,
+            app_dir=ws.app_dir)
+        apps_src = _shared_patched_tree(
+            ws, apps_download, apps_layers, log_file=log_file)
         _drop_legacy_source_copy(
-            ws, name, os.path.realpath(os.path.join(ws.ws_dl_dir, download)))
+            ws, "nuttx-apps", os.path.realpath(apps_download))
 
     app_dir = _nuttx_app_dir(ws)
     if os.path.exists(app_dir):
@@ -760,23 +788,35 @@ def _setup_nuttx_build_tree(ws, env, log_file=None):
     return nuttx_src, apps_src
 
 
-def _drop_stale_cmake_cache(build_dir, source_dir):
-    """Remove a CMake build directory configured for another source tree.
+def _drop_stale_cmake_cache(build_dir, source_dir, *, apps_dir=None):
+    """Remove a CMake build directory configured for another source or apps tree.
 
     CMake refuses to reuse a build directory whose cache names a different
-    source directory, as after a move to a shared source tree.
+    source directory, and NuttX caches NUTTX_APPS_DIR across configures.
     """
     cache = os.path.join(build_dir, "CMakeCache.txt")
     if not os.path.isfile(cache):
         return
+    cached_source = None
+    cached_apps = None
     with open(cache, errors="replace") as f:
         for line in f:
             if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
-                cached = line.split("=", 1)[1].strip()
-                if os.path.realpath(cached) != os.path.realpath(source_dir):
-                    logger.info("Source tree moved; reconfiguring %s", build_dir)
-                    shutil.rmtree(build_dir)
-                return
+                cached_source = line.split("=", 1)[1].strip()
+            elif line.startswith("NUTTX_APPS_DIR:") and "=" in line:
+                cached_apps = line.split("=", 1)[1].strip()
+    source_changed = (
+        cached_source
+        and os.path.realpath(cached_source) != os.path.realpath(source_dir)
+    )
+    apps_changed = (
+        apps_dir
+        and cached_apps
+        and os.path.realpath(cached_apps) != os.path.realpath(apps_dir)
+    )
+    if source_changed or apps_changed:
+        logger.info("Source tree moved; reconfiguring %s", build_dir)
+        shutil.rmtree(build_dir)
 
 
 def _nuttx_cmake_configure_args(cmake, ws, nuttx_src, apps_src, board_cfg,
@@ -862,7 +902,7 @@ def build_nuttx(ws):
     nuttx_src, apps_src = _setup_nuttx_build_tree(ws, env,
                                                    log_file=ws.build_log)
     cmake_build = os.path.join(ws.build_dir, "nuttx-cmake")
-    _drop_stale_cmake_cache(cmake_build, nuttx_src)
+    _drop_stale_cmake_cache(cmake_build, nuttx_src, apps_dir=apps_src)
     os.makedirs(cmake_build, exist_ok=True)
 
     # NuttX board config mapping (e.g. "mps2-an500:nsh")

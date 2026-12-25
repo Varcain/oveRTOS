@@ -165,6 +165,25 @@ def main():
                    help="Pin latest upstream commit in manifest.yaml, export "
                         "unpushed commits as patches, and switch dev mode off")
 
+    # ── nuttx ──────────────────────────────────────────────────────────
+    p = sub.add_parser("nuttx",
+                       help="Switch between pinned NuttX (manifest.yaml) and "
+                            "editable dev copies in output/dev/nuttx/ and "
+                            "output/dev/nuttx-apps/ (--modify)")
+    p.add_argument("--apps", action="store_true",
+                   help="Operate on nuttx-apps instead of the NuttX kernel")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--modify", action="store_true",
+                   help="Prepare output/dev/nuttx/ (or nuttx-apps/ with "
+                        "--apps) with layered patch branches (ove/global, "
+                        "ove/board/<board>, ove/app/...) and switch dev mode on")
+    g.add_argument("--reset", action="store_true",
+                   help="Build from pinned NuttX again (keeps "
+                        "output/dev/nuttx/ or nuttx-apps/)")
+    g.add_argument("--finish", action="store_true",
+                   help="Pin latest upstream commit in manifest.yaml, export "
+                        "unpushed commits as patches, and switch dev mode off")
+
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs
     _add_allconfigs(sub)
@@ -238,7 +257,7 @@ def main():
                    help="Clean all workspaces (output/, preserving output/dev/)")
     p.add_argument("--sources", action="store_true",
                    help="Remove shared patched RTOS source trees no workspace "
-                        "under output/ uses, and Buildroot/LXP/Zephyr "
+                        "under output/ uses, and Buildroot/LXP/Zephyr/NuttX "
                         "checkouts of other pins")
     p.add_argument("--dist", action="store_true",
                    help="Full reset (output/ except output/dev/, dl/, .venv, "
@@ -454,6 +473,10 @@ def _dispatch(parser, args):
         from .zephyr import cmd_zephyr
         cmd_zephyr(args)
 
+    elif args.command == "nuttx":
+        from .nuttx import cmd_nuttx
+        cmd_nuttx(args)
+
     elif args.command == "allconfigs":
         from .allconfigs import cmd_allconfigs
         cmd_allconfigs(args)
@@ -577,6 +600,7 @@ def _cmd_clean(args):
         logger.info(f"Removed {removed} unused shared source tree(s)")
         from .download import (discard_old_buildroot_trees,
                                discard_old_lxp_trees,
+                               discard_old_nuttx_trees,
                                discard_old_zephyr_trees)
         removed = discard_old_buildroot_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} old Buildroot tree(s)")
@@ -584,6 +608,8 @@ def _cmd_clean(args):
         logger.info(f"Removed {removed} old LXP tree(s)")
         removed = discard_old_zephyr_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} old Zephyr workspace(s)")
+        removed = discard_old_nuttx_trees(ws.ove_dir, ws.dl_dir)
+        logger.info(f"Removed {removed} old NuttX tree(s)")
 
     else:
         # Shared patched source trees stay: other workspaces may use them

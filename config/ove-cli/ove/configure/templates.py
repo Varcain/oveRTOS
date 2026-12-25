@@ -165,7 +165,12 @@ def generate_configs(ws):
                     cxx_dirs.append(d)
             config["_GCC_BUILTIN_INC"] = builtin
             config["_GCC_CXX_DIRS"] = cxx_dirs
-            nuttx_src = os.path.join(ws.ws_dl_dir, "nuttx")
+            from .. import nuttx as nuttx_dev
+            nuttx_src = (
+                nuttx_dev.nuttx_dir(ws.ove_dir)
+                if nuttx_dev.is_dev_mode(ws.ove_dir)
+                else nuttx_dev.pinned_nuttx_dir(ws)
+            )
             config["_NUTTX_INC"] = os.path.join(nuttx_src, "include")
             libm = glob.glob(os.path.join(
                 nuttx_src, "libs", "libm", "*", "include"))

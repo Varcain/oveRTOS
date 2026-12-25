@@ -7,7 +7,7 @@
 """Shared layered dev-tree engine for editable external dependencies.
 
 Provides the uniform ``--modify`` / ``--reset`` / ``--finish`` workflow across
-Zephyr, LXP, and Buildroot:
+Zephyr, NuttX, LXP, and Buildroot:
 
 - Editable git checkouts live under ``output/dev/<name>/`` with per-layer
   branches (``ove/global``, ``ove/board/<board>``,
@@ -57,6 +57,8 @@ class DevSpec:
     board_patch_subpath: tuple[str, ...] = ()
     app_patch_subpath: tuple[str, ...] = ()
     ws_matches: Callable[[Any], bool] | None = None
+    tag_pattern: str = r"v\d+(?:\.\d+)*"
+    cli_cmd: str | None = None
     init_dev: Callable[[str, str, str | None, str], None] | None = None
     on_reuse_dev: Callable[[str], None] | None = None
     pre_finish_check: Callable[[str], None] | None = None
@@ -77,6 +79,11 @@ class PatchStack:
 # ---------------------------------------------------------------------------
 # Paths & state
 # ---------------------------------------------------------------------------
+
+
+def cli_cmd(spec: DevSpec):
+    """CLI command prefix for *spec* (e.g. ``ove nuttx --apps``)."""
+    return spec.cli_cmd or f"ove {spec.name}"
 
 
 def switch_path(ove_dir, spec: DevSpec):
@@ -137,7 +144,7 @@ def require_repo(ove_dir, spec: DevSpec, manifest=None, *, quiet=False):
     dev = is_dev_mode(ove_dir, spec)
     src = active_repo(ove_dir, spec, manifest=manifest)
     if not os.path.isdir(src):
-        hint = (f"run 'ove {spec.name} --modify' (or --reset)" if dev
+        hint = (f"run '{cli_cmd(spec)} --modify' (or --reset)" if dev
                 else "run 'ove download'")
         logger.error(f"{src} not found: {hint}")
         sys.exit(1)
@@ -459,7 +466,7 @@ def _apply_patch_commit(repo, patch_path):
     """Apply *patch_path* to *repo* and commit it."""
     _git(repo, "apply", "--index", patch_path)
     msg = _parse_patch_message(patch_path)
-    _git(repo, *_git_user_config_args(repo), "commit", "-q", "-m", msg)
+    _git(repo, *_git_user_config_args(repo), "commit", "--no-verify", "-q", "-m", msg)
 
 
 def _rm_path(path):
@@ -522,7 +529,7 @@ def _load_state(ove_dir, spec: DevSpec):
     for k, v in branches.items():
         if not isinstance(k, str) or not isinstance(v, dict):
             return None
-        if not isinstance(v.get("patch_dir"), str):
+        if not isinstance(v.get("patch_dir"), str) or not v["patch_dir"]:
             return None
         if v.get("initial_tip") is not None and not isinstance(v.get("initial_tip"), str):
             return None
@@ -597,6 +604,7 @@ def _default_seed_pinned(ove_dir, dl_dir, root, new_pin, upstream_sha,
 def _create_stack_branch(ove_dir, repo, stack: PatchStack, base_sha, state):
     """Create *stack.branch* from its parent (or *base_sha*) and apply its patches."""
     prev = _current_branch(repo)
+    prev_head = _git_out(repo, "rev-parse", "HEAD")
     start = stack.parent if stack.parent else base_sha
     _git(repo, "checkout", "-q", "--detach", start)
     try:
@@ -604,8 +612,11 @@ def _create_stack_branch(ove_dir, repo, stack: PatchStack, base_sha, state):
             _apply_patch_commit(repo, patch)
         _git(repo, "checkout", "-q", "-B", stack.branch)
     except BaseException:
+        _git(repo, "reset", "--hard", "-q", check=False)
         if prev and _branch_exists(repo, prev):
             _git(repo, "checkout", "-q", "-f", prev, check=False)
+        elif prev_head and _commit_exists(repo, prev_head):
+            _git(repo, "checkout", "-q", "-f", "--detach", prev_head, check=False)
         raise
     tip = _git_out(repo, "rev-parse", "HEAD")
     state["branches"][stack.branch] = {
@@ -626,7 +637,7 @@ def _populate_branches(ove_dir, spec: DevSpec, repo, base_sha, stacks):
     state = {"base_commit": base_sha, "branches": {}}
     for stack in stacks:
         _create_stack_branch(ove_dir, repo, stack, base_sha, state)
-    _save_state(ove_dir, spec, state)
+        _save_state(ove_dir, spec, state)
     return state
 
 
@@ -703,7 +714,7 @@ def _switch_to_stack(ove_dir, spec: DevSpec, repo, target_stack: PatchStack,
         for s in _stack_chain(ove_dir, spec, target_stack, board_dir=board_dir):
             if not _branch_exists(repo, s.branch):
                 _create_stack_branch(ove_dir, repo, s, base_sha, state)
-        _save_state(ove_dir, spec, state)
+                _save_state(ove_dir, spec, state)
         if _current_branch(repo) != target_stack.branch:
             _git(repo, "checkout", "-q", target_stack.branch)
     else:
@@ -719,7 +730,7 @@ def ensure_dev_branch(ws, spec: DevSpec, *, quiet=False):
     repo = dev_repo(ws.ove_dir, spec)
     if not os.path.isdir(repo):
         logger.error(
-            f"{repo} not found: run 'ove {spec.name} --modify' (or --reset)")
+            f"{repo} not found: run '{cli_cmd(spec)} --modify' (or --reset)")
         sys.exit(1)
     if not quiet:
         logger.info(f"{spec.display_name} dev mode: building from {repo}")
@@ -866,7 +877,8 @@ def reset(ws, spec: DevSpec):
 # ---------------------------------------------------------------------------
 
 
-def _query_upstream_refs(repo, branch, pin_sha):
+def _query_upstream_refs(repo, branch, pin_sha, *,
+                         tag_pattern=r"v\d+(?:\.\d+)*"):
     """Query remote origin once and return ``(existing_commits, tag_for_sha)``.
 
     Online: trusts only *pin_sha*, live FETCH_HEAD (if *branch* fetched), and
@@ -911,7 +923,7 @@ def _query_upstream_refs(repo, branch, pin_sha):
                     raw_tags[tag] = sha
 
         def _tag_sort_key(tag):
-            return (0 if re.fullmatch(r"v\d+(?:\.\d+)*", tag) else 1, len(tag), tag)
+            return (0 if re.fullmatch(tag_pattern, tag) else 1, len(tag), tag)
 
         for tag in sorted(peeled_tags, key=_tag_sort_key):
             sha = peeled_tags[tag]
@@ -959,7 +971,8 @@ def _query_upstream_refs(repo, branch, pin_sha):
     return existing, tag_for_sha
 
 
-def _find_upstream_base(repo, tip_ref, branch, pin, pin_sha, upstream_refs=None):
+def _find_upstream_base(repo, tip_ref, branch, pin, pin_sha, upstream_refs=None,
+                        *, tag_pattern=r"v\d+(?:\.\d+)*"):
     """Find the newest commit on *tip_ref* that also exists in remote origin.
 
     Returns ``(commit_sha, pin_value)`` where ``pin_value`` keeps *pin* if
@@ -967,7 +980,8 @@ def _find_upstream_base(repo, tip_ref, branch, pin, pin_sha, upstream_refs=None)
     or falls back to the 40-char commit SHA.
     """
     if upstream_refs is None:
-        candidates, tag_for_sha = _query_upstream_refs(repo, branch, pin_sha)
+        candidates, tag_for_sha = _query_upstream_refs(
+            repo, branch, pin_sha, tag_pattern=tag_pattern)
     else:
         candidates, tag_for_sha = upstream_refs
 
@@ -1067,7 +1081,7 @@ def _validate_linear_nonempty_range(repo, spec: DevSpec, branch, base_rev, tip_r
         logger.error(
             f"Branch '{branch}' contains merge commit(s) ({merges[0][:8]}) in "
             f"{base_rev[:8]}..{tip_rev[:8]}; rebase onto a linear history before "
-            f"running 'ove {spec.name} --finish'.")
+            f"running '{cli_cmd(spec)} --finish'.")
         sys.exit(1)
 
     lines = _git_out(repo, "log", "--reverse", "--format=%H %T %P",
@@ -1085,12 +1099,12 @@ def _validate_linear_nonempty_range(repo, spec: DevSpec, branch, base_rev, tip_r
             if c_tree == p_tree:
                 logger.error(
                     f"Branch '{branch}' contains empty commit {c_sha[:8]}; "
-                    f"drop empty commits before running 'ove {spec.name} --finish'.")
+                    f"drop empty commits before running '{cli_cmd(spec)} --finish'.")
                 sys.exit(1)
         elif c_tree == _EMPTY_TREE_SHA:
             logger.error(
                 f"Branch '{branch}' contains empty commit {c_sha[:8]}; "
-                f"drop empty commits before running 'ove {spec.name} --finish'.")
+                f"drop empty commits before running '{cli_cmd(spec)} --finish'.")
             sys.exit(1)
         trees[c_sha] = c_tree
 
@@ -1134,7 +1148,7 @@ def finish(ws, spec: DevSpec):
     if not os.path.isdir(repo):
         logger.error(
             f"No {spec.display_name} dev copy in {repo}; "
-            f"run 'ove {spec.name} --modify'")
+            f"run '{cli_cmd(spec)} --modify'")
         sys.exit(1)
     _verify_git_repo(repo)
 
@@ -1195,7 +1209,8 @@ def finish(ws, spec: DevSpec):
             break
 
     root_branch = _GLOBAL_BRANCH if _GLOBAL_BRANCH in ordered else ordered[0]
-    upstream_refs = _query_upstream_refs(repo, branch, pin_sha)
+    upstream_refs = _query_upstream_refs(
+        repo, branch, pin_sha, tag_pattern=spec.tag_pattern)
     upstream_sha, new_pin = _find_upstream_base(
         repo, root_branch, branch, pin, pin_sha, upstream_refs=upstream_refs)
     if cur != root_branch:
@@ -1249,7 +1264,7 @@ def finish(ws, spec: DevSpec):
                         logger.error(
                             f"Branch '{b}' requires ancestor branch '{anc}', "
                             f"which is missing from {repo}. Restore or recreate "
-                            f"'{anc}' before running 'ove {spec.name} --finish'.")
+                            f"'{anc}' before running '{cli_cmd(spec)} --finish'.")
                         sys.exit(1)
                     if not _is_ancestor(repo, tips[anc], tip):
                         logger.error(
@@ -1276,7 +1291,7 @@ def finish(ws, spec: DevSpec):
         logger.error(
             f"Nothing to finish: no upstream advance beyond {pin} and no "
             f"modified patch branches in {repo}; commit changes or run "
-            f"'ove {spec.name} --reset'")
+            f"'{cli_cmd(spec)} --reset'")
         sys.exit(1)
 
     seen_pdirs = {}
@@ -1389,7 +1404,7 @@ def finish(ws, spec: DevSpec):
     print(f"{spec.display_name} dev mode is off.")
 
 
-def print_status(ws, spec: DevSpec):
+def print_status(ws, spec: DevSpec, *, show_hint=True):
     """Print the active mode, path, pin, and dev branch status for *spec*."""
     dev = is_dev_mode(ws.ove_dir, spec)
     manifest = load_manifest(ws.ove_dir)
@@ -1404,4 +1419,5 @@ def print_status(ws, spec: DevSpec):
         dirty = _dirty_files(src)
         state_str = f" ({len(dirty)} uncommitted)" if dirty else " (clean)"
         print(f"  branch: {cur}{state_str}")
-    print(f"Use 'ove {spec.name} --modify', '--reset', or '--finish'.")
+    if show_hint:
+        print(f"Use '{cli_cmd(spec)} --modify', '--reset', or '--finish'.")

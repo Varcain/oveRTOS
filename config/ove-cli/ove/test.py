@@ -2090,9 +2090,7 @@ def test_i2c_retirement_nuttx(ove_dir, output_dir):
     for mode in ("heap", "zeroheap", "debug-zeroheap"):
         base = os.path.join(output_dir, "tests", "i2c_async_nuttx_qemu_" + mode)
         apps = os.path.join(base, "nuttx-apps")
-        if not os.path.isdir(apps):
-            shutil.copytree(applications, apps, symlinks=True)
-        _nuttx_register_test_app(ove_dir, apps, "i2c-retirement-nuttx")
+        _nuttx_stage_test_apps(ove_dir, applications, apps, "i2c-retirement-nuttx")
         overlays = [os.path.join(ove_dir, "tests", "sim", "nuttx-qemu", "nuttx_test_defconfig"),
                     os.path.join(fixture, "retirement_defconfig")]
         if mode == "debug-zeroheap":
@@ -2121,9 +2119,7 @@ def test_qemu_nuttx_zh_realloc(ove_dir, output_dir):
     fixture = os.path.join(ove_dir, "tests", "sim", "nuttx-zh-realloc")
     base = os.path.join(output_dir, "tests", "qemu_nuttx_zh_realloc")
     apps = os.path.join(base, "nuttx-apps")
-    if not os.path.isdir(apps):
-        shutil.copytree(applications, apps, symlinks=True)
-    _nuttx_register_test_app(ove_dir, apps, "nuttx-zh-realloc")
+    _nuttx_stage_test_apps(ove_dir, applications, apps, "nuttx-zh-realloc")
     qemu_tests = os.path.join(ove_dir, "tests", "sim", "nuttx-qemu")
     build = os.path.join(base, "build")
     toolchain = _ensure_arm_toolchain(ove_dir)
@@ -2235,9 +2231,7 @@ def test_spi_retirement_nuttx(ove_dir, output_dir):
     for mode in ("heap", "zeroheap", "debug-zeroheap"):
         base = os.path.join(output_dir, "tests", "spi_async_nuttx_qemu_" + mode)
         apps = os.path.join(base, "nuttx-apps")
-        if not os.path.isdir(apps):
-            shutil.copytree(applications, apps, symlinks=True)
-        _nuttx_register_test_app(ove_dir, apps, "spi-retirement-nuttx")
+        _nuttx_stage_test_apps(ove_dir, applications, apps, "spi-retirement-nuttx")
         overlays = [os.path.join(ove_dir, "tests", "sim", "nuttx-qemu", "nuttx_test_defconfig"),
                     os.path.join(fixture, "retirement_defconfig")]
         if mode == "debug-zeroheap":
@@ -2632,35 +2626,46 @@ def _lcov_filter_ove_sources(lcov, raw, filtered, ove_dir, *,
 
 
 def _nuttx_fetch_sources(ove_dir):
-    """Fetch the manifest-pinned NuttX kernel + apps + CMocka into dl/.
+    """Resolve NuttX kernel + apps + CMocka (dev trees or manifest pins).
 
-    Returns (nuttx_src, apps_dl, cmocka_dl) — absolute paths to the cached
-    upstream trees. Test builds apply the global kernel patches in a shared
-    source tree. Callers copy the pristine apps tree into a per-variant build
-    dir to register external/ove_test/ without cross-variant interference."""
-    import hashlib
+    Returns (nuttx_src, apps_dl, cmocka_dl) — absolute paths to the active
+    trees. Test builds apply global kernel patches in a shared source tree
+    when pinned (or compile directly from the active dev tree in dev mode).
+    Callers stage apps into a per-variant build dir via
+    _nuttx_stage_test_apps() to register external/ove_test/ without
+    cross-variant interference."""
+    from . import nuttx as nuttx_dev
+    from .download import _git_fetch_rev
+
     dl_dir = os.path.join(ove_dir, "dl")
+    os.makedirs(dl_dir, exist_ok=True)
     manifest = load_manifest(ove_dir)
-    tag = get_component(manifest, "rtos", "nuttx", "kernel", "version")
-    nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
-    apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
-    tag_hash = hashlib.sha256(tag.encode()).hexdigest()[:8]
 
-    nuttx_hash = os.path.join(dl_dir, f"nuttx-{tag_hash}")
-    if not os.path.isdir(nuttx_hash):
-        logger.debug(f"Cloning NuttX {tag}...")
-        run(["git", "clone", "--depth", "1", "-b", tag, nuttx_url,
-             nuttx_hash])
-    nuttx_link = os.path.join(dl_dir, "nuttx")
-    atomic_symlink(nuttx_hash, nuttx_link)
+    if nuttx_dev.is_dev_mode(ove_dir):
+        nuttx_src = nuttx_dev.require_nuttx(ove_dir)
+    else:
+        kernel_rev = get_component(manifest, "rtos", "nuttx", "kernel", "version")
+        nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
+        kernel_hash = hashlib.sha256(kernel_rev.encode()).hexdigest()[:8]
+        nuttx_src = os.path.join(dl_dir, f"nuttx-{kernel_hash}")
+        if not os.path.isdir(nuttx_src):
+            logger.debug(f"Fetching NuttX {kernel_rev}...")
+            if not _git_fetch_rev(nuttx_url, kernel_rev, nuttx_src, "NuttX"):
+                sys.exit(1)
+        atomic_symlink(nuttx_src, os.path.join(dl_dir, "nuttx"))
 
-    apps_hash = os.path.join(dl_dir, f"nuttx-apps-{tag_hash}")
-    if not os.path.isdir(apps_hash):
-        logger.debug(f"Cloning NuttX apps {tag}...")
-        run(["git", "clone", "--depth", "1", "-b", tag, apps_url,
-             apps_hash])
-    apps_link = os.path.join(dl_dir, "nuttx-apps")
-    atomic_symlink(apps_hash, apps_link)
+    if nuttx_dev.is_apps_dev_mode(ove_dir):
+        apps_src = nuttx_dev.require_apps(ove_dir)
+    else:
+        apps_rev = get_component(manifest, "rtos", "nuttx", "apps", "version")
+        apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
+        apps_hash = hashlib.sha256(apps_rev.encode()).hexdigest()[:8]
+        apps_src = os.path.join(dl_dir, f"nuttx-apps-{apps_hash}")
+        if not os.path.isdir(apps_src):
+            logger.debug(f"Fetching NuttX apps {apps_rev}...")
+            if not _git_fetch_rev(apps_url, apps_rev, apps_src, "NuttX apps"):
+                sys.exit(1)
+        atomic_symlink(apps_src, os.path.join(dl_dir, "nuttx-apps"))
 
     cmocka_dl = os.path.join(dl_dir, "cmocka")
     if not os.path.isdir(cmocka_dl):
@@ -2668,7 +2673,57 @@ def _nuttx_fetch_sources(ove_dir):
         run(["git", "clone", "--depth", "1", "-b", "cmocka-1.1.7",
              "https://gitlab.com/cmocka/cmocka.git", cmocka_dl])
 
-    return nuttx_hash, apps_hash, cmocka_dl
+    return nuttx_src, apps_src, cmocka_dl
+
+
+def _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, app_subdir):
+    """Stage nuttx-apps into *apps_build* and register the test app.
+
+    In nuttx-apps dev mode, refresh *apps_build* from *apps_dl* (ignoring
+    ``.git`` and using ``shutil.copy`` so mtimes advance even on reverts) so
+    uncommitted edits in ``output/dev/nuttx-apps/`` take effect immediately.
+    In pinned mode, apply ``config/patches/nuttx-apps/`` via a shared patched
+    worktree when present and copy fresh whenever the resolved source changes
+    (e.g. toggling dev <-> pinned, advancing pin, or editing patches).
+    """
+    from . import dev_tree, nuttx as nuttx_dev
+    from .build import _shared_patched_tree
+
+    marker = os.path.join(apps_build, ".ove-apps-source")
+    if nuttx_dev.is_apps_dev_mode(ove_dir):
+        source_key = f"dev:{os.path.realpath(apps_dl)}"
+        if os.path.isdir(apps_build):
+            shutil.rmtree(apps_build)
+        shutil.copytree(apps_dl, apps_build, symlinks=True,
+                        ignore=shutil.ignore_patterns(".git"),
+                        copy_function=shutil.copy)
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(source_key + "\n")
+    else:
+        apps_src = apps_dl
+        layers = [("global patch",
+                   os.path.join(ove_dir, "config", "patches", "nuttx-apps"))]
+        if (dev_tree._patch_files(layers[0][1])
+                and os.path.exists(os.path.join(os.path.realpath(apps_dl), ".git"))):
+            source_record = SimpleNamespace(
+                build_dir=os.path.dirname(os.path.abspath(apps_build)))
+            apps_src = _shared_patched_tree(source_record, apps_dl, layers)
+        source_key = f"pinned:{os.path.realpath(apps_src)}"
+        recorded = None
+        if os.path.isfile(marker):
+            with open(marker, encoding="utf-8") as f:
+                recorded = f.read().strip()
+        if not os.path.isdir(apps_build) or recorded != source_key:
+            if os.path.isdir(apps_build):
+                shutil.rmtree(apps_build)
+            logger.debug("Copying NuttX apps to build tree...")
+            shutil.copytree(
+                apps_src, apps_build, symlinks=True,
+                ignore=shutil.ignore_patterns(".git", ".ove_patch_state.json"),
+                copy_function=shutil.copy)
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write(source_key + "\n")
+    _nuttx_register_test_app(ove_dir, apps_build, app_subdir)
 
 
 def _nuttx_register_test_app(ove_dir, apps_build, app_subdir):
@@ -2705,15 +2760,39 @@ def _nuttx_cmake_build(ove_dir, *, nuttx_src, apps_build, build_dir,
          the kernel + libapps build.
 
     Build artifacts live under build_dir."""
+    from . import nuttx as nuttx_dev
     from .build import (_shared_patched_tree,
                         _check_source_trees_unchanged)
 
+    kernel_dev = nuttx_dev.is_dev_mode(ove_dir)
+    apps_dev = nuttx_dev.is_apps_dev_mode(ove_dir)
     # Keep the record beside the generated CMake directory: a source-key
     # change removes that directory, while copied test apps stay intact.
     source_record = SimpleNamespace(build_dir=os.path.dirname(os.path.abspath(build_dir)))
-    nuttx_src = _shared_patched_tree(source_record, nuttx_src, [
-        ("global patch", os.path.join(ove_dir, "config", "patches", "nuttx"))])
-    _drop_stale_cmake_cache(build_dir, nuttx_src)
+    if not kernel_dev:
+        nuttx_src = _shared_patched_tree(source_record, nuttx_src, [
+            ("global patch", os.path.join(ove_dir, "config", "patches", "nuttx"))])
+    _drop_stale_cmake_cache(build_dir, nuttx_src, apps_dir=apps_build)
+
+    apps_marker = os.path.join(apps_build, ".ove-apps-source")
+    build_apps_marker = os.path.join(build_dir, ".ove-apps-source")
+    apps_source = None
+    if os.path.isfile(apps_marker):
+        with open(apps_marker, encoding="utf-8") as f:
+            apps_source = f.read().strip()
+    if apps_source is not None and os.path.isdir(build_dir):
+        recorded_apps = None
+        if os.path.isfile(build_apps_marker):
+            with open(build_apps_marker, encoding="utf-8") as f:
+                recorded_apps = f.read().strip()
+        if recorded_apps != apps_source:
+            logger.info("NuttX apps source changed; reconfiguring %s", build_dir)
+            shutil.rmtree(build_dir)
+
+    if apps_dev:
+        apps_kconfig = os.path.join(build_dir, "nuttx-apps", "Kconfig")
+        if os.path.isfile(apps_kconfig):
+            os.unlink(apps_kconfig)
 
     # The venv goes on top of extra_env's PATH (the cross toolchain's), so NuttX's
     # find_program(olddefconfig) finds kconfiglib without an activated venv.
@@ -2772,7 +2851,12 @@ def _nuttx_cmake_build(ove_dir, *, nuttx_src, apps_build, build_dir,
     run(["cmake", "-S", nuttx_src, "-B", build_dir,
          "--no-warn-unused-cli"], env=env)
     run(["cmake", "--build", build_dir, "-j", str(nproc())], env=env)
-    _check_source_trees_unchanged(source_record)
+    if apps_source is not None:
+        os.makedirs(build_dir, exist_ok=True)
+        with open(build_apps_marker, "w", encoding="utf-8") as f:
+            f.write(apps_source + "\n")
+    if not kernel_dev:
+        _check_source_trees_unchanged(source_record)
 
 
 def _run_nuttx_sim(ove_dir, output_dir, *, build_subdir, label, overlay=None, env=None):
@@ -2786,10 +2870,7 @@ def _run_nuttx_sim(ove_dir, output_dir, *, build_subdir, label, overlay=None, en
     os.makedirs(build_base, exist_ok=True)
 
     nuttx_src, apps_dl, _ = _nuttx_fetch_sources(ove_dir)
-    if not os.path.isdir(apps_build):
-        logger.debug("Copying NuttX apps to build tree...")
-        shutil.copytree(apps_dl, apps_build, symlinks=True)
-    _nuttx_register_test_app(ove_dir, apps_build, "nuttx-qemu")
+    _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, "nuttx-qemu")
 
     fixture = os.path.join(ove_dir, "tests", "sim", "nuttx")
     overlays = [os.path.join(fixture, "nuttx_sim_defconfig")]
@@ -2885,9 +2966,7 @@ def test_nuttx_startup(ove_dir, output_dir):
     for zero in (False, True):
         base = os.path.join(output_dir, "tests", "nuttx_startup_qemu" + ("_zero" if zero else ""))
         apps = os.path.join(base, "nuttx-apps")
-        if not os.path.isdir(apps):
-            shutil.copytree(applications, apps, symlinks=True)
-        _nuttx_register_test_app(ove_dir, apps, "nuttx-startup")
+        _nuttx_stage_test_apps(ove_dir, applications, apps, "nuttx-startup")
         build = os.path.join(base, "build")
         _nuttx_cmake_build(
             ove_dir, nuttx_src=kernel, apps_build=apps, build_dir=build,
@@ -3172,9 +3251,7 @@ def _build_renode_stm32f746_nuttx(ove_dir, output_dir, *, label, zero_heap=False
     os.makedirs(build_base, exist_ok=True)
 
     nuttx_src, apps_dl, _ = _nuttx_fetch_sources(ove_dir)
-    if not os.path.isdir(apps_build):
-        shutil.copytree(apps_dl, apps_build, symlinks=True)
-    _nuttx_register_test_app(ove_dir, apps_build, "renode-stm32f746-nuttx")
+    _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, "renode-stm32f746-nuttx")
 
     extra_env = {
         "PATH": os.path.join(tc_dir, "bin") + os.pathsep + os.environ["PATH"],
@@ -3535,10 +3612,7 @@ def _run_nuttx_qemu(ove_dir, output_dir, *, label, zero_heap=False,
     os.makedirs(build_base, exist_ok=True)
 
     nuttx_src, apps_dl, _ = _nuttx_fetch_sources(ove_dir)
-    if not os.path.isdir(apps_build):
-        logger.debug("Copying NuttX apps to build tree...")
-        shutil.copytree(apps_dl, apps_build, symlinks=True)
-    _nuttx_register_test_app(ove_dir, apps_build, "nuttx-qemu")
+    _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, "nuttx-qemu")
 
     # arm-none-eabi-gcc must be discoverable for CMake's compiler probe.
     extra_env = {

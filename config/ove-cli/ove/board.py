@@ -16,21 +16,31 @@ from .workspace import Workspace, find_ove_dir
 
 
 def _find_nuttx_base(ove_dir, ws):
-    """Find the NuttX source tree, searching workspace dl then shared dl/.
+    """Find the NuttX source tree (dev copy, manifest-pinned, or legacy dl/).
 
     Returns the path if found, or None.
     """
-    # 1. Active workspace dl/
+    from . import nuttx as nuttx_dev
+
+    if nuttx_dev.is_dev_mode(ove_dir):
+        return nuttx_dev.require_nuttx(ove_dir)
+
+    # 1. Manifest-pinned dl/nuttx-<hash>
+    pinned = nuttx_dev.pinned_nuttx_dir(ws)
+    if os.path.isdir(pinned):
+        return pinned
+
+    # 2. Active workspace dl/
     candidate = os.path.join(ws.ws_dl_dir, "nuttx")
     if os.path.isdir(candidate):
         return candidate
 
-    # 2. Shared dl/
+    # 3. Shared dl/
     candidate = os.path.join(ove_dir, "dl", "nuttx")
     if os.path.isdir(candidate):
         return candidate
 
-    # 3. Any other workspace dl/
+    # 4. Any other workspace dl/
     output_dir = os.path.join(ove_dir, "output")
     if os.path.isdir(output_dir):
         for match in sorted(glob.glob(os.path.join(output_dir, "**", "dl", "nuttx"))):

@@ -167,6 +167,16 @@ def _fetch_commit_locked(url, sha, dest, name):
     return True
 
 
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def _git_fetch_rev(url, rev, dest, name):
+    """Fetch a 40-char commit SHA via git_fetch_commit, or clone a tag/branch."""
+    if isinstance(rev, str) and _SHA40_RE.fullmatch(rev):
+        return git_fetch_commit(url, rev, dest, name)
+    return git_clone(url, rev, dest, name)
+
+
 def extract_tarball(tarball_path, dest_dir, name):
     """Extract a tarball to dest_dir."""
     if not os.path.isfile(tarball_path):
@@ -413,6 +423,15 @@ def discard_old_zephyr_trees(ove_dir, dl_dir):
     return _discard_old_pinned_trees(dl_dir, "zephyr-workspace", rev)
 
 
+def discard_old_nuttx_trees(ove_dir, dl_dir):
+    """Remove NuttX kernel and apps checkouts of pins other than the manifest's."""
+    manifest = load_manifest(ove_dir)
+    kernel_rev = get_component(manifest, "rtos", "nuttx", "kernel", "version")
+    apps_rev = get_component(manifest, "rtos", "nuttx", "apps", "version")
+    return (_discard_old_pinned_trees(dl_dir, "nuttx", kernel_rev)
+            + _discard_old_pinned_trees(dl_dir, "nuttx-apps", apps_rev))
+
+
 def download_lvgl(manifest, dl_dir, ws_dl_dir=None):
     """Download LVGL and link it as dl/lvgl."""
     url = get_component(manifest, "libraries", "lvgl", "url")
@@ -604,30 +623,63 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
     return False
 
 
-def download_nuttx(config, dl_dir, build_dir, ws_dl_dir=None, manifest=None):
+def download_nuttx(config, dl_dir, build_dir, ws_dl_dir=None, manifest=None,
+                   ove_dir=None):
     """Download NuttX kernel, apps, and CMSIS dependencies."""
     ok = True
 
     if get_bool(config, "CONFIG_NUTTX_SOURCE_GIT"):
-        nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
-        nuttx_tag = get_component(
-            manifest, "rtos", "nuttx", "kernel", "version")
-        dest, link, global_link = hashed_dir(dl_dir, "nuttx", nuttx_tag, ws_dl_dir)
-        ok = git_clone(nuttx_url, nuttx_tag, dest, "NuttX") and ok
-        if os.path.isdir(dest):
-            update_symlink(link, dest)
-            if global_link:
-                update_symlink(global_link, dest)
+        from . import nuttx as nuttx_dev
 
-        apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
-        apps_tag = get_component(
-            manifest, "rtos", "nuttx", "apps", "version")
-        dest, link, global_link = hashed_dir(dl_dir, "nuttx-apps", apps_tag, ws_dl_dir)
-        ok = git_clone(apps_url, apps_tag, dest, "NuttX apps") and ok
-        if os.path.isdir(dest):
-            update_symlink(link, dest)
-            if global_link:
-                update_symlink(global_link, dest)
+        kernel_dev = bool(ove_dir and nuttx_dev.is_dev_mode(ove_dir))
+        apps_dev = bool(ove_dir and nuttx_dev.is_apps_dev_mode(ove_dir))
+        if kernel_dev and not os.path.isdir(nuttx_dev.dev_copy(ove_dir)):
+            logger.error(
+                f"NuttX dev mode is enabled but {nuttx_dev.dev_copy(ove_dir)} "
+                "is missing; run 'ove nuttx --modify' (or 'ove nuttx --reset')")
+            return False
+        if apps_dev and not os.path.isdir(nuttx_dev.apps_dev_copy(ove_dir)):
+            logger.error(
+                "NuttX apps dev mode is enabled but "
+                f"{nuttx_dev.apps_dev_copy(ove_dir)} is missing; "
+                "run 'ove nuttx --apps --modify' (or 'ove nuttx --apps --reset')")
+            return False
+
+        if kernel_dev:
+            _note_up_to_date("NuttX (dev mode)")
+        else:
+            nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
+            nuttx_rev = get_component(
+                manifest, "rtos", "nuttx", "kernel", "version")
+            if not nuttx_url or not nuttx_rev:
+                logger.error("nuttx kernel version/url missing from manifest.yaml")
+                ok = False
+            else:
+                dest, link, global_link = hashed_dir(
+                    dl_dir, "nuttx", nuttx_rev, ws_dl_dir)
+                ok = _git_fetch_rev(nuttx_url, nuttx_rev, dest, "NuttX") and ok
+                if os.path.isdir(dest):
+                    update_symlink(link, dest)
+                    if global_link:
+                        update_symlink(global_link, dest)
+
+        if apps_dev:
+            _note_up_to_date("NuttX apps (dev mode)")
+        else:
+            apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
+            apps_rev = get_component(
+                manifest, "rtos", "nuttx", "apps", "version")
+            if not apps_url or not apps_rev:
+                logger.error("nuttx apps version/url missing from manifest.yaml")
+                ok = False
+            else:
+                dest, link, global_link = hashed_dir(
+                    dl_dir, "nuttx-apps", apps_rev, ws_dl_dir)
+                ok = _git_fetch_rev(apps_url, apps_rev, dest, "NuttX apps") and ok
+                if os.path.isdir(dest):
+                    update_symlink(link, dest)
+                    if global_link:
+                        update_symlink(global_link, dest)
 
         cmsis5_url = get_component(manifest, "libraries", "cmsis5", "url")
         cmsis5_tag = get_component(
@@ -1325,7 +1377,8 @@ def download_all(ws):
             lvgl_checked = get_bool(config, "CONFIG_ZEPHYR_SOURCE_WEST")
         elif get_bool(config, "CONFIG_OVE_RTOS_NUTTX"):
             ok = download_nuttx(config, ws.dl_dir, ws.build_dir,
-                                ws.ws_dl_dir, manifest=manifest) and ok
+                                ws.ws_dl_dir, manifest=manifest,
+                                ove_dir=ws.ove_dir) and ok
             lvgl_checked = get_bool(config, "CONFIG_NUTTX_SOURCE_GIT")
 
         # The Linux personality rootfs builds the same way on every RTOS. Its
@@ -1416,7 +1469,8 @@ def cmd_download(args):
         ws.require_config()
         if getattr(args, "quiet", False):
             return
-        from . import buildroot as buildroot_dev, lxp as lxp_dev, zephyr as zephyr_dev
+        from . import (buildroot as buildroot_dev, lxp as lxp_dev,
+                       nuttx as nuttx_dev, zephyr as zephyr_dev)
         wanted = []
         if get_bool(ws.config, "CONFIG_OVE_RTOS_FREERTOS"):
             wanted += ["FreeRTOS-Kernel", "STM32CubeF7", "lvgl"]
@@ -1426,7 +1480,13 @@ def cmd_download(args):
                        else "zephyr-workspace")
             wanted += ["zephyr-sdk", z_label, "lvgl"]
         elif get_bool(ws.config, "CONFIG_OVE_RTOS_NUTTX"):
-            wanted += ["nuttx", "nuttx-apps", "lvgl",
+            n_label = ("nuttx (dev mode)"
+                       if nuttx_dev.is_dev_mode(ws.ove_dir)
+                       else "nuttx")
+            a_label = ("nuttx-apps (dev mode)"
+                       if nuttx_dev.is_apps_dev_mode(ws.ove_dir)
+                       else "nuttx-apps")
+            wanted += [n_label, a_label, "lvgl",
                        "CMSIS_5", "CMSIS-DSP"]
         if get_bool(ws.config, "CONFIG_OVE_INFER"):
             wanted.append("tflite-micro")

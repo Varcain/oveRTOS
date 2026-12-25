@@ -207,11 +207,23 @@ def ensure_rtos_build_tree(ws, rtos, env):
     For Zephyr: verifies west workspace exists.
     """
     if rtos == "nuttx":
-        nuttx_src = os.path.join(ws.ws_dl_dir, "nuttx")
-        if not os.path.isdir(nuttx_src):
-            print("error: NuttX sources not found. "
-                  "Run 'ove download' first.")
-            sys.exit(1)
+        from . import nuttx as nuttx_dev
+        if nuttx_dev.is_dev_mode(ws.ove_dir):
+            nuttx_dev.require_nuttx(ws.ove_dir, quiet=True)
+        else:
+            nuttx_src = nuttx_dev.pinned_nuttx_dir(ws)
+            if not os.path.isdir(nuttx_src):
+                print("error: NuttX sources not found. "
+                      "Run 'ove download' first.")
+                sys.exit(1)
+        if nuttx_dev.is_apps_dev_mode(ws.ove_dir):
+            nuttx_dev.require_apps(ws.ove_dir, quiet=True)
+        else:
+            apps_src = nuttx_dev.pinned_apps_dir(ws)
+            if not os.path.isdir(apps_src):
+                print("error: NuttX apps sources not found. "
+                      "Run 'ove download' first.")
+                sys.exit(1)
         from .build import _setup_nuttx_build_tree
         return _setup_nuttx_build_tree(ws, env)
 
@@ -236,7 +248,7 @@ def _run_nuttx_menuconfig(ws, env):
     cmake_build = os.path.join(ws.build_dir, "nuttx-cmake")
     from .build import (_drop_stale_cmake_cache, _find_cmake,
                         _nuttx_cmake_configure_args, _write_nuttx_defconfig)
-    _drop_stale_cmake_cache(cmake_build, nuttx_src)
+    _drop_stale_cmake_cache(cmake_build, nuttx_src, apps_dir=apps_src)
     os.makedirs(cmake_build, exist_ok=True)
 
     # Resolve NuttX board config

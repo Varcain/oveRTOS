@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 
-from . import buildroot, dev_tree, lxp, venv, zephyr
+from . import buildroot, dev_tree, lxp, nuttx, venv, zephyr
 from .download import qemu_dir
 from .manifest import get_component, load_manifest
 from .workspace import Workspace, find_ove_dir
@@ -268,7 +268,8 @@ def _checks():
         if get_component(manifest, "libraries", "lwip"):
             out.append(_check_manifest_component(
                 ove_dir, "lwip", "lwip-*"))
-        for spec in (zephyr.SPEC, lxp.SPEC, buildroot.SPEC):
+        for spec in (zephyr.SPEC, nuttx.KERNEL_SPEC, nuttx.APPS_SPEC,
+                     lxp.SPEC, buildroot.SPEC):
             if dev_tree.is_dev_mode(ove_dir, spec):
                 copy = dev_tree.dev_repo(ove_dir, spec)
                 if os.path.isdir(copy):
@@ -280,7 +281,8 @@ def _checks():
                         "name": f"dl:{spec.name}",
                         "status": _WARN,
                         "detail": (f"dev mode enabled but {rel} missing — "
-                                   f"run 'ove {spec.name} --modify' (or --reset)"),
+                                   f"run '{dev_tree.cli_cmd(spec)} --modify' "
+                                   "(or --reset)"),
                     })
             elif get_component(manifest, *spec.manifest_path):
                 src = dev_tree.active_repo(ove_dir, spec, manifest=manifest)
