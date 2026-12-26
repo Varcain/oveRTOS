@@ -494,8 +494,25 @@ int ove_socket_send(ove_socket_t sock, const void *data, size_t len, size_t *sen
 	if (!sock || !data)
 		return OVE_ERR_INVALID_PARAM;
 	ssize_t n = zsock_send(sock->fd, data, len, 0);
-	if (n < 0)
-		return zephyr_errno_to_ove(errno);
+	if (n < 0) {
+		int err = errno;
+#if defined(CONFIG_NET_NATIVE_TCP) && !defined(CONFIG_NET_OFFLOADING_SUPPORT)
+		/* Native TCP can exhaust TX fragments before queuing any bytes.
+		 * Let nonblocking callers retry as they do for a full window. */
+		if (err == ENOBUFS) {
+			int type = 0;
+			socklen_t size = sizeof(type);
+			int rc =
+				zsock_getsockopt(sock->fd, SOL_SOCKET, ZSOCK_SO_TYPE, &type, &size);
+			if (rc == 0 && type == SOCK_STREAM) {
+				int flags = zsock_fcntl(sock->fd, ZVFS_F_GETFL, 0);
+				if (flags >= 0 && (flags & ZVFS_O_NONBLOCK))
+					return OVE_ERR_TIMEOUT;
+			}
+		}
+#endif
+		return zephyr_errno_to_ove(err);
+	}
 	if (sent)
 		*sent = (size_t)n;
 	return OVE_OK;
