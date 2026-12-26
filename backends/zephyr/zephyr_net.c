@@ -598,10 +598,25 @@ int ove_net_set_reuseaddr(ove_socket_t sock, int enabled)
 
 int ove_net_tcp_info(ove_socket_t sock, lxp_tcp_info_t *info)
 {
-	/* zsock exposes neither TCP_INFO nor the negotiated MSS. */
+#if defined(CONFIG_NET_NATIVE_TCP) && defined(ZSOCK_TCP_MAXSEG)
+	int mss = 0;
+	socklen_t len = sizeof(mss);
+	if (zsock_getsockopt(sock->fd, NET_IPPROTO_TCP, ZSOCK_TCP_MAXSEG, &mss, &len) == 0) {
+		if (len != sizeof(mss) || mss <= 0)
+			return OVE_ERR_NOT_SUPPORTED;
+		info->snd_mss = (uint32_t)mss;
+		return OVE_OK;
+	}
+	if (errno == ENOTCONN || errno == ENOPROTOOPT || errno == EOPNOTSUPP ||
+	    errno == EPROTONOSUPPORT)
+		return OVE_ERR_NOT_SUPPORTED;
+	int err = zephyr_errno_to_ove(errno);
+	return err == OVE_ERR_NOT_SUPPORTED ? OVE_ERR_IO : err;
+#else
 	(void)sock;
 	(void)info;
 	return OVE_ERR_NOT_SUPPORTED;
+#endif
 }
 
 int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)

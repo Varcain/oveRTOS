@@ -1,0 +1,127 @@
+From 11e242e7c55d3466ccc7d1dcf5b2a57d824efbb5 Mon Sep 17 00:00:00 2001
+From: Kamil Lulko <kamil.lulko@gmail.com>
+Date: Sat, 26 Dec 2026 16:49:10 +0100
+Subject: [PATCH] net: expose the effective send MSS on native TCP sockets
+
+Applications need the actual segmentation limit of a connection.
+Expose the stack's own MSS calculation under the connection lock
+through a read-only socket option for established streams.
+
+Check the native option on connected peers, listeners, short buffers
+and datagram sockets on the emulated MPS2.
+
+diff --git a/include/zephyr/net/socket.h b/include/zephyr/net/socket.h
+index 322309c26f0..9873cb4d250 100644
+--- a/include/zephyr/net/socket.h
++++ b/include/zephyr/net/socket.h
+@@ -996,6 +996,8 @@ int zsock_sendmsg_all(int sock, const struct net_msghdr *msg, int flags,
+ #define ZSOCK_TCP_KEEPINTVL 3
+ /** Number of keepalives before dropping connection */
+ #define ZSOCK_TCP_KEEPCNT 4
++/** Effective send segment size in bytes for an established connection (read-only) */
++#define ZSOCK_TCP_MAXSEG 5
+ 
+ /** @} */
+ 
+diff --git a/subsys/net/ip/tcp.c b/subsys/net/ip/tcp.c
+index 26dc234ab9a..f7a130328fa 100644
+--- a/subsys/net/ip/tcp.c
++++ b/subsys/net/ip/tcp.c
+@@ -1432,6 +1432,29 @@ static int get_tcp_nodelay(struct tcp *conn, void *value, uint32_t *len)
+ 	return 0;
+ }
+ 
++static int get_tcp_maxseg(struct tcp *conn, void *value, uint32_t *len)
++{
++	int mss;
++
++	if (value == NULL || len == NULL || *len < sizeof(mss)) {
++		return -EINVAL;
++	}
++
++	if (conn->state != TCP_ESTABLISHED) {
++		return -ENOTCONN;
++	}
++
++	mss = conn_mss(conn);
++	if (mss <= 0) {
++		return -ENOPROTOOPT;
++	}
++
++	memcpy(value, &mss, sizeof(mss));
++	*len = sizeof(mss);
++
++	return 0;
++}
++
+ static int net_tcp_set_mss_opt(struct tcp *conn, struct net_pkt *pkt)
+ {
+ 	NET_PKT_DATA_ACCESS_DEFINE(mss_opt_access, struct tcp_mss_option);
+@@ -4710,6 +4733,9 @@ int net_tcp_set_option(struct net_context *context,
+ 	case TCP_OPT_KEEPCNT:
+ 		ret = set_tcp_keep_cnt(conn, value, len);
+ 		break;
++	case TCP_OPT_MAXSEG:
++		ret = -ENOPROTOOPT;
++		break;
+ 	}
+ 
+ 	k_mutex_unlock(&conn->lock);
+@@ -4727,6 +4753,10 @@ int net_tcp_get_option(struct net_context *context,
+ 
+ 	struct tcp *conn = context->tcp;
+ 
++	if (option == TCP_OPT_MAXSEG && conn == NULL) {
++		return -ENOTCONN;
++	}
++
+ 	NET_ASSERT(conn);
+ 
+ 	k_mutex_lock(&conn->lock, K_FOREVER);
+@@ -4747,6 +4777,9 @@ int net_tcp_get_option(struct net_context *context,
+ 	case TCP_OPT_KEEPCNT:
+ 		ret = get_tcp_keep_cnt(conn, value, len);
+ 		break;
++	case TCP_OPT_MAXSEG:
++		ret = get_tcp_maxseg(conn, value, len);
++		break;
+ 	}
+ 
+ 	k_mutex_unlock(&conn->lock);
+diff --git a/subsys/net/ip/tcp_internal.h b/subsys/net/ip/tcp_internal.h
+index a6299ccde73..e7cea41a684 100644
+--- a/subsys/net/ip/tcp_internal.h
++++ b/subsys/net/ip/tcp_internal.h
+@@ -50,6 +50,7 @@ enum tcp_conn_option {
+ 	TCP_OPT_KEEPIDLE = 3,
+ 	TCP_OPT_KEEPINTVL = 4,
+ 	TCP_OPT_KEEPCNT = 5,
++	TCP_OPT_MAXSEG = 6,
+ };
+ 
+ /**
+diff --git a/subsys/net/lib/sockets/sockets_inet.c b/subsys/net/lib/sockets/sockets_inet.c
+index ed54d880c11..e90c7a75372 100644
+--- a/subsys/net/lib/sockets/sockets_inet.c
++++ b/subsys/net/lib/sockets/sockets_inet.c
+@@ -2002,6 +2002,20 @@ int zsock_getsockopt_ctx(struct net_context *ctx, int level, int optname,
+ 			ret = net_tcp_get_option(ctx, TCP_OPT_NODELAY, optval, optlen);
+ 			return ret;
+ 
++		case ZSOCK_TCP_MAXSEG:
++			if (net_context_get_type(ctx) != NET_SOCK_STREAM ||
++			    net_context_get_proto(ctx) != NET_IPPROTO_TCP) {
++				break;
++			}
++
++			ret = net_tcp_get_option(ctx, TCP_OPT_MAXSEG, optval, optlen);
++			if (ret < 0) {
++				errno = -ret;
++				return -1;
++			}
++
++			return 0;
++
+ 		case ZSOCK_TCP_KEEPIDLE:
+ 			__fallthrough;
+ 		case ZSOCK_TCP_KEEPINTVL:
