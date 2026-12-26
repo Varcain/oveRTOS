@@ -601,7 +601,8 @@ int ove_net_tcp_info(ove_socket_t sock, lxp_tcp_info_t *info)
 #if defined(CONFIG_NET_NATIVE_TCP) && defined(ZSOCK_TCP_MAXSEG)
 	int mss = 0;
 	socklen_t len = sizeof(mss);
-	if (zsock_getsockopt(sock->fd, NET_IPPROTO_TCP, ZSOCK_TCP_MAXSEG, &mss, &len) == 0) {
+	int rc = zsock_getsockopt(sock->fd, NET_IPPROTO_TCP, ZSOCK_TCP_MAXSEG, &mss, &len);
+	if (rc == 0) {
 		if (len != sizeof(mss) || mss <= 0)
 			return OVE_ERR_NOT_SUPPORTED;
 		info->snd_mss = (uint32_t)mss;

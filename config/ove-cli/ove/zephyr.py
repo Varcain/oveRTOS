@@ -21,7 +21,7 @@ import sys
 
 from . import dev_tree
 from .dev_tree import (
-    PatchStack,
+    PatchStack as PatchStack,
     _commit_exists,
     _dirty_files,
     _git,

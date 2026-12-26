@@ -777,12 +777,6 @@ class LxpDevModeTest(unittest.TestCase):
 
         cfg = self.root / ".config"
         cfg.write_text("CONFIG_OVE_LINUX=y\n", encoding="utf-8")
-        stm_ws = SimpleNamespace(
-            ove_dir=str(self.root), dl_dir=str(self.root / "dl"),
-            output_dir=str(self.root / "output"),
-            board_name="stm32", board_dir=str(board_dir), app_dir=None,
-            config_path=str(cfg), config={"CONFIG_OVE_LINUX": True},
-        )
         global_ws = SimpleNamespace(
             ove_dir=str(self.root), dl_dir=str(self.root / "dl"),
             output_dir=str(self.root / "output"),
