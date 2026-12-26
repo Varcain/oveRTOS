@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from ove_config_cmake import evaluate
 from ove import (
     board as ove_board,
     build,
@@ -942,11 +943,18 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         self.assertIn('file(GLOB _ove_nuttx_libm_dirs "${NUTTX_DIR}/libs/libm/*/include")', cmake_text)
         self.assertIn('"-isystem${_ove_tflm_nuttx_inc}"', cmake_text)
         self.assertIn('"-isystem${_ove_tflm_nuttx_libm_inc}"', cmake_text)
-        self.assertNotIn("OVE_NUTTX_INC", cmake_text)
-        self.assertNotIn("OVE_NUTTX_LIBM_INC", cmake_text)
-        tpl_text = (ROOT / "config/templates/ove_config.cmake.j2").read_text(encoding="utf-8")
-        self.assertNotIn("OVE_NUTTX_INC", tpl_text)
-        self.assertNotIn("OVE_NUTTX_LIBM_INC", tpl_text)
+        settings = evaluate({"CONFIG_OVE_RTOS_NUTTX": True, "CONFIG_OVE_INFER": True,
+                             "_GCC_BUILTIN_INC": "/gcc/include", "_GCC_CXX_DIRS": ["/gcc/cxx"]})
+        self.assertEqual(settings["OVE_INFER"], ["ON"])
+        self.assertEqual(settings["OVE_GCC_BUILTIN_INC"], ["/gcc/include"])
+        self.assertEqual(settings["OVE_GCC_CXX_DIRS"], ["/gcc/cxx"])
+        template = (ROOT / "config/templates/ove_config.cmake.j2").read_text(encoding="utf-8")
+        backend = (ROOT / "cmake/OveBackendSources.cmake").read_text(encoding="utf-8")
+        for key in ("OVE_NUTTX_INC", "OVE_NUTTX_LIBM_INC"):
+            self.assertNotIn(key, cmake_text)
+            self.assertNotIn(key, template)
+            self.assertNotIn(key, backend)
+            self.assertNotIn(key, settings)
 
     def test_doctor_and_completion(self):
         def check(name):

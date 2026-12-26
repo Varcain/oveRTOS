@@ -4,17 +4,12 @@
 
 import unittest
 from itertools import product
-from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader
-
-ROOT = Path(__file__).resolve().parents[2]
+from ove_config_cmake import evaluate
 
 
 class SyncContextSourcesTest(unittest.TestCase):
     def test_minimal_and_disabled_source_selection(self):
-        path = ROOT / "config/templates/ove_config.cmake.j2"
-        template = Environment(loader=FileSystemLoader(path.parent)).get_template(path.name)
         for platform in ("freertos", "zephyr", "nuttx"):
             for sync, asynchronous, queue in product((False, True), repeat=3):
                 with self.subTest(platform=platform, sync=sync, asynchronous=asynchronous, queue=queue):
@@ -27,11 +22,11 @@ class SyncContextSourcesTest(unittest.TestCase):
                         "CONFIG_OVE_CONSOLE": False,
                         "CONFIG_OVE_INFER": False,
                     }
-                    text = template.render(config=config)
+                    sources = evaluate(config)["OVE_BACKEND_SOURCES"]
                     source = "backends/" + platform + "/" + platform + "_irq.c"
-                    self.assertEqual(text.count(source), 1)
+                    self.assertEqual(sources.count(source), 1)
                     for other in {"freertos", "zephyr", "nuttx"} - {platform}:
-                        self.assertNotIn("backends/" + other + "/" + other + "_irq.c", text)
+                        self.assertNotIn("backends/" + other + "/" + other + "_irq.c", sources)
 
 
 if __name__ == "__main__":
