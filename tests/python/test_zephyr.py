@@ -26,10 +26,11 @@ from ove import (
     download,
     rtos_menuconfig,
     run as ove_run,
-    test as ove_test,
     zephyr,
 )
 from ove.cli import _cmd_clean
+from ove.test import TEST_TARGETS
+from ove.testing import rtos_sim as ove_test
 from ove.manifest import invalidate_manifest_cache, load_manifest
 from ove.utils import rev_hash
 
@@ -1123,8 +1124,7 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
             f"ZEPHYR_BASE:PATH={pinned_zbase}\n", encoding="utf-8")
         (arm_build / "stale_artifact").write_text("old\n", encoding="utf-8")
 
-        # Turn dev mode on -> test_i2c_retirement_zephyr must see real dev ZEPHYR_BASE
-        # and wipe the stale ARM build directory!
+        # Switching to the dev tree must invalidate the pinned ARM build.
         self._cmd(self._make_ws(), modify=True)
         dev_zbase = Path(zephyr.dev_copy(str(self.root)))
         seen_env = {}
@@ -1138,7 +1138,7 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
                 mock.patch.object(ove_test.venv, "bin_path", return_value="west"), \
                 mock.patch.object(ove_test, "run", side_effect=fake_run), \
                 mock.patch.object(ove_test, "_run_owned_test_process", return_value=0):
-            res = ove_test.test_i2c_retirement_zephyr(str(self.root), str(out_dir))
+            res = TEST_TARGETS["i2c-retirement-zephyr"](str(self.root), str(out_dir))
 
         self.assertEqual(res.failed, 0)
         self.assertEqual(seen_env["ZEPHYR_BASE"], str(dev_zbase))

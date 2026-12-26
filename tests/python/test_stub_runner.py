@@ -16,7 +16,7 @@ from shlex import quote
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from ove import test as ove_test
+from ove.testing import common, host, rtos_sim
 from ove.test import NUTTX_SANITIZER_REPORT
 
 
@@ -32,7 +32,7 @@ def _run_fake_binary(output, returncode, **kwargs):
             encoding="utf-8",
         )
         binary.chmod(0o700)
-        return ove_test._run_test_binary([binary], "stub", **kwargs)
+        return common._run_test_binary([binary], "stub", **kwargs)
 
 
 class StubRunnerTest(unittest.TestCase):
@@ -40,32 +40,32 @@ class StubRunnerTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             mock.patch.dict(os.environ, clear=True),
-            mock.patch.object(ove_test.shutil, "which", return_value=None),
-            mock.patch.object(ove_test, "_cmake_build") as build,
+            mock.patch.object(host.shutil, "which", return_value=None),
+            mock.patch.object(host, "_cmake_build") as build,
         ):
-            results = ove_test.test_stub_msan(directory, Path(directory) / "output")
+            results = host.test_stub_msan(directory, Path(directory) / "output")
 
-        self.assertEqual(results, ove_test.TestResults(suite="stub-msan", skipped=1))
+        self.assertEqual(results, common.TestResults(suite="stub-msan", skipped=1))
         build.assert_not_called()
 
     def test_missing_clang_fails_msan_in_ci(self):
         with (
             TemporaryDirectory() as directory,
             mock.patch.dict(os.environ, {"CI": "true"}),
-            mock.patch.object(ove_test.shutil, "which", return_value=None),
-            mock.patch.object(ove_test, "_cmake_build") as build,
+            mock.patch.object(host.shutil, "which", return_value=None),
+            mock.patch.object(host, "_cmake_build") as build,
         ):
-            results = ove_test.test_stub_msan(directory, Path(directory) / "output")
+            results = host.test_stub_msan(directory, Path(directory) / "output")
 
-        self.assertEqual(results, ove_test.TestResults(
+        self.assertEqual(results, common.TestResults(
             suite="stub-msan", failed=1, failed_names=["<clang not installed>"],
         ))
         build.assert_not_called()
 
     def test_missing_extra_binary_is_a_failure(self):
-        results = ove_test.TestResults(suite="stub")
+        results = common.TestResults(suite="stub")
         with TemporaryDirectory() as build:
-            ove_test._run_extra_binaries(build, ("ove_test_nvs_full",), "stub", results)
+            common._run_extra_binaries(build, ("ove_test_nvs_full",), "stub", results)
 
         self.assertEqual(results.failed, 1)
         self.assertEqual(results.failed_names, ["<missing ove_test_nvs_full>"])
@@ -128,7 +128,7 @@ class StubRunnerTest(unittest.TestCase):
         script = r'printf "%s\n" "$$" "[ RUN      ] test_hangs" >&2; exec sleep 60'
         start = time.monotonic()
         with redirect_stdout(StringIO()) as stdout:
-            results = ove_test._run_test_binary(["sh", "-c", script], "stub", timeout=1)
+            results = common._run_test_binary(["sh", "-c", script], "stub", timeout=1)
 
         self.assertLess(time.monotonic() - start, 5)
         self.assertEqual(results.failed, 1)
@@ -139,7 +139,7 @@ class StubRunnerTest(unittest.TestCase):
             os.kill(int(pid), 0)
 
     def test_binary_uses_default_deadline(self):
-        with mock.patch.object(ove_test, "_run_owned_test_process", return_value=0) as run:
+        with mock.patch.object(common, "_run_owned_test_process", return_value=0) as run:
             _run_fake_binary("", 0)
 
         run.assert_called_once()
@@ -155,19 +155,19 @@ class NuttxSimRunnerTest(unittest.TestCase):
             output = root / "output"
             with (
                 mock.patch.dict(os.environ, {"PATH": "/bin", "ASAN_OPTIONS": "old"}, clear=True),
-                mock.patch.object(ove_test, "_nuttx_fetch_sources", return_value=("nuttx", apps, None)),
-                mock.patch.object(ove_test, "_nuttx_register_test_app"),
-                mock.patch.object(ove_test, "_nuttx_cmake_build") as build,
-                mock.patch.object(ove_test.subprocess, "run") as run,
+                mock.patch.object(rtos_sim, "_nuttx_fetch_sources", return_value=("nuttx", apps, None)),
+                mock.patch.object(rtos_sim, "_nuttx_register_test_app"),
+                mock.patch.object(rtos_sim, "_nuttx_cmake_build") as build,
+                mock.patch.object(rtos_sim.subprocess, "run") as run,
                 mock.patch("sys.stdout"),
                 mock.patch("sys.stderr") as stderr,
             ):
                 run.side_effect = subprocess.TimeoutExpired([], 60, output=_PASSING_OUTPUT.encode())
-                self.assertEqual(ove_test.test_nuttx(root, output).failed, 0)
+                self.assertEqual(rtos_sim.test_nuttx(root, output).failed, 0)
                 run.side_effect = subprocess.TimeoutExpired(
                     [], 60, output=_PASSING_OUTPUT.encode(), stderr=b"simulator stderr\n",
                 )
-                result = ove_test.test_nuttx_sanitize(root, output)
+                result = rtos_sim.test_nuttx_sanitize(root, output)
 
         overlays = root / "tests" / "sim" / "nuttx"
         base = str(overlays / "nuttx_sim_defconfig")
@@ -183,7 +183,7 @@ class NuttxSimRunnerTest(unittest.TestCase):
             "ASAN_OPTIONS": "halt_on_error=1:detect_leaks=0",
             "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
         })
-        self.assertEqual(result, ove_test.TestResults(suite="nuttx-sim-sanitize", passed=3))
+        self.assertEqual(result, common.TestResults(suite="nuttx-sim-sanitize", passed=3))
         stderr.write.assert_any_call("simulator stderr\n")
 
     def test_sim_exit_after_summary_fails(self):
@@ -207,30 +207,30 @@ class NuttxSimRunnerTest(unittest.TestCase):
             apps = root / "nuttx-apps"
             apps.mkdir()
             with (
-                mock.patch.object(ove_test, "_nuttx_fetch_sources", return_value=("nuttx", apps, None)),
-                mock.patch.object(ove_test, "_nuttx_register_test_app"),
-                mock.patch.object(ove_test, "_nuttx_cmake_build"),
-                mock.patch.object(ove_test.subprocess, "run", **run_kwargs),
+                mock.patch.object(rtos_sim, "_nuttx_fetch_sources", return_value=("nuttx", apps, None)),
+                mock.patch.object(rtos_sim, "_nuttx_register_test_app"),
+                mock.patch.object(rtos_sim, "_nuttx_cmake_build"),
+                mock.patch.object(rtos_sim.subprocess, "run", **run_kwargs),
                 mock.patch("sys.stdout"),
                 mock.patch("sys.stderr"),
             ):
-                return ove_test.test_nuttx_sanitize(root, root / "output")
+                return rtos_sim.test_nuttx_sanitize(root, root / "output")
 
 
 class RenodeRunnerTest(unittest.TestCase):
     def test_renode_unavailable(self):
         cases = (
-            ({"CI": "true"}, ove_test.TestResults(
+            ({"CI": "true"}, common.TestResults(
                 suite="renode", failed=1, failed_names=["<Renode unavailable>"],
             )),
-            ({}, ove_test.TestResults(suite="renode", skipped=1)),
+            ({}, common.TestResults(suite="renode", skipped=1)),
         )
         with TemporaryDirectory() as directory, mock.patch.object(
-            ove_test, "_ensure_renode", return_value=None,
+            rtos_sim, "_ensure_renode", return_value=None,
         ):
             for env, expected in cases:
                 with self.subTest(ci=bool(env)), mock.patch.dict(os.environ, env, clear=True):
-                    result = ove_test._renode_run_elf(
+                    result = rtos_sim._renode_run_elf(
                         directory, Path(directory) / "output", label="renode",
                         elf="test.elf", resc="test.resc",
                     )
@@ -238,8 +238,8 @@ class RenodeRunnerTest(unittest.TestCase):
 
     def test_renode_counts_tests_in_completed_run(self):
         cases = (
-            ("", ove_test.TestResults(suite="renode", failed=1, failed_names=["<no tests ran>"])),
-            ("[  PASSED  ] 1 test(s).\n", ove_test.TestResults(suite="renode", passed=1)),
+            ("", common.TestResults(suite="renode", failed=1, failed_names=["<no tests ran>"])),
+            ("[  PASSED  ] 1 test(s).\n", common.TestResults(suite="renode", passed=1)),
         )
         with TemporaryDirectory() as directory:
             output = Path(directory) / "output"
@@ -253,11 +253,11 @@ class RenodeRunnerTest(unittest.TestCase):
 
                 with (
                     self.subTest(passed=expected.passed),
-                    mock.patch.object(ove_test, "_ensure_renode", return_value="renode"),
-                    mock.patch.object(ove_test.subprocess, "run", side_effect=run_renode),
+                    mock.patch.object(rtos_sim, "_ensure_renode", return_value="renode"),
+                    mock.patch.object(rtos_sim.subprocess, "run", side_effect=run_renode),
                     redirect_stdout(StringIO()),
                 ):
-                    result = ove_test._renode_run_elf(
+                    result = rtos_sim._renode_run_elf(
                         directory, output, label="renode", elf="test.elf", resc="test.resc",
                     )
                     self.assertEqual(result, expected)
@@ -271,16 +271,16 @@ class ZephyrSimRunnerTest(unittest.TestCase):
 
         with (
             TemporaryDirectory() as directory,
-            mock.patch.object(ove_test, "_require_zephyr_python"),
-            mock.patch.object(ove_test, "_resolve_zephyr_test_workspace",
+            mock.patch.object(rtos_sim, "_require_zephyr_python"),
+            mock.patch.object(rtos_sim, "_resolve_zephyr_test_workspace",
                               return_value=str(Path(directory) / "zephyr-ws")),
-            mock.patch.object(ove_test, "run"),
-            mock.patch.object(ove_test, "_run_owned_test_process", side_effect=run_binary),
+            mock.patch.object(rtos_sim, "run"),
+            mock.patch.object(common, "_run_owned_test_process", side_effect=run_binary),
             redirect_stdout(StringIO()),
         ):
-            result = ove_test.test_zephyr(directory, Path(directory) / "output")
+            result = rtos_sim.test_zephyr(directory, Path(directory) / "output")
 
-        self.assertEqual(result, ove_test.TestResults(
+        self.assertEqual(result, common.TestResults(
             suite="zephyr-native-sim", passed=1, failed=1, failed_names=["<no summary line>"],
         ))
 
@@ -290,8 +290,8 @@ class LvglCompileRunnerTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             with self.subTest(ci=True), mock.patch.dict(os.environ, {"CI": "true"}):
-                result = ove_test.test_lvgl_bindings_compile(directory, output)
-                self.assertEqual(result, ove_test.TestResults(
+                result = host.test_lvgl_bindings_compile(directory, output)
+                self.assertEqual(result, common.TestResults(
                     suite="lvgl-compile", failed=1, failed_names=["<missing dl/lvgl/lvgl.h>"],
                 ))
 
@@ -300,6 +300,6 @@ class LvglCompileRunnerTest(unittest.TestCase):
                 mock.patch.dict(os.environ, clear=True),
                 self.assertLogs("ove", level="WARNING") as logs,
             ):
-                result = ove_test.test_lvgl_bindings_compile(directory, output)
-                self.assertEqual(result, ove_test.TestResults(suite="lvgl-compile", skipped=3))
+                result = host.test_lvgl_bindings_compile(directory, output)
+                self.assertEqual(result, common.TestResults(suite="lvgl-compile", skipped=3))
                 self.assertIn("skipping", logs.output[0])

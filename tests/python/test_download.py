@@ -809,7 +809,7 @@ class EnsureHelpersTest(unittest.TestCase):
             f.write(content)
 
     def test_ensure_stm32cubef7_and_lwip_fetch_new_pin_despite_stale_trees(self):
-        from ove import test as ove_test
+        from ove.testing import rtos_sim as ove_test
 
         with tempfile.TemporaryDirectory() as root:
             dl_dir = os.path.join(root, "dl")
@@ -1004,7 +1004,7 @@ class EnsureHelpersTest(unittest.TestCase):
             lvgl_mock.assert_called_once()
 
     def test_ensure_zephyr_interrupted_sha_init_and_stray_marker(self):
-        from ove import test as ove_test
+        from ove.testing import rtos_sim as ove_test
 
         with tempfile.TemporaryDirectory() as root:
             dl_dir = os.path.join(root, "dl")

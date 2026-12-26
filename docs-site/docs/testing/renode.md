@@ -73,7 +73,7 @@ flowchart LR
     style TABLE fill:#f57c00,stroke:#e65100,color:#fff
 ```
 
-The runner (`config/ove-cli/ove/test.py::_renode_run_elf`) is a thin
+The runner (`config/ove-cli/ove/testing/rtos_sim.py::_renode_run_elf`) is a thin
 shim around `renode -e ... -e include @<resc> -e quit`.  Each RTOS has
 its own build helper (`_build_renode_stm32f746`,
 `_build_renode_stm32f746_zephyr`, `_build_renode_stm32f746_nuttx`)

@@ -68,7 +68,7 @@ flowchart LR
     style H fill:#43a047,stroke:#2e7d32,color:#fff
 ```
 
-Source: `config/ove-cli/ove/test.py::_run_hw_stm32f746` plus six thin
+Source: `config/ove-cli/ove/testing/hardware.py::_run_hw_stm32f746` plus six thin
 wrappers (`test_hw_stm32f746_*`).  Build helpers are reused from the
 Renode runner — only the runner step differs.
 

@@ -30,9 +30,9 @@ from ove import (
     nuttx,
     patch_tree,
     rtos_menuconfig,
-    test as ove_test,
 )
 from ove.cli import _cmd_clean
+from ove.testing import rtos_sim as ove_test
 from ove.configure import templates as cfg_templates
 from ove.manifest import invalidate_manifest_cache, load_manifest
 from ove.utils import rev_hash

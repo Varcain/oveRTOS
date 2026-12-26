@@ -34,7 +34,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.getcwd(), "config", "ove-cli"))
 from ove import buildroot, image_id            # noqa: E402
-from ove.workspace import Workspace            # noqa: E402
+from ove.workspace import WORKSPACE_DIR_ENV, Workspace  # noqa: E402
 
 log_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/abi_switch_drive.log"
 OVE_DIR = os.getcwd()
@@ -68,7 +68,7 @@ def select_guest_abi(abi):
 
     os.environ["srctree"] = OVE_DIR
     kconf = kconfiglib.Kconfig(os.path.join(OVE_DIR, "Config.in"))
-    cfg = os.path.join(OVE_DIR, ".config")
+    cfg = os.path.join(os.environ[WORKSPACE_DIR_ENV], ".config")
     kconf.load_config(cfg)
     sym = ("OVE_LINUX_GUEST_FLOAT_ABI_HARD" if abi == "hard"
            else "OVE_LINUX_GUEST_FLOAT_ABI_SOFT")
@@ -129,7 +129,22 @@ def main():
     # Each leg must stage the pinned fork's profile, not a rootfs named here.
     os.environ.pop("OVE_LINUX_ROOTFS", None)
     say("=== guest ABI switch: soft -> hard -> soft (no clean between) ===")
-    if not run("defconfig-fragments", "qemu.freertos.linux_interop"):
+    ws_env = os.environ.get(WORKSPACE_DIR_ENV, "").strip()
+    if not ws_env:
+        ws_env = os.path.join(
+            OVE_DIR, "output", "qemu-mps2-an500", "freertos", "linux_interop-abi-switch")
+    workspace = os.path.realpath(os.path.expanduser(ws_env))
+    active = os.path.join(OVE_DIR, ".config")
+    if os.path.lexists(active):
+        active_config = os.path.realpath(active)
+        if (workspace == os.path.dirname(active_config)
+                or os.path.realpath(os.path.join(workspace, ".config")) == active_config):
+            say(f"  FAIL: refusing to edit the active workspace via {workspace}")
+            return 1
+    os.environ[WORKSPACE_DIR_ENV] = workspace
+    if not run("defconfig-fragments", "qemu.freertos.linux_interop", "--no-activate"):
+        return 1
+    if not run("download"):
         return 1
 
     ok = True

@@ -94,7 +94,7 @@ def _run_command(cmd, env, cwd):
 
 
 def _run_pipeline(ove_dir, ove_bin, setup_command, workspace_dir,
-                  env_overrides=None):
+                  env_overrides=None, *, assignments=()):
     """Configure and build one workspace without selecting it globally."""
     start = time.time()
     env = os.environ.copy()
@@ -102,10 +102,18 @@ def _run_pipeline(ove_dir, ove_bin, setup_command, workspace_dir,
     if env_overrides:
         env.update(env_overrides)
 
+    if assignments:
+        env.pop("srctree", None)
+        env.pop("KCONFIG_CONFIG", None)
     if _run_command(setup_command, env, ove_dir) != 0:
         return False, time.time() - start
 
     env[WORKSPACE_DIR_ENV] = workspace_dir
+    if assignments:
+        config_env = dict(env, KCONFIG_CONFIG=os.path.join(workspace_dir, ".config"))
+        command = [venv.bin_path(ove_dir, "setconfig"), "--kconfig", "Config.in", *assignments]
+        if _run_command(command, config_env, ove_dir) != 0:
+            return False, time.time() - start
     for command in ("download", "configure", "build"):
         if _run_command([ove_bin, command], env, ove_dir) != 0:
             return False, time.time() - start

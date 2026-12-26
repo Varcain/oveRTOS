@@ -1211,7 +1211,7 @@ def download_renode(dl_dir, tools_dir, manifest=None):
     Returns the absolute path to the `renode` launcher on success, or
     None if the manifest is missing the tools.renode entry, the URL
     lookup fails, or the download itself fails.  Callers (currently
-    `test.py::_ensure_renode` and `ove ensure-toolchain renode`) treat
+    `testing/rtos_sim.py::_ensure_renode` and `ove ensure-toolchain renode`) treat
     None as "skip Renode-dependent work" rather than a hard error —
     Renode is a nice-to-have for STM32 tests, not a required build dep.
     """
