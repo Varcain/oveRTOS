@@ -1,0 +1,21 @@
+diff --git a/net/tcp/tcp_recvwindow.c b/net/tcp/tcp_recvwindow.c
+index 382e9624e6..f96d198395 100644
+--- a/net/tcp/tcp_recvwindow.c
++++ b/net/tcp/tcp_recvwindow.c
+@@ -307,6 +307,16 @@ bool tcp_should_send_recvwindow(FAR struct tcp_conn_s *conn)
+       return false;
+     }
+ 
++  /* Reopen a drained receive window even when the available IOBs
++   * cannot meet the usual thresholds.  Otherwise the peer must probe.
++   */
++
++  if (oldwin == 0 && conn->readahead == NULL &&
++      conn->tcpstateflags == TCP_ESTABLISHED)
++    {
++      return true;
++    }
++
+   adv = win - oldwin;
+ 
+   /* The following conditions are inspired from NetBSD TCP stack.
