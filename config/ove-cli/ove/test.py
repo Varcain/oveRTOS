@@ -6,7 +6,6 @@
 
 """Test target management."""
 
-import hashlib
 import logging
 import os
 import re
@@ -28,7 +27,7 @@ from .appgen import generate_app_kconfig
 from .board_yaml import nuttx_board_config, zephyr_board
 from .boardgen import generate_board_kconfig
 from .build import _drop_stale_cmake_cache, _prepare_zephyr_build_dir
-from .manifest import load_manifest, get_component
+from .manifest import load_manifest
 from .venv import require_zephyr_python as _require_zephyr_python
 from .workspace import WORKSPACE_DIR_ENV, find_ove_dir
 
@@ -286,49 +285,11 @@ def _zephyr_sdk_build_env(ove_dir, env=None):
 
 
 def _ensure_stm32f746_renode_deps(ove_dir):
-    """Clone STM32CubeF7 + lwIP into dl/ if missing.
-
-    The renode-stm32f746-freertos test tree pulls
-    these directly from dl/ via `file(GLOB)` and `FATAL_ERROR` if
-    absent. A configured workspace gets them via `download_freertos`;
-    the test harness runs without a `.config` (CI hits these jobs on a
-    bare checkout) so we mirror those fetches here, keyed off the same
-    manifest entries.
-    """
-    from .download import git_clone
-    from .manifest import get_component, load_manifest
-    from .utils import hashed_dir
-    dl_dir = os.path.join(ove_dir, "dl")
-    os.makedirs(dl_dir, exist_ok=True)
+    """Ensure pinned STM32CubeF7 + lwIP checkouts exist in dl/ and return their paths."""
     manifest = load_manifest(ove_dir)
-    existing = os.listdir(dl_dir)
-
-    if not any(n.startswith("STM32CubeF7-") for n in existing):
-        url = get_component(manifest, "rtos", "freertos", "stm32cubef7", "url")
-        tag = get_component(manifest, "rtos", "freertos", "stm32cubef7", "version")
-        submodules = [
-            "Drivers/STM32F7xx_HAL_Driver",
-            "Drivers/CMSIS/Device/ST/STM32F7xx",
-            "Drivers/BSP/STM32746G-Discovery",
-            "Drivers/BSP/Components/Common",
-            "Drivers/BSP/Components/wm8994",
-            "Drivers/BSP/Components/ft5336",
-            "Drivers/BSP/Components/stmpe811",
-            "Drivers/BSP/Components/rk043fn48h",
-        ]
-        dest, _, _ = hashed_dir(dl_dir, "STM32CubeF7", tag, None)
-        if not git_clone(url, tag, dest, "STM32CubeF7", submodules=submodules):
-            logger.error("STM32CubeF7 download failed")
-            sys.exit(1)
-
-    if not any(n.startswith("lwip-") for n in existing):
-        url = get_component(manifest, "libraries", "lwip", "url")
-        tag = get_component(manifest, "libraries", "lwip", "version")
-        if url and tag:
-            dest, _, _ = hashed_dir(dl_dir, "lwip", tag, None)
-            if not git_clone(url, tag, dest, "lwIP"):
-                logger.error("lwIP download failed")
-                sys.exit(1)
+    cube_dir = download.ensure_stm32cubef7(ove_dir, manifest=manifest)
+    lwip_dir = download.ensure_lwip(ove_dir, manifest=manifest)
+    return cube_dir, lwip_dir
 
 
 def test_stub(ove_dir, output_dir):
@@ -545,20 +506,12 @@ def test_cpp(ove_dir, output_dir):
 
 def _fetch_freertos_posix_deps(ove_dir):
     """Fetch the pinned FreeRTOS kernel and CMocka for the host lanes."""
-    from .download import git_clone
-    from .utils import hashed_dir
-
-    manifest = load_manifest(ove_dir)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    url = get_component(manifest, "rtos", "freertos", "kernel", "url")
-    dl_dir = os.path.join(ove_dir, "dl")
-    os.makedirs(dl_dir, exist_ok=True)
-    kernel, _, _ = hashed_dir(dl_dir, "FreeRTOS-Kernel", revision)
-    if (git_clone(url, revision, kernel, "FreeRTOS-Kernel")
-            and git_clone("https://gitlab.com/cmocka/cmocka.git", "cmocka-1.1.7",
-                          os.path.join(dl_dir, "cmocka"), "CMocka")):
-        return kernel
-    return None
+    try:
+        kernel = download.ensure_freertos_kernel(ove_dir)
+        download.ensure_cmocka(ove_dir)
+    except SystemExit:
+        return None
+    return kernel
 
 
 def test_cpp_freertos_posix(ove_dir, output_dir):
@@ -1238,13 +1191,10 @@ def test_freertos_event_timeouts_arm(ove_dir, output_dir):
 
 def _test_freertos_timeouts(ove_dir, output_dir, sanitize=False):
     """Check exact finite budgets and all shared native conversion consumers."""
-    from .download import git_clone
-    from .utils import hashed_dir
     label = "freertos-timeouts-sanitize" if sanitize else "freertos-timeouts"
-    manifest = load_manifest(ove_dir)
-    tag = get_component(manifest, "libraries", "lwip", "version")
-    lwip, _, _ = hashed_dir(os.path.join(ove_dir, "dl"), "lwip", tag, None)
-    if not git_clone(get_component(manifest, "libraries", "lwip", "url"), tag, lwip, "lwIP"):
+    try:
+        lwip = download.ensure_lwip(ove_dir)
+    except SystemExit:
         return TestResults(suite=label, failed=1)
     return _ctest_suite(ove_dir, output_dir, "freertos_timeouts", label, sanitize, configs=(None,),
                         options=("-DOVE_LWIP_DIR=" + lwip,))
@@ -1290,12 +1240,7 @@ def test_eventgroup_deferred_sanitize(ove_dir, output_dir):
 
 def _freertos_arm_profiles(ove_dir, output_dir, name, label, source, binary, profiles):
     """Build tests/<name>/<source> per {profile: CMake options} and run each on QEMU."""
-    manifest = load_manifest(ove_dir)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    kernel = os.path.join(ove_dir, "dl", "FreeRTOS-Kernel-" + hashlib.sha256(revision.encode()).hexdigest()[:8])
-    if not os.path.isdir(kernel):
-        run(["git", "clone", "--depth", "1", "--branch", revision,
-             get_component(manifest, "rtos", "freertos", "kernel", "url"), kernel])
+    kernel = download.ensure_freertos_kernel(ove_dir)
     toolchain = _ensure_arm_toolchain(ove_dir)
     result = TestResults(suite=label, failed=int(not profiles))
     for profile, options in profiles.items():
@@ -1913,14 +1858,7 @@ def test_rust_async_i2c(ove_dir, output_dir):
 
 def test_rust_async_spi_arm(ove_dir, output_dir):
     """Run the no_std SPI/Embassy path on the real Cortex-M7 kernel port."""
-    import hashlib
-    manifest = load_manifest(ove_dir)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    digest = hashlib.sha256(revision.encode()).hexdigest()[:8]
-    kernel = os.path.join(ove_dir, "dl", "FreeRTOS-Kernel-" + digest)
-    if not os.path.isdir(kernel):
-        url = get_component(manifest, "rtos", "freertos", "kernel", "url")
-        run(["git", "clone", "--depth", "1", "--branch", revision, url, kernel])
+    kernel = download.ensure_freertos_kernel(ove_dir)
     toolchain = _ensure_arm_toolchain(ove_dir)
     build = os.path.join(output_dir, "tests", "rust_async_spi_arm")
     os.makedirs(build, exist_ok=True)
@@ -1968,18 +1906,8 @@ def test_rust_async_spi_arm(ove_dir, output_dir):
 
 def test_rust_async_i2c_arm(ove_dir, output_dir):
     """Run the no_std I2C/Embassy path on the real Cortex-M7 kernel port."""
-    import hashlib
-    from .utils import hashed_dir
-    _ensure_stm32f746_renode_deps(ove_dir)
-    manifest = load_manifest(ove_dir)
-    sdk_revision = get_component(manifest, "rtos", "freertos", "stm32cubef7", "version")
-    sdk, _, _ = hashed_dir(os.path.join(ove_dir, "dl"), "STM32CubeF7", sdk_revision, None)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    digest = hashlib.sha256(revision.encode()).hexdigest()[:8]
-    kernel = os.path.join(ove_dir, "dl", "FreeRTOS-Kernel-" + digest)
-    if not os.path.isdir(kernel):
-        url = get_component(manifest, "rtos", "freertos", "kernel", "url")
-        run(["git", "clone", "--depth", "1", "--branch", revision, url, kernel])
+    sdk = download.ensure_stm32cubef7(ove_dir)
+    kernel = download.ensure_freertos_kernel(ove_dir)
     toolchain = _ensure_arm_toolchain(ove_dir)
     build = os.path.join(output_dir, "tests", "rust_async_i2c_arm")
     os.makedirs(build, exist_ok=True)
@@ -2031,18 +1959,8 @@ def test_rust_async_i2c_arm(ove_dir, output_dir):
 
 def test_i2c_retirement_freertos(ove_dir, output_dir):
     """Check actual STM32 I2C HAL retirement with the Cortex-M7 kernel."""
-    import hashlib
-    from .utils import hashed_dir
-    _ensure_stm32f746_renode_deps(ove_dir)
-    manifest = load_manifest(ove_dir)
-    sdk_revision = get_component(manifest, "rtos", "freertos", "stm32cubef7", "version")
-    sdk, _, _ = hashed_dir(os.path.join(ove_dir, "dl"), "STM32CubeF7", sdk_revision, None)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    digest = hashlib.sha256(revision.encode()).hexdigest()[:8]
-    kernel = os.path.join(ove_dir, "dl", "FreeRTOS-Kernel-" + digest)
-    if not os.path.isdir(kernel):
-        url = get_component(manifest, "rtos", "freertos", "kernel", "url")
-        run(["git", "clone", "--depth", "1", "--branch", revision, url, kernel])
+    sdk = download.ensure_stm32cubef7(ove_dir)
+    kernel = download.ensure_freertos_kernel(ove_dir)
     toolchain = _ensure_arm_toolchain(ove_dir)
     build = os.path.join(output_dir, "tests", "i2c_async_freertos")
     _cmake_build(os.path.join(ove_dir, "tests", "i2c_async_freertos"), build,
@@ -2150,18 +2068,8 @@ def test_qemu_nuttx_zh_realloc(ove_dir, output_dir):
 
 def test_i2c_native_arm(ove_dir, output_dir):
     """Check native I2C counts with vendor types and the actual Cortex-M7 port."""
-    import hashlib
-    from .utils import hashed_dir
-    _ensure_stm32f746_renode_deps(ove_dir)
-    manifest = load_manifest(ove_dir)
-    sdk_revision = get_component(manifest, "rtos", "freertos", "stm32cubef7", "version")
-    sdk, _, _ = hashed_dir(os.path.join(ove_dir, "dl"), "STM32CubeF7", sdk_revision, None)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    digest = hashlib.sha256(revision.encode()).hexdigest()[:8]
-    kernel = os.path.join(ove_dir, "dl", "FreeRTOS-Kernel-" + digest)
-    if not os.path.isdir(kernel):
-        url = get_component(manifest, "rtos", "freertos", "kernel", "url")
-        run(["git", "clone", "--depth", "1", "--branch", revision, url, kernel])
+    sdk = download.ensure_stm32cubef7(ove_dir)
+    kernel = download.ensure_freertos_kernel(ove_dir)
     toolchain = _ensure_arm_toolchain(ove_dir)
     build = os.path.join(output_dir, "tests", "i2c_native_arm")
     _cmake_build(os.path.join(ove_dir, "tests", "i2c_native", "freertos"), build,
@@ -2185,14 +2093,7 @@ def test_i2c_native_zephyr(ove_dir, output_dir):
 
 def test_spi_retirement_freertos(ove_dir, output_dir):
     """Exercise real FreeRTOS daemon/queue retirement with STM32 dependencies."""
-    import hashlib
-    manifest = load_manifest(ove_dir)
-    revision = get_component(manifest, "rtos", "freertos", "kernel", "version")
-    url = get_component(manifest, "rtos", "freertos", "kernel", "url")
-    digest = hashlib.sha256(revision.encode()).hexdigest()[:8]
-    kernel = os.path.join(ove_dir, "dl", "FreeRTOS-Kernel-" + digest)
-    if not os.path.isdir(kernel):
-        run(["git", "clone", "--depth", "1", "--branch", revision, url, kernel])
+    kernel = download.ensure_freertos_kernel(ove_dir)
     build = os.path.join(output_dir, "tests", "spi_async_freertos")
     _cmake_build(os.path.join(ove_dir, "tests", "spi_async_freertos"), build,
                  extra_args=["-DFREERTOS_PATH=" + kernel])
@@ -2381,25 +2282,7 @@ def test_rust_coverage(ove_dir, output_dir):
 
 def _find_zig(ove_dir):
     """Find the zig binary — toolchain dir first, download if needed, then PATH."""
-    import glob
-    pattern = os.path.join(ove_dir, "output", "toolchains", "zig-*", "zig")
-    matches = glob.glob(pattern)
-    if matches:
-        return matches[0]
-
-    # Download the toolchain into output/toolchains like the example build does
-    from .download import download_zig_toolchain
-    manifest = load_manifest(ove_dir)
-    dl_dir = os.path.join(ove_dir, "dl")
-    toolchains_dir = os.path.join(ove_dir, "output", "toolchains")
-    os.makedirs(dl_dir, exist_ok=True)
-    os.makedirs(toolchains_dir, exist_ok=True)
-    if download_zig_toolchain({}, dl_dir, toolchains_dir, manifest=manifest):
-        matches = glob.glob(pattern)
-        if matches:
-            return matches[0]
-
-    zig = shutil.which("zig")
+    zig = download.find_zig(ove_dir, allow_download=True)
     if zig:
         return zig
     logger.error("zig compiler not found")
@@ -2626,54 +2509,8 @@ def _lcov_filter_ove_sources(lcov, raw, filtered, ove_dir, *,
 
 
 def _nuttx_fetch_sources(ove_dir):
-    """Resolve NuttX kernel + apps + CMocka (dev trees or manifest pins).
-
-    Returns (nuttx_src, apps_dl, cmocka_dl) — absolute paths to the active
-    trees. Test builds apply global kernel patches in a shared source tree
-    when pinned (or compile directly from the active dev tree in dev mode).
-    Callers stage apps into a per-variant build dir via
-    _nuttx_stage_test_apps() to register external/ove_test/ without
-    cross-variant interference."""
-    from . import nuttx as nuttx_dev
-    from .download import _git_fetch_rev
-
-    dl_dir = os.path.join(ove_dir, "dl")
-    os.makedirs(dl_dir, exist_ok=True)
-    manifest = load_manifest(ove_dir)
-
-    if nuttx_dev.is_dev_mode(ove_dir):
-        nuttx_src = nuttx_dev.require_nuttx(ove_dir)
-    else:
-        kernel_rev = get_component(manifest, "rtos", "nuttx", "kernel", "version")
-        nuttx_url = get_component(manifest, "rtos", "nuttx", "kernel", "url")
-        kernel_hash = hashlib.sha256(kernel_rev.encode()).hexdigest()[:8]
-        nuttx_src = os.path.join(dl_dir, f"nuttx-{kernel_hash}")
-        if not os.path.isdir(nuttx_src):
-            logger.debug(f"Fetching NuttX {kernel_rev}...")
-            if not _git_fetch_rev(nuttx_url, kernel_rev, nuttx_src, "NuttX"):
-                sys.exit(1)
-        atomic_symlink(nuttx_src, os.path.join(dl_dir, "nuttx"))
-
-    if nuttx_dev.is_apps_dev_mode(ove_dir):
-        apps_src = nuttx_dev.require_apps(ove_dir)
-    else:
-        apps_rev = get_component(manifest, "rtos", "nuttx", "apps", "version")
-        apps_url = get_component(manifest, "rtos", "nuttx", "apps", "url")
-        apps_hash = hashlib.sha256(apps_rev.encode()).hexdigest()[:8]
-        apps_src = os.path.join(dl_dir, f"nuttx-apps-{apps_hash}")
-        if not os.path.isdir(apps_src):
-            logger.debug(f"Fetching NuttX apps {apps_rev}...")
-            if not _git_fetch_rev(apps_url, apps_rev, apps_src, "NuttX apps"):
-                sys.exit(1)
-        atomic_symlink(apps_src, os.path.join(dl_dir, "nuttx-apps"))
-
-    cmocka_dl = os.path.join(dl_dir, "cmocka")
-    if not os.path.isdir(cmocka_dl):
-        logger.debug("Cloning CMocka...")
-        run(["git", "clone", "--depth", "1", "-b", "cmocka-1.1.7",
-             "https://gitlab.com/cmocka/cmocka.git", cmocka_dl])
-
-    return nuttx_src, apps_src, cmocka_dl
+    """Resolve NuttX kernel + apps + CMocka (dev trees or manifest pins)."""
+    return download.ensure_nuttx_sources(ove_dir)
 
 
 def _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, app_subdir):
@@ -2985,40 +2822,9 @@ def test_nuttx_startup(ove_dir, output_dir):
     return result
 
 
-def _resolve_zephyr_test_workspace(ove_dir, west):
+def _resolve_zephyr_test_workspace(ove_dir, west=None):
     """Return the Zephyr west workspace for test suites (active dev tree or pinned)."""
-    from . import zephyr as zephyr_dev
-    if zephyr_dev.is_dev_mode(ove_dir):
-        zephyr_dev.require_zephyr(ove_dir)
-        return zephyr_dev.dev_workspace(ove_dir)
-
-    dl_dir = os.path.join(ove_dir, "dl")
-    manifest = load_manifest(ove_dir)
-    default_rev = get_component(manifest, "rtos", "zephyr", "version")
-    zephyr_url = get_component(manifest, "rtos", "zephyr", "url")
-    zephyr_branch = get_component(manifest, "rtos", "zephyr", "branch")
-    dl_hash = hashlib.sha256(default_rev.encode()).hexdigest()[:8]
-
-    hash_dir = os.path.join(dl_dir, f"zephyr-workspace-{dl_hash}")
-    if not os.path.isdir(os.path.join(hash_dir, "zephyr")):
-        logger.debug("Zephyr workspace not found -- downloading...")
-        init_branch = (zephyr_branch if zephyr_branch
-                       else default_rev if "/" not in default_rev and len(default_rev) < 40
-                       else "main")
-        run([west, "init", "-m", zephyr_url, "--mr", init_branch, hash_dir])
-        zephyr_repo = os.path.join(hash_dir, "zephyr")
-        if (os.path.isdir(zephyr_repo)
-                and subprocess.run(
-                    ["git", "cat-file", "-e", f"{default_rev}^{{commit}}"],
-                    cwd=zephyr_repo, capture_output=True).returncode != 0):
-            run(["git", "-C", zephyr_repo, "fetch", "-q", "origin", default_rev])
-        run(["git", "-C", zephyr_repo, "checkout", default_rev])
-        run([west, "update"], cwd=hash_dir)
-        if os.path.isdir(hash_dir):
-            with open(os.path.join(hash_dir, ".west_update_done"), "w",
-                      encoding="utf-8") as f:
-                f.write(default_rev + "\n")
-    return hash_dir
+    return download.ensure_zephyr_workspace(ove_dir, west=west)
 
 
 def _run_zephyr_native_sim(ove_dir, output_dir, *, build_subdir, label,
@@ -3129,11 +2935,13 @@ def _build_renode_stm32f746(ove_dir, output_dir, *, label, zero_heap=False,
     stdio backend selection.
     """
     tc_dir = _ensure_arm_toolchain(ove_dir)
-    _ensure_stm32f746_renode_deps(ove_dir)
+    cube_dir, lwip_dir = _ensure_stm32f746_renode_deps(ove_dir)
     build = os.path.join(output_dir, "tests", label)
     logger.info(f"Building {label}")
     cmake_args = [
         f"-DOVE_TOOLCHAIN_DIR={tc_dir}",
+        f"-DSTM32CUBE_PATH={cube_dir}",
+        f"-DLWIP_PATH={lwip_dir}",
         f"-DOVE_ZERO_HEAP={'ON' if zero_heap else 'OFF'}",
         *extra_cmake,
     ]

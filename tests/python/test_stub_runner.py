@@ -269,11 +269,11 @@ class ZephyrSimRunnerTest(unittest.TestCase):
             stdout.write("[  PASSED  ] 1 test(s).\n")
             return 0
 
-        manifest = {"rtos": {"zephyr": {"version": "test-rev", "url": "unused"}}}
         with (
             TemporaryDirectory() as directory,
             mock.patch.object(ove_test, "_require_zephyr_python"),
-            mock.patch.object(ove_test, "load_manifest", return_value=manifest),
+            mock.patch.object(ove_test, "_resolve_zephyr_test_workspace",
+                              return_value=str(Path(directory) / "zephyr-ws")),
             mock.patch.object(ove_test, "run"),
             mock.patch.object(ove_test, "_run_owned_test_process", side_effect=run_binary),
             redirect_stdout(StringIO()),

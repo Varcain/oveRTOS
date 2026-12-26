@@ -68,11 +68,15 @@ def _copy_workspace(src, dst, *, exclude=()):
             shutil.copy2(s, d)
 
 
-def _refresh_lvgl_link(ove_dir, ws_dir, *, allow_download=False):
+def _refresh_lvgl_link(ove_dir, ws_dir, *, allow_download=False, replace_dir=False):
     """Point modules/lib/gui/lvgl in *ws_dir* at the manifest-pinned LVGL."""
+    from .download import _has_symlink_parent
+
     manifest = load_manifest(ove_dir)
     lvgl_tag = get_component(manifest, "libraries", "lvgl", "version")
     if not lvgl_tag:
+        return
+    if _has_symlink_parent(ws_dir, "modules", "lib", "gui"):
         return
     dl_dir = os.path.join(ove_dir, "dl")
     lvgl_dest, _, _ = hashed_dir(dl_dir, "lvgl", lvgl_tag)
@@ -81,17 +85,18 @@ def _refresh_lvgl_link(ove_dir, ws_dir, *, allow_download=False):
         if allow_download:
             from .download import _ensure_lvgl
             os.makedirs(dl_dir, exist_ok=True)
-            if not _ensure_lvgl(manifest, dl_dir, None, ws_dir):
+            if not _ensure_lvgl(manifest, dl_dir, None, ws_dir,
+                                replace_dir=replace_dir):
                 sys.exit(1)
             return
-        if os.path.lexists(zephyr_lvgl) and not os.path.islink(zephyr_lvgl):
-            return
-        os.makedirs(os.path.dirname(zephyr_lvgl), exist_ok=True)
-        update_symlink(zephyr_lvgl, lvgl_dest)
+        if os.path.islink(zephyr_lvgl):
+            update_symlink(zephyr_lvgl, lvgl_dest)
         return
-    os.makedirs(os.path.dirname(zephyr_lvgl), exist_ok=True)
     if os.path.isdir(zephyr_lvgl) and not os.path.islink(zephyr_lvgl):
+        if not replace_dir:
+            return
         shutil.rmtree(zephyr_lvgl)
+    os.makedirs(os.path.dirname(zephyr_lvgl), exist_ok=True)
     update_symlink(zephyr_lvgl, lvgl_dest)
 
 
@@ -163,7 +168,7 @@ def _init_dev_workspace(ove_dir, url, branch, pin):
             _git(zrepo, "remote", "set-url", "--push", "origin", ssh)
         if not _commit_exists(zrepo, pin):
             _git(zrepo, "fetch", "-q", "origin", pin)
-        _refresh_lvgl_link(ove_dir, part, allow_download=not seeded)
+        _refresh_lvgl_link(ove_dir, part, allow_download=not seeded, replace_dir=True)
         os.rename(part, ws_dir)
     except BaseException:
         _rm_path(part)
@@ -210,22 +215,18 @@ def _seed_pinned_workspace(ove_dir, dl_dir, dev_ws, new_pin, upstream_sha,
             if (old_pin_sha and _commit_exists(zrepo, old_pin_sha)
                     and _git(zrepo, "diff", "--quiet", old_pin_sha, upstream_sha,
                              "--", "west.yml", check=False).returncode != 0):
-                lvgl_link = os.path.join(part, "modules", "lib", "gui", "lvgl")
-                if os.path.islink(lvgl_link):
-                    os.unlink(lvgl_link)
-                from .download import _find_west
+                from .download import _find_west, _first_symlink_parent
+                sym = _first_symlink_parent(part, "modules", "lib", "gui", "lvgl")
+                if sym and sym != part:
+                    os.unlink(sym)
                 west = _find_west(ove_dir)
-                subprocess.run(
-                    [west, "config", "manifest.project-filter", "--", "-lvgl"],
-                    cwd=part, capture_output=True, text=True,
-                )
                 res = subprocess.run([west, "update"], cwd=part, text=True)
                 if res.returncode != 0:
                     logger.error(
                         f"west update failed while seeding pinned workspace {dest}; "
                         "not marking it complete. Fix network/modules and retry.")
                     sys.exit(1)
-            _refresh_lvgl_link(ove_dir, part)
+            _refresh_lvgl_link(ove_dir, part, replace_dir=True)
             with open(os.path.join(part, ".west_update_done"), "w", encoding="utf-8") as f:
                 f.write(new_pin + "\n")
             if os.path.isdir(dest):

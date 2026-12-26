@@ -112,12 +112,6 @@ def git_clone(url, tag, dest, name, submodules=None):
         _note_up_to_date(name)
         return True
 
-    if not submodules:
-        if not _git_clone_into(url, tag, dest, name):
-            return False
-        _note_fetched(name)
-        return True
-
     abs_dest = os.path.abspath(dest)
     parent, base = os.path.dirname(abs_dest), os.path.basename(abs_dest)
     os.makedirs(parent, exist_ok=True)
@@ -134,15 +128,16 @@ def git_clone(url, tag, dest, name, submodules=None):
             if not _git_clone_into(url, tag, part, name, clean_on_retry=True):
                 shutil.rmtree(part, ignore_errors=True)
                 return False
-            _note_fetching(name, "initializing submodules...")
-            cmd = ["git", "-C", part, "submodule", "update",
-                   "--init", "--depth", "1"] + submodules
-            ret = subprocess.run(cmd, capture_output=True, text=True)
-            if ret.returncode != 0:
-                shutil.rmtree(part, ignore_errors=True)
-                logger.error(f"submodule init failed for {name}")
-                logger.error(f"{ret.stderr}")
-                return False
+            if submodules:
+                _note_fetching(name, "initializing submodules...")
+                cmd = ["git", "-C", part, "submodule", "update",
+                       "--init", "--depth", "1"] + submodules
+                ret = subprocess.run(cmd, capture_output=True, text=True)
+                if ret.returncode != 0:
+                    shutil.rmtree(part, ignore_errors=True)
+                    logger.error(f"submodule init failed for {name}")
+                    logger.error(f"{ret.stderr}")
+                    return False
             os.rename(part, dest)
         except BaseException:
             shutil.rmtree(part, ignore_errors=True)
@@ -459,7 +454,7 @@ def discard_old_nuttx_trees(ove_dir, dl_dir):
             + _discard_old_pinned_trees(dl_dir, "nuttx-apps", apps_rev))
 
 
-_STM32CUBEF7_SUBMODULES = [
+STM32CUBE_SUBMODULES = [
     "Drivers/STM32F7xx_HAL_Driver",
     "Drivers/CMSIS/Device/ST/STM32F7xx",
     "Drivers/BSP/STM32746G-Discovery",
@@ -470,11 +465,66 @@ _STM32CUBEF7_SUBMODULES = [
     "Drivers/BSP/Components/rk043fn48h",
 ]
 
+CMOCKA_URL = "https://gitlab.com/cmocka/cmocka.git"
+CMOCKA_TAG = "cmocka-1.1.7"
+
 
 def download_lvgl(manifest, dl_dir, ws_dl_dir=None):
     """Download LVGL and link it as dl/lvgl."""
     return _download_git_component(
         manifest, ("libraries", "lvgl"), "lvgl", "LVGL", dl_dir, ws_dl_dir)
+
+
+def _ensure_git_component(ove_dir, path, dl_prefix, label, *, manifest=None,
+                          submodules=None):
+    """Ensure a manifest-pinned git checkout in dl/ and return its path."""
+    dl_dir = os.path.join(ove_dir, "dl")
+    os.makedirs(dl_dir, exist_ok=True)
+    if manifest is None:
+        manifest = load_manifest(ove_dir)
+    if not _download_git_component(
+            manifest, path, dl_prefix, label, dl_dir, submodules=submodules):
+        sys.exit(1)
+    rev = get_component(manifest, *path, "version")
+    dest, _, _ = hashed_dir(dl_dir, dl_prefix, rev)
+    return dest
+
+
+def ensure_freertos_kernel(ove_dir, *, manifest=None):
+    """Ensure pinned FreeRTOS-Kernel checkout in dl/ and return its path."""
+    return _ensure_git_component(
+        ove_dir, ("rtos", "freertos", "kernel"),
+        "FreeRTOS-Kernel", "FreeRTOS-Kernel", manifest=manifest)
+
+
+def ensure_stm32cubef7(ove_dir, *, manifest=None):
+    """Ensure pinned STM32CubeF7 checkout in dl/ and return its path."""
+    return _ensure_git_component(
+        ove_dir, ("rtos", "freertos", "stm32cubef7"),
+        "STM32CubeF7", "STM32CubeF7", manifest=manifest,
+        submodules=STM32CUBE_SUBMODULES)
+
+
+def ensure_lwip(ove_dir, *, manifest=None):
+    """Ensure pinned lwIP checkout in dl/ and return its path."""
+    return _ensure_git_component(
+        ove_dir, ("libraries", "lwip"), "lwip", "lwIP", manifest=manifest)
+
+
+def ensure_lvgl(ove_dir, *, manifest=None):
+    """Ensure pinned LVGL checkout in dl/ (and dl/lvgl symlink) and return its path."""
+    return _ensure_git_component(
+        ove_dir, ("libraries", "lvgl"), "lvgl", "LVGL", manifest=manifest)
+
+
+def ensure_cmocka(ove_dir):
+    """Ensure CMocka checkout in dl/cmocka and return its path."""
+    dl_dir = os.path.join(ove_dir, "dl")
+    os.makedirs(dl_dir, exist_ok=True)
+    dest = os.path.join(dl_dir, "cmocka")
+    if not git_clone(CMOCKA_URL, CMOCKA_TAG, dest, "CMocka"):
+        sys.exit(1)
+    return dest
 
 
 def download_freertos(config, dl_dir, build_dir, ws_dl_dir=None,
@@ -493,7 +543,7 @@ def download_freertos(config, dl_dir, build_dir, ws_dl_dir=None,
         ok = _download_git_component(
             manifest, ("rtos", "freertos", "stm32cubef7"), "STM32CubeF7",
             "STM32CubeF7", dl_dir, ws_dl_dir,
-            submodules=_STM32CUBEF7_SUBMODULES) and ok
+            submodules=STM32CUBE_SUBMODULES) and ok
 
     return download_lvgl(manifest, dl_dir, ws_dl_dir) and ok
 
@@ -509,7 +559,24 @@ def _find_west(ove_dir):
     return "west"
 
 
-def _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
+def _first_symlink_parent(root_dir, *parts):
+    """Return the first symlink along *root_dir* and *parts*, or None."""
+    if os.path.islink(root_dir):
+        return root_dir
+    cur = root_dir
+    for part in parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return cur
+    return None
+
+
+def _has_symlink_parent(root_dir, *parts):
+    """Return True if *root_dir* or any component in *parts* is a symlink."""
+    return _first_symlink_parent(root_dir, *parts) is not None
+
+
+def _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir, *, replace_dir=True):
     """Clone LVGL and wire up the workspace symlinks.
 
     Called on both the fast (cache-hit) and slow paths. CI caches
@@ -525,28 +592,82 @@ def _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
     lvgl_tag = get_component(manifest, "libraries", "lvgl", "version")
     lvgl_dest, _, _ = hashed_dir(dl_dir, "lvgl", lvgl_tag, ws_dl_dir)
 
+    if _has_symlink_parent(zephyr_dir, "modules", "lib", "gui"):
+        return True
+
     # Replace bundled LVGL (from west update) with a symlink so all
     # backends compile the same LVGL version. Zephyr's module glue
     # under zephyr/modules/lvgl stays intact.
     zephyr_lvgl = os.path.join(zephyr_dir, "modules", "lib", "gui", "lvgl")
-    os.makedirs(os.path.dirname(zephyr_lvgl), exist_ok=True)
     if os.path.isdir(zephyr_lvgl) and not os.path.islink(zephyr_lvgl):
+        if not replace_dir:
+            return True
         shutil.rmtree(zephyr_lvgl)
+    os.makedirs(os.path.dirname(zephyr_lvgl), exist_ok=True)
     update_symlink(zephyr_lvgl, lvgl_dest)
     return True
 
 
+def _west_manifest_valid(zephyr_dir, zephyr_repo, west):
+    """Return True if *west* resolves *zephyr_dir*'s manifest inside *zephyr_repo*."""
+    west_dir = os.path.join(zephyr_dir, ".west")
+    cfg_path = os.path.join(west_dir, "config")
+    if (os.path.islink(west_dir) or not os.path.isdir(west_dir)
+            or os.path.islink(cfg_path) or not os.path.isfile(cfg_path)):
+        return False
+    env = {k: v for k, v in os.environ.items() if k != "ZEPHYR_BASE"}
+    res = subprocess.run(
+        [west, "manifest", "--path"],
+        cwd=zephyr_dir, env=env, capture_output=True, text=True)
+    if res.returncode != 0:
+        return False
+    manifest_path = res.stdout.strip()
+    if not manifest_path or not os.path.isfile(manifest_path):
+        return False
+    zephyr_real = os.path.realpath(zephyr_repo)
+    try:
+        return os.path.commonpath(
+            [zephyr_real, os.path.realpath(manifest_path)]) == zephyr_real
+    except ValueError:
+        return False
+
+
+def _zephyr_repo_valid(zephyr_repo):
+    """Return True if *zephyr_repo* is the root of its own non-symlink git repo."""
+    if os.path.islink(zephyr_repo) or not os.path.isdir(zephyr_repo):
+        return False
+    dot_git = os.path.join(zephyr_repo, ".git")
+    if os.path.islink(dot_git) or not os.path.exists(dot_git):
+        return False
+    res = subprocess.run(
+        ["git", "-C", zephyr_repo, "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True)
+    if res.returncode != 0:
+        return False
+    return os.path.realpath(res.stdout.strip()) == os.path.realpath(zephyr_repo)
+
+
+def _zephyr_workspace_ready(zephyr_dir, zephyr_repo, west):
+    """Return True if *zephyr_dir* has a valid git zephyr/ repo and west manifest."""
+    return (_zephyr_repo_valid(zephyr_repo)
+            and _west_manifest_valid(zephyr_dir, zephyr_repo, west))
+
+
 def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
-                    ove_dir=None, manifest=None):
+                    ove_dir=None, manifest=None, *, west=None):
     """Download Zephyr sources via west."""
     from . import zephyr as zephyr_dev
     dev_ok = _check_dev_copy(ove_dir, zephyr_dev.SPEC)
     if dev_ok is not None:
         if not dev_ok:
             return False
+        dev_ws = zephyr_dev.dev_workspace(ove_dir)
+        if os.path.islink(dev_ws):
+            logger.error(f"Zephyr workspace path must not be a symlink: {dev_ws}")
+            return False
         _note_up_to_date("Zephyr (dev mode)")
-        return _ensure_lvgl(manifest, dl_dir, ws_dl_dir,
-                            zephyr_dev.dev_workspace(ove_dir))
+        return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, dev_ws,
+                            replace_dir=False)
 
     url = get_component(manifest, "rtos", "zephyr", "url")
     branch = get_component(manifest, "rtos", "zephyr", "branch")
@@ -555,67 +676,157 @@ def download_zephyr(config, dl_dir, build_dir, ws_dl_dir=None,
         logger.error("zephyr version/url missing from manifest.yaml")
         return False
 
+    west = west or _find_west(ove_dir or ".")
     zephyr_dir, link, global_link = hashed_dir(dl_dir, "zephyr-workspace", rev,
                                                ws_dl_dir)
+    if os.path.islink(zephyr_dir):
+        logger.error(f"Zephyr workspace path must not be a symlink: {zephyr_dir}")
+        return False
+
+    zephyr_repo = os.path.join(zephyr_dir, "zephyr")
     west_done_marker = os.path.join(zephyr_dir, ".west_update_done")
-    if os.path.isfile(west_done_marker):
-        _note_up_to_date("Zephyr")
-        _link_download(zephyr_dir, link, global_link)
-        return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir)
+    try:
+        if (os.path.isfile(west_done_marker)
+                and _zephyr_workspace_ready(zephyr_dir, zephyr_repo, west)):
+            _note_up_to_date("Zephyr")
+            _link_download(zephyr_dir, link, global_link)
+            return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir)
+    except OSError as exc:
+        logger.error(f"west failed to execute ({west}): {exc}")
+        return False
 
-    west = _find_west(ove_dir or ".")
+    abs_dir = os.path.abspath(zephyr_dir)
+    parent, base = os.path.dirname(abs_dir), os.path.basename(abs_dir)
+    os.makedirs(parent, exist_ok=True)
+    lock_path = os.path.join(parent, f".{base}.lock")
 
-    # Run west init if not already initialized
-    west_config = os.path.join(zephyr_dir, ".west")
-    if not os.path.isdir(west_config):
-        _note_fetching("Zephyr", f"initializing west workspace (rev: {rev})...")
-        os.makedirs(zephyr_dir, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.islink(zephyr_dir):
+            logger.error(f"Zephyr workspace path must not be a symlink: {zephyr_dir}")
+            return False
+        try:
+            ready = _zephyr_workspace_ready(zephyr_dir, zephyr_repo, west)
+        except OSError as exc:
+            logger.error(f"west failed to execute ({west}): {exc}")
+            return False
+        if os.path.isfile(west_done_marker) and ready:
+            _note_up_to_date("Zephyr")
+            _link_download(zephyr_dir, link, global_link)
+            return _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir)
 
         init_branch = (branch if branch
                        else rev if '/' not in rev and len(rev) < 40
                        else "main")
-        ret = subprocess.run(
-            [west, "init", "-m", url, "--mr", init_branch, zephyr_dir],
-            capture_output=True, text=True)
-        if ret.returncode != 0:
-            logger.error(f"west init failed: {ret.stderr}")
-            return False
 
-        if init_branch != rev:
-            zephyr_repo = os.path.join(zephyr_dir, "zephyr")
+        # Run west init if .west/config or zephyr/ git repo is missing/corrupt
+        west_config = os.path.join(zephyr_dir, ".west")
+        fresh_init = False
+        if not ready:
+            try:
+                ver = subprocess.run(
+                    [west, "--version"], capture_output=True, text=True)
+            except OSError as exc:
+                logger.error(f"west failed to execute ({west}): {exc}")
+                return False
+            if ver.returncode != 0:
+                logger.error(f"west failed to execute ({west}): {ver.stderr}")
+                return False
+            if os.path.islink(west_config) or os.path.isfile(west_config):
+                os.unlink(west_config)
+            elif os.path.isdir(west_config):
+                shutil.rmtree(west_config)
+            if os.path.islink(zephyr_repo) or os.path.isfile(zephyr_repo):
+                os.unlink(zephyr_repo)
+            elif os.path.isdir(zephyr_repo):
+                shutil.rmtree(zephyr_repo)
+            if os.path.isfile(west_done_marker):
+                os.unlink(west_done_marker)
+            _note_fetching("Zephyr", f"initializing west workspace (rev: {rev})...")
+            os.makedirs(zephyr_dir, exist_ok=True)
+            try:
+                ret = subprocess.run(
+                    [west, "init", "-m", url, "--mr", init_branch, zephyr_dir],
+                    capture_output=True, text=True)
+            except OSError as exc:
+                logger.error(f"west failed to execute ({west}): {exc}")
+                return False
+            if ret.returncode != 0:
+                logger.error(f"west init failed: {ret.stderr}")
+                return False
+            fresh_init = True
+        else:
+            _note_fetching("Zephyr", "running west update...")
+
+        # Ensure rev is checked out before west update, including after an
+        # interrupted init where .west/config and zephyr/ exist without
+        # .west_update_done.
+        if not fresh_init or init_branch != rev:
+            if not _zephyr_repo_valid(zephyr_repo):
+                logger.error(f"Zephyr repository invalid after init: {zephyr_repo}")
+                return False
             if subprocess.run(
                     ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
                     cwd=zephyr_repo, capture_output=True).returncode != 0:
-                subprocess.run(
+                fetch_ret = subprocess.run(
                     ["git", "fetch", "-q", "origin", rev],
                     cwd=zephyr_repo, capture_output=True, text=True)
+                if fetch_ret.returncode != 0:
+                    logger.error(f"git fetch {rev} failed: {fetch_ret.stderr}")
+                    return False
             ret = subprocess.run(
                 ["git", "checkout", rev],
                 cwd=zephyr_repo, capture_output=True, text=True)
             if ret.returncode != 0:
                 logger.error(f"git checkout {rev} failed: {ret.stderr}")
                 return False
-    else:
-        _note_fetching("Zephyr", "running west update...")
 
-    # Always run west update if marker is missing
-    ret = subprocess.run(
-        [west, "update"],
-        cwd=zephyr_dir, capture_output=True, text=True)
-    if ret.returncode != 0:
-        logger.error(f"west update failed: {ret.stderr}")
-        return False
+        # Unlink any symlink along modules/lib/gui/lvgl before west update so
+        # west writes into zephyr_dir rather than mutating an external target.
+        sym = _first_symlink_parent(zephyr_dir, "modules", "lib", "gui", "lvgl")
+        if sym and sym != zephyr_dir:
+            os.unlink(sym)
 
-    if not _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
-        return False
+        # Always run west update if marker is missing
+        try:
+            ret = subprocess.run(
+                [west, "update"],
+                cwd=zephyr_dir, capture_output=True, text=True)
+        except OSError as exc:
+            logger.error(f"west failed to execute ({west}): {exc}")
+            return False
+        if ret.returncode != 0:
+            logger.error(f"west update failed: {ret.stderr}")
+            return False
 
-    # Mark as complete
-    with open(west_done_marker, "w") as f:
-        f.write(rev + "\n")
+        if not _ensure_lvgl(manifest, dl_dir, ws_dl_dir, zephyr_dir):
+            return False
 
-    _link_download(zephyr_dir, link, global_link)
-    _note_fetched("Zephyr")
-    return True
+        # Mark as complete
+        with open(west_done_marker, "w") as f:
+            f.write(rev + "\n")
+
+        _link_download(zephyr_dir, link, global_link)
+        _note_fetched("Zephyr")
+        return True
+
+
+def ensure_zephyr_workspace(ove_dir, *, manifest=None, west=None):
+    """Ensure the active Zephyr west workspace (dev tree or pinned) and return its path."""
+    from . import zephyr as zephyr_dev
+
+    if zephyr_dev.is_dev_mode(ove_dir):
+        zephyr_dev.require_zephyr(ove_dir)
+        return zephyr_dev.dev_workspace(ove_dir)
+
+    dl_dir = os.path.join(ove_dir, "dl")
+    os.makedirs(dl_dir, exist_ok=True)
+    if manifest is None:
+        manifest = load_manifest(ove_dir)
+    if not download_zephyr({}, dl_dir, build_dir=None, ws_dl_dir=None,
+                           ove_dir=ove_dir, manifest=manifest, west=west):
+        sys.exit(1)
+    return zephyr_dev.pinned_workspace(ove_dir, manifest=manifest)
 
 
 def download_nuttx(config, dl_dir, build_dir, ws_dl_dir=None, manifest=None,
@@ -643,6 +854,35 @@ def download_nuttx(config, dl_dir, build_dir, ws_dl_dir=None, manifest=None,
 
     # External LVGL — NuttX no longer uses bundled nuttx-apps LVGL.
     return download_lvgl(manifest, dl_dir, ws_dl_dir) and ok
+
+
+def ensure_nuttx_sources(ove_dir, *, manifest=None):
+    """Ensure NuttX kernel, apps (dev trees or manifest pins), and CMocka.
+
+    Returns ``(nuttx_dir, apps_dir, cmocka_dir)``.
+    """
+    from . import nuttx as nuttx_dev
+
+    if nuttx_dev.is_dev_mode(ove_dir):
+        nuttx_src = nuttx_dev.require_nuttx(ove_dir, manifest=manifest)
+    else:
+        if manifest is None:
+            manifest = load_manifest(ove_dir)
+        nuttx_src = _ensure_git_component(
+            ove_dir, ("rtos", "nuttx", "kernel"), "nuttx", "NuttX",
+            manifest=manifest)
+
+    if nuttx_dev.is_apps_dev_mode(ove_dir):
+        apps_src = nuttx_dev.require_apps(ove_dir, manifest=manifest)
+    else:
+        if manifest is None:
+            manifest = load_manifest(ove_dir)
+        apps_src = _ensure_git_component(
+            ove_dir, ("rtos", "nuttx", "apps"), "nuttx-apps", "NuttX apps",
+            manifest=manifest)
+
+    cmocka_src = ensure_cmocka(ove_dir)
+    return nuttx_src, apps_src, cmocka_src
 
 
 def ensure_rust_target(config, dl_dir):
@@ -736,18 +976,26 @@ def ensure_rust_target(config, dl_dir):
     return True
 
 
-def download_zig_toolchain(config, dl_dir, toolchains_dir, manifest=None):
-    """Download and extract Zig toolchain."""
+def _zig_arch():
+    """Return Zig release architecture name for this host, or None."""
     import platform
 
-    version = get_component(manifest, "toolchains", "zig", "version")
     arch = platform.machine()
-    if arch == "x86_64":
-        zig_arch = "x86_64"
-    elif arch == "aarch64":
-        zig_arch = "aarch64"
-    else:
-        logger.error(f"unsupported architecture for Zig: {arch}")
+    if arch in ("x86_64", "aarch64"):
+        return arch
+    return None
+
+
+def download_zig_toolchain(config, dl_dir, toolchains_dir, manifest=None):
+    """Download and extract Zig toolchain."""
+    version = get_component(manifest, "toolchains", "zig", "version")
+    if not version:
+        logger.error("zig version missing from manifest.yaml")
+        return False
+    zig_arch = _zig_arch()
+    if not zig_arch:
+        import platform
+        logger.error(f"unsupported architecture for Zig: {platform.machine()}")
         return False
 
     dirname = f"zig-{zig_arch}-linux-{version}"
@@ -767,6 +1015,60 @@ def download_zig_toolchain(config, dl_dir, toolchains_dir, manifest=None):
 
     _note_fetched("Zig")
     return True
+
+
+def _find_installed_zig(toolchains_dir, version=None):
+    """Return executable zig under *toolchains_dir* for this host arch and *version*."""
+    if not os.path.isdir(toolchains_dir):
+        return None
+    zig_arch = _zig_arch()
+    if not zig_arch:
+        return None
+    if version:
+        p = os.path.join(toolchains_dir, f"zig-{zig_arch}-linux-{version}", "zig")
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+        return None
+    prefix = f"zig-{zig_arch}-linux-"
+    for name in sorted(os.listdir(toolchains_dir)):
+        if not name.startswith(prefix):
+            continue
+        p = os.path.join(toolchains_dir, name, "zig")
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def find_zig(ove_dir, *, allow_download=False, manifest=None):
+    """Locate the Zig binary: pinned toolchain dir, optional download, then PATH.
+
+    When ``toolchains.zig.version`` is present in ``manifest.yaml``, in-tree
+    discovery strictly matches ``zig-<host-arch>-linux-<version>/zig`` and
+    ignores mismatched versions or foreign architectures before falling back
+    to optional download and ``PATH``.
+    """
+    if manifest is None:
+        try:
+            manifest = load_manifest(ove_dir)
+        except FileNotFoundError:
+            manifest = {}
+    version = get_component(manifest, "toolchains", "zig", "version")
+    toolchains_dir = os.path.join(ove_dir, "output", "toolchains")
+
+    zig = _find_installed_zig(toolchains_dir, version)
+    if zig:
+        return zig
+
+    if allow_download and version:
+        dl_dir = os.path.join(ove_dir, "dl")
+        os.makedirs(dl_dir, exist_ok=True)
+        os.makedirs(toolchains_dir, exist_ok=True)
+        if download_zig_toolchain({}, dl_dir, toolchains_dir, manifest=manifest):
+            zig = _find_installed_zig(toolchains_dir, version)
+            if zig:
+                return zig
+
+    return shutil.which("zig")
 
 
 def _zephyr_sdk_arch():

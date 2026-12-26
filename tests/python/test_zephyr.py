@@ -405,6 +405,42 @@ class ZephyrModifyAndBranchSwitchTest(_ZephyrFixture):
         zephyr._refresh_lvgl_link(str(self.root), str(dev_ws), allow_download=False)
         self.assertEqual(os.path.realpath(lvgl_link), str(self.lvgl_dir))
 
+        # _on_reuse_dev (default replace_dir=False) preserves a user's real
+        # modules/lib/gui/lvgl directory both when dl/lvgl-<tag> is absent and when it exists.
+        lvgl_link.unlink()
+        lvgl_link.mkdir(parents=True)
+        user_file = lvgl_link / "local_edit.c"
+        user_file.write_text("// user checkout\n", encoding="utf-8")
+        zephyr._on_reuse_dev(str(self.root))
+        self.assertFalse(lvgl_link.is_symlink())
+        self.assertTrue(user_file.is_file())
+
+        self.lvgl_dir.mkdir(parents=True, exist_ok=True)
+        (self.lvgl_dir / "lvgl.h").write_text("#define LVGL 1\n", encoding="utf-8")
+        zephyr._on_reuse_dev(str(self.root))
+        self.assertFalse(lvgl_link.is_symlink())
+        self.assertTrue(user_file.is_file())
+
+        # _refresh_lvgl_link(..., allow_download=True, replace_dir=False) must also
+        # preserve a real modules/lib/gui/lvgl checkout without mocking _ensure_lvgl.
+        shutil.rmtree(self.lvgl_dir)
+
+        def fake_clone(_url, _tag, dest, _name, submodules=None):
+            os.makedirs(dest, exist_ok=True)
+            return True
+
+        with mock.patch.object(download, "git_clone", side_effect=fake_clone):
+            zephyr._refresh_lvgl_link(
+                str(self.root), str(dev_ws), allow_download=True, replace_dir=False)
+        self.assertFalse(lvgl_link.is_symlink())
+        self.assertTrue(user_file.is_file())
+        self.assertTrue(self.lvgl_dir.is_dir())
+
+        # replace_dir=True with an existing dl/lvgl-<tag> replaces a real directory with the symlink.
+        zephyr._refresh_lvgl_link(str(self.root), str(dev_ws), allow_download=False, replace_dir=True)
+        self.assertTrue(lvgl_link.is_symlink())
+        self.assertEqual(os.path.realpath(lvgl_link), os.path.realpath(self.lvgl_dir))
+
     def test_modify_falls_back_to_west_init_when_dl_cache_absent(self):
         cached = Path(zephyr.pinned_workspace(str(self.root)))
         shutil.rmtree(cached)
@@ -615,8 +651,8 @@ class ZephyrFinishTest(_ZephyrFixture):
         self.assertEqual((self.global_patches / "0000-global-fix.patch").read_text(encoding="utf-8"), orig_patch)
         self.assertTrue(zephyr.is_dev_mode(str(self.root)))
 
-        # Case 2: west update SUCCEEDS -> lvgl symlink was unlinked BEFORE west update,
-        # project-filter -lvgl was configured, dl/lvgl untouched, and symlink restored after.
+        # Case 2: west update SUCCEEDS -> lvgl symlink was unlinked BEFORE west update
+        # (without persisting a project-filter), dl/lvgl untouched, and symlink restored after.
         west_calls = []
         lvgl_present_during_update = []
 
@@ -626,6 +662,9 @@ class ZephyrFinishTest(_ZephyrFixture):
                 if len(cmd) >= 2 and cmd[1] == "update":
                     lvgl_path = Path(kwargs["cwd"]) / "modules/lib/gui/lvgl"
                     lvgl_present_during_update.append(lvgl_path.exists() or lvgl_path.is_symlink())
+                    # Simulate west update cloning upstream's bundled lvgl dir.
+                    lvgl_path.mkdir(parents=True, exist_ok=True)
+                    (lvgl_path / "upstream_bundled.txt").write_text("bundled\n", encoding="utf-8")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             return real_run(cmd, **kwargs)
 
@@ -634,14 +673,70 @@ class ZephyrFinishTest(_ZephyrFixture):
             self._cmd(qemu_ws, finish=True)
 
         self.assertEqual(lvgl_present_during_update, [False])
-        self.assertIn(["west", "config", "manifest.project-filter", "--", "-lvgl"], west_calls)
-        self.assertIn(["west", "update"], west_calls)
+        self.assertEqual(west_calls, [["west", "update"]])
         self.assertTrue((new_dl / ".west_update_done").is_file())
+        self.assertTrue((new_dl / "modules/lib/gui/lvgl").is_symlink())
         self.assertEqual(
             os.path.realpath(new_dl / "modules/lib/gui/lvgl"),
             os.path.realpath(self.lvgl_dir),
         )
         self.assertTrue((self.lvgl_dir / "lvgl.h").is_file())
+
+        # When dl/lvgl-<hash> is absent, _seed_pinned_workspace does not delete
+        # the west-cloned directory or leave a dangling symlink behind.
+        old_pin_sha = _git(repo, "rev-parse", "v4.4.0^{commit}")
+        new_pin_sha = _git(repo, "rev-parse", "v4.4.1^{commit}")
+        shutil.rmtree(self.lvgl_dir)
+        shutil.rmtree(new_dl)
+        with mock.patch("ove.download._find_west", return_value="west"), \
+                mock.patch.object(zephyr.subprocess, "run", side_effect=ok_west_update):
+            zephyr._seed_pinned_workspace(
+                str(self.root), str(self.root / "dl"), zephyr.dev_workspace(str(self.root)),
+                "v4.4.1", new_pin_sha, old_pin_sha=old_pin_sha,
+            )
+        seeded_lvgl = new_dl / "modules/lib/gui/lvgl"
+        self.assertFalse(seeded_lvgl.is_symlink())
+        self.assertTrue((seeded_lvgl / "upstream_bundled.txt").is_file())
+
+        # _seed_pinned_workspace unlinks a copied symlinked modules/lib/gui in
+        # part before west update, leaving the external target directory untouched.
+        external_gui = self.root / "external_gui"
+        (external_gui / "lvgl").mkdir(parents=True)
+        sentinel = external_gui / "lvgl" / "keep_me.c"
+        sentinel.write_text("// outside workspace\n", encoding="utf-8")
+        self.lvgl_dir.mkdir(parents=True, exist_ok=True)
+        dev_ws = Path(zephyr.dev_workspace(str(self.root)))
+        gui_dir = dev_ws / "modules/lib/gui"
+        if gui_dir.is_symlink():
+            gui_dir.unlink()
+        elif gui_dir.is_dir():
+            shutil.rmtree(gui_dir)
+        gui_dir.parent.mkdir(parents=True, exist_ok=True)
+        gui_dir.symlink_to(external_gui)
+        shutil.rmtree(new_dl)
+        gui_existed_during_update = []
+
+        def check_unlinked_gui_update(cmd, **kwargs):
+            if cmd and cmd[0] == "west" and len(cmd) >= 2 and cmd[1] == "update":
+                part_gui = Path(kwargs["cwd"]) / "modules/lib/gui"
+                gui_existed_during_update.append(part_gui.exists() or part_gui.is_symlink())
+                lvgl_path = part_gui / "lvgl"
+                lvgl_path.mkdir(parents=True, exist_ok=True)
+                (lvgl_path / "upstream_bundled.txt").write_text("bundled\n", encoding="utf-8")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return real_run(cmd, **kwargs)
+
+        with mock.patch("ove.download._find_west", return_value="west"), \
+                mock.patch.object(zephyr.subprocess, "run", side_effect=check_unlinked_gui_update):
+            zephyr._seed_pinned_workspace(
+                str(self.root), str(self.root / "dl"), str(dev_ws),
+                "v4.4.1", new_pin_sha, old_pin_sha=old_pin_sha,
+            )
+        self.assertEqual(gui_existed_during_update, [False])
+        self.assertTrue(sentinel.is_file())
+        self.assertFalse((external_gui / "lvgl").is_symlink())
+        self.assertFalse((new_dl / "modules/lib/gui").is_symlink())
+        self.assertTrue((new_dl / "modules/lib/gui/lvgl").is_symlink())
 
     def test_online_rejects_stale_remote_tracking_ref_and_offline_uses_fallback(self):
         qemu_ws = self._make_ws(rtos="zephyr", board="qemu-mps2-an500")
@@ -1200,6 +1295,33 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
         dl_run.assert_not_called()
         ensure_lvgl.assert_called_once()
         self.assertEqual(ensure_lvgl.call_args.args[3], zephyr.dev_workspace(str(self.root)))
+        self.assertEqual(ensure_lvgl.call_args.kwargs, {"replace_dir": False})
+
+        # Without mocking _ensure_lvgl: download_zephyr in dev mode preserves a
+        # real modules/lib/gui/lvgl checkout with uncommitted files.
+        dev_ws = Path(zephyr.dev_workspace(str(self.root)))
+        dev_lvgl = dev_ws / "modules/lib/gui/lvgl"
+        if dev_lvgl.is_symlink():
+            dev_lvgl.unlink()
+        dev_lvgl.mkdir(parents=True, exist_ok=True)
+        uncommitted = dev_lvgl / "wip.c"
+        uncommitted.write_text("// uncommitted work\n", encoding="utf-8")
+
+        def fake_clone(_url, _tag, dest, _name, submodules=None):
+            os.makedirs(dest, exist_ok=True)
+            return True
+
+        with mock.patch.object(download, "git_clone", side_effect=fake_clone):
+            ok = download.download_zephyr(
+                {},
+                str(self.root / "dl"),
+                str(self.root / "output/ws/build"),
+                ove_dir=str(self.root),
+                manifest=load_manifest(str(self.root)),
+            )
+        self.assertTrue(ok)
+        self.assertFalse(dev_lvgl.is_symlink())
+        self.assertTrue(uncommitted.is_file())
 
 
 if __name__ == "__main__":

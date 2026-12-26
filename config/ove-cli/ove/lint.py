@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 
+from . import download
 from . import lint_backend_struct
 from . import lint_doc_snippets
 from . import lint_version
@@ -174,26 +175,8 @@ def _cargo_fmt(ove_dir, check):
     return ("cargo fmt", "OK", f"{len(crates)} crates")
 
 
-def _find_zig(ove_dir):
-    """Resolve the zig binary path.
-
-    Prefers the in-tree toolchain at output/toolchains/zig-*-linux-*/zig
-    (downloaded by `ove download` per manifest.yaml), so lint matches the
-    same compiler the build uses. Falls back to PATH so contributors with
-    a system zig don't have to bootstrap the workspace just to lint.
-    """
-    toolchains = os.path.join(ove_dir, "output", "toolchains")
-    if os.path.isdir(toolchains):
-        for name in sorted(os.listdir(toolchains)):
-            if name.startswith("zig-"):
-                p = os.path.join(toolchains, name, "zig")
-                if os.path.isfile(p) and os.access(p, os.X_OK):
-                    return p
-    return shutil.which("zig")
-
-
 def _zig_fmt(ove_dir, check):
-    zig = _find_zig(ove_dir)
+    zig = download.find_zig(ove_dir, allow_download=False)
     if not zig:
         return ("zig fmt", "SKIP", "not installed (run `ove download` first)")
     files = list(_glob(ove_dir, ".zig"))
@@ -571,7 +554,7 @@ def _zig_ast_check(ove_dir, check):
     built-in equivalent.
     """
     del check
-    zig = _find_zig(ove_dir)
+    zig = download.find_zig(ove_dir, allow_download=False)
     if not zig:
         return ("zig ast-check", "SKIP", "not installed (run `ove download` first)")
     files = list(_glob(ove_dir, ".zig"))

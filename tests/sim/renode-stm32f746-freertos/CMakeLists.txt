@@ -85,13 +85,15 @@ set(FREERTOS_SRC ${freertos_kernel_SOURCE_DIR})
 set(FREERTOS_PORT ${FREERTOS_SRC}/portable/GCC/ARM_CM7/r0p1)
 add_compile_definitions(OVE_FREERTOS_IRQ_PORT_SUPPORTED=1)
 
-file(GLOB _CUBE_F7_CANDIDATES "${OVE_ROOT}/dl/STM32CubeF7-*")
-if(NOT _CUBE_F7_CANDIDATES)
-    message(FATAL_ERROR
-        "STM32CubeF7 not found under ${OVE_ROOT}/dl/. "
-        "Run 'make download' or any 'make stm32f746g-discovery.freertos.<app>' first.")
+if(NOT STM32CUBE_PATH OR NOT EXISTS "${STM32CUBE_PATH}")
+    file(GLOB _CUBE_F7_CANDIDATES "${OVE_ROOT}/dl/STM32CubeF7-*")
+    if(NOT _CUBE_F7_CANDIDATES)
+        message(FATAL_ERROR
+            "STM32CubeF7 not found under ${OVE_ROOT}/dl/. "
+            "Run 'make download' or any 'make stm32f746g-discovery.freertos.<app>' first.")
+    endif()
+    list(GET _CUBE_F7_CANDIDATES 0 STM32CUBE_PATH)
 endif()
-list(GET _CUBE_F7_CANDIDATES 0 STM32CUBE_PATH)
 message(STATUS "STM32CubeF7: ${STM32CUBE_PATH}")
 
 set(STM32_HAL_DIR  ${STM32CUBE_PATH}/Drivers/STM32F7xx_HAL_Driver)
@@ -198,12 +200,14 @@ ove_test_common_suite_sources(SUITE_SOURCES ${SUITE_DIR})
 
 # The production lwIP helper expects generated board configuration paths.
 # Build lwIP here with the fixture's FreeRTOS config and board lwipopts.h.
-file(GLOB _CUBE_LWIP_CANDIDATES "${OVE_ROOT}/dl/lwip-*")
-if(NOT _CUBE_LWIP_CANDIDATES)
-    message(FATAL_ERROR
-        "lwIP not found under ${OVE_ROOT}/dl/. Run 'make download'.")
+if(NOT LWIP_PATH OR NOT EXISTS "${LWIP_PATH}")
+    file(GLOB _CUBE_LWIP_CANDIDATES "${OVE_ROOT}/dl/lwip-*")
+    if(NOT _CUBE_LWIP_CANDIDATES)
+        message(FATAL_ERROR
+            "lwIP not found under ${OVE_ROOT}/dl/. Run 'make download'.")
+    endif()
+    list(GET _CUBE_LWIP_CANDIDATES 0 LWIP_PATH)
 endif()
-list(GET _CUBE_LWIP_CANDIDATES 0 LWIP_PATH)
 message(STATUS "lwIP: ${LWIP_PATH}")
 file(GLOB LWIP_CORE_SRC CONFIGURE_DEPENDS
     "${LWIP_PATH}/src/core/*.c"

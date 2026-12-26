@@ -12,6 +12,7 @@ import glob
 import hashlib
 import io
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -24,12 +25,27 @@ from ove.cli import _cmd_clean
 from ove.utils import rev_hash
 
 
+_REAL_SUBPROCESS_RUN = subprocess.run
+_OVE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_REAL_WEST = download._find_west(_OVE_DIR)
+
+
 def _git(*args, cwd=None):
     cmd = ["git", "-c", "user.name=ove test",
            "-c", "user.email=ove@example.invalid",
            "-c", "commit.gpgsign=false", *args]
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True,
-                          text=True).stdout.strip()
+    return _REAL_SUBPROCESS_RUN(cmd, cwd=cwd, check=True, capture_output=True,
+                                text=True).stdout.strip()
+
+
+def _seed_west_workspace(ws_dir):
+    os.makedirs(os.path.join(ws_dir, ".west"), exist_ok=True)
+    with open(os.path.join(ws_dir, ".west", "config"), "w", encoding="utf-8") as f:
+        f.write("[manifest]\npath = zephyr\nfile = west.yml\n")
+    zephyr_dir = os.path.join(ws_dir, "zephyr")
+    _git("init", "-q", zephyr_dir)
+    with open(os.path.join(zephyr_dir, "west.yml"), "w", encoding="utf-8") as f:
+        f.write("manifest:\n  projects: []\n")
 
 
 def _manifest(url, sha):
@@ -440,9 +456,21 @@ class DownloadSymlinksTest(unittest.TestCase):
             zephyr_dir = os.path.join(dl_dir, f"zephyr-workspace-{rev_hash('v4.4.0')}")
             lvgl_dir = os.path.join(dl_dir, f"lvgl-{rev_hash('v9.5.0')}")
 
-            def fake_run(cmd, **_kwargs):
+            real_run = subprocess.run
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd[:1] == ["git"] and "rev-parse" in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                if cmd[1:2] == ["--version"]:
+                    return SimpleNamespace(returncode=0, stdout="West version: v1.5.0\n", stderr="")
+                if cmd[1:3] == ["manifest", "--path"]:
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=os.path.join(zephyr_dir, "zephyr", "west.yml") + "\n",
+                        stderr="",
+                    )
                 if len(cmd) >= 2 and cmd[1] == "init":
-                    os.makedirs(os.path.join(zephyr_dir, ".west"), exist_ok=True)
+                    _seed_west_workspace(zephyr_dir)
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
             def fake_clone(_url, _tag, dest, _name, submodules=None):
@@ -464,15 +492,31 @@ class DownloadSymlinksTest(unittest.TestCase):
                 os.path.realpath(os.path.join(zephyr_dir, "modules", "lib", "gui", "lvgl")),
                 os.path.realpath(lvgl_dir))
 
-            # Remove links and verify the cache-hit path restores both links.
+            # Remove links and verify the cache-hit path restores both links
+            # without running any west init/update or git checkout commands.
             os.unlink(os.path.join(ws_dl_dir, "zephyr-workspace"))
             os.unlink(os.path.join(dl_dir, "zephyr-workspace"))
-            with mock.patch.object(download.subprocess, "run") as run_mock, \
+            cached_cmds = []
+
+            def cache_run(cmd, *args, **kwargs):
+                if cmd[:1] == ["git"] and "rev-parse" in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                if cmd[1:3] == ["manifest", "--path"]:
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=os.path.join(zephyr_dir, "zephyr", "west.yml") + "\n",
+                        stderr="",
+                    )
+                cached_cmds.append(cmd)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(download, "_find_west", return_value="west"), \
+                    mock.patch.object(download.subprocess, "run", side_effect=cache_run), \
                     mock.patch.object(download, "git_clone", side_effect=fake_clone):
                 self.assertTrue(download.download_zephyr(
                     {}, dl_dir, build_dir, ws_dl_dir=ws_dl_dir,
                     ove_dir=root, manifest=manifest))
-            run_mock.assert_not_called()
+            self.assertEqual(cached_cmds, [])
             for link_dir in (ws_dl_dir, dl_dir):
                 self.assertEqual(
                     os.path.realpath(os.path.join(link_dir, "zephyr-workspace")),
@@ -757,6 +801,703 @@ class DownloadTarballTest(unittest.TestCase):
             self.assertTrue(ok)
             with open(os.path.join(extract_dir, "hello.txt")) as f:
                 self.assertEqual(f.read(), "ok\n")
+
+
+class EnsureHelpersTest(unittest.TestCase):
+    def _write_manifest(self, root, content):
+        with open(os.path.join(root, "manifest.yaml"), "w") as f:
+            f.write(content)
+
+    def test_ensure_stm32cubef7_and_lwip_fetch_new_pin_despite_stale_trees(self):
+        from ove import test as ove_test
+
+        with tempfile.TemporaryDirectory() as root:
+            dl_dir = os.path.join(root, "dl")
+            os.makedirs(os.path.join(dl_dir, "STM32CubeF7-00000000"))
+            os.makedirs(os.path.join(dl_dir, "lwip-00000000"))
+            self._write_manifest(
+                root,
+                "rtos:\n"
+                "  freertos:\n"
+                "    stm32cubef7:\n"
+                "      url: https://example.invalid/cube.git\n"
+                "      version: v1.17.2\n"
+                "libraries:\n"
+                "  lwip:\n"
+                "    url: https://example.invalid/lwip.git\n"
+                "    version: STABLE-2_2_0_RELEASE\n",
+            )
+            clones = []
+
+            def fake_clone(url, tag, dest, name, submodules=None):
+                clones.append((url, tag, dest, name, submodules))
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                cube_got, lwip_got = ove_test._ensure_stm32f746_renode_deps(root)
+
+            cube_dest = os.path.join(dl_dir, f"STM32CubeF7-{rev_hash('v1.17.2')}")
+            lwip_dest = os.path.join(dl_dir, f"lwip-{rev_hash('STABLE-2_2_0_RELEASE')}")
+            self.assertEqual((cube_got, lwip_got), (cube_dest, lwip_dest))
+            self.assertEqual(
+                clones,
+                [
+                    ("https://example.invalid/cube.git", "v1.17.2", cube_dest,
+                     "STM32CubeF7", download.STM32CUBE_SUBMODULES),
+                    ("https://example.invalid/lwip.git", "STABLE-2_2_0_RELEASE",
+                     lwip_dest, "lwIP", None),
+                ],
+            )
+            self.assertEqual(os.readlink(os.path.join(dl_dir, "STM32CubeF7")),
+                             os.path.basename(cube_dest))
+            self.assertEqual(os.readlink(os.path.join(dl_dir, "lwip")),
+                             os.path.basename(lwip_dest))
+
+            # Renode build passes the manifest-pinned paths explicitly into CMake
+            # so stale STM32CubeF7-00000000 / lwip-00000000 trees are never picked.
+            with mock.patch.object(ove_test, "_ensure_arm_toolchain", return_value="/tc"), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone), \
+                    mock.patch.object(ove_test, "_cmake_build") as cmake_mock:
+                ove_test._build_renode_stm32f746(
+                    root, os.path.join(root, "output"), label="renode-test")
+            extra_args = cmake_mock.call_args.kwargs["extra_args"]
+            self.assertIn(f"-DSTM32CUBE_PATH={cube_dest}", extra_args)
+            self.assertIn(f"-DLWIP_PATH={lwip_dest}", extra_args)
+
+    def test_ensure_freertos_kernel_and_cmocka(self):
+        with tempfile.TemporaryDirectory() as root:
+            manifest = {
+                "rtos": {
+                    "freertos": {
+                        "kernel": {
+                            "url": "https://example.invalid/fr.git",
+                            "version": "V11.2.0",
+                        },
+                    },
+                },
+            }
+
+            def fake_clone(_url, _tag, dest, _name, submodules=None):
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                kernel = download.ensure_freertos_kernel(root, manifest=manifest)
+                cmocka = download.ensure_cmocka(root)
+
+            expected_kernel = os.path.join(
+                root, "dl", f"FreeRTOS-Kernel-{rev_hash('V11.2.0')}")
+            self.assertEqual(kernel, expected_kernel)
+            self.assertEqual(os.readlink(os.path.join(root, "dl", "FreeRTOS-Kernel")),
+                             os.path.basename(expected_kernel))
+            self.assertEqual(cmocka, os.path.join(root, "dl", "cmocka"))
+
+            with mock.patch.object(download, "git_clone", return_value=False):
+                with self.assertRaises(SystemExit) as cm:
+                    download.ensure_freertos_kernel(
+                        root,
+                        manifest={"rtos": {"freertos": {"kernel": {
+                            "url": "https://example.invalid/fr.git",
+                            "version": "V11.3.0",
+                        }}}})
+            self.assertEqual(cm.exception.code, 1)
+
+    def test_ensure_lvgl_creates_hashed_dir_and_relative_symlink(self):
+        with tempfile.TemporaryDirectory() as root:
+            manifest = {
+                "libraries": {
+                    "lvgl": {
+                        "url": "https://example.invalid/lvgl.git",
+                        "version": "v9.5.0",
+                    },
+                },
+            }
+
+            def fake_clone(_url, _tag, dest, _name, submodules=None):
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                dest = download.ensure_lvgl(root, manifest=manifest)
+
+            expected = os.path.join(root, "dl", f"lvgl-{rev_hash('v9.5.0')}")
+            self.assertEqual(dest, expected)
+            link = os.path.join(root, "dl", "lvgl")
+            self.assertTrue(os.path.islink(link))
+            self.assertEqual(os.readlink(link), os.path.basename(expected))
+
+    def test_ensure_zephyr_workspace_requires_west_done_marker_and_lvgl(self):
+        with tempfile.TemporaryDirectory() as root:
+            dl_dir = os.path.join(root, "dl")
+            manifest = {
+                "rtos": {
+                    "zephyr": {
+                        "url": "https://example.invalid/zephyr.git",
+                        "version": "v4.4.0",
+                    },
+                },
+                "libraries": {
+                    "lvgl": {
+                        "url": "https://example.invalid/lvgl.git",
+                        "version": "v9.5.0",
+                    },
+                },
+            }
+            ws_dir = os.path.join(dl_dir, f"zephyr-workspace-{rev_hash('v4.4.0')}")
+            # Simulate an interrupted west init: valid .west/config and zephyr/
+            # git repo exist, but .west_update_done was never written.
+            _seed_west_workspace(ws_dir)
+
+            real_run = subprocess.run
+            seen_cmds = []
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd[:1] == ["git"] and "rev-parse" in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                if cmd[1:2] == ["--version"]:
+                    return SimpleNamespace(returncode=0, stdout="West version: v1.5.0\n", stderr="")
+                if cmd[1:3] == ["manifest", "--path"]:
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=os.path.join(ws_dir, "zephyr", "west.yml") + "\n",
+                        stderr="",
+                    )
+                seen_cmds.append(cmd)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def fake_clone(_url, _tag, dest, _name, submodules=None):
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download, "_find_west", return_value="west"), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                got = download.ensure_zephyr_workspace(root, manifest=manifest)
+
+            self.assertEqual(got, ws_dir)
+            self.assertEqual(
+                seen_cmds,
+                [
+                    ["git", "cat-file", "-e", "v4.4.0^{commit}"],
+                    ["git", "checkout", "v4.4.0"],
+                    ["west", "update"],
+                ],
+            )
+            self.assertTrue(os.path.isfile(os.path.join(ws_dir, ".west_update_done")))
+            self.assertEqual(
+                os.readlink(os.path.join(dl_dir, "zephyr-workspace")),
+                os.path.basename(ws_dir))
+            lvgl_dest = os.path.join(dl_dir, f"lvgl-{rev_hash('v9.5.0')}")
+            self.assertEqual(
+                os.path.realpath(os.path.join(ws_dir, "modules", "lib", "gui", "lvgl")),
+                os.path.realpath(lvgl_dest))
+
+            # Second call hits .west_update_done + valid workspace: no west command, LVGL still ensured.
+            seen_cmds.clear()
+            with mock.patch.object(download, "_find_west", return_value="west"), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "_ensure_lvgl", return_value=True) as lvgl_mock:
+                got2 = download.ensure_zephyr_workspace(root, manifest=manifest)
+            self.assertEqual(got2, ws_dir)
+            self.assertEqual(seen_cmds, [])
+            lvgl_mock.assert_called_once()
+
+    def test_ensure_zephyr_interrupted_sha_init_and_stray_marker(self):
+        from ove import test as ove_test
+
+        with tempfile.TemporaryDirectory() as root:
+            dl_dir = os.path.join(root, "dl")
+            sha = "a" * 40
+            self._write_manifest(
+                root,
+                "rtos:\n"
+                "  zephyr:\n"
+                "    url: https://example.invalid/zephyr.git\n"
+                f"    version: {sha}\n"
+                "libraries:\n"
+                "  lvgl:\n"
+                "    url: https://example.invalid/lvgl.git\n"
+                "    version: v9.5.0\n",
+            )
+            ws_dir = os.path.join(dl_dir, f"zephyr-workspace-{rev_hash(sha)}")
+            # Interrupted init on a SHA pin: valid .west/config and zephyr/ repo exist,
+            # but .west_update_done is absent.
+            _seed_west_workspace(ws_dir)
+
+            real_run = subprocess.run
+            seen_cmds = []
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd[:1] == ["git"] and "rev-parse" in cmd:
+                    return real_run(cmd, *args, **kwargs)
+                if cmd[1:2] == ["--version"]:
+                    return SimpleNamespace(returncode=0, stdout="West version: v1.5.0\n", stderr="")
+                if cmd[1:3] == ["manifest", "--path"]:
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=os.path.join(ws_dir, "zephyr", "west.yml") + "\n",
+                        stderr="",
+                    )
+                seen_cmds.append(cmd)
+                if cmd[:2] == ["git", "cat-file"]:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="")
+                if len(cmd) >= 2 and cmd[1] == "init":
+                    _seed_west_workspace(ws_dir)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def fake_clone(_url, _tag, dest, _name, submodules=None):
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                got = ove_test._resolve_zephyr_test_workspace(root, "/venv/bin/west")
+
+            self.assertEqual(got, ws_dir)
+            self.assertEqual(
+                seen_cmds,
+                [
+                    ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+                    ["git", "fetch", "-q", "origin", sha],
+                    ["git", "checkout", sha],
+                    ["/venv/bin/west", "update"],
+                ],
+            )
+            self.assertTrue(os.path.isfile(os.path.join(ws_dir, ".west_update_done")))
+
+            # Stray .west_update_done with missing zephyr/ dir must not cache-hit.
+            shutil.rmtree(os.path.join(ws_dir, "zephyr"))
+            seen_cmds.clear()
+            with mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                got2 = ove_test._resolve_zephyr_test_workspace(root, "/venv/bin/west")
+            self.assertEqual(got2, ws_dir)
+            self.assertEqual(
+                seen_cmds[0],
+                ["/venv/bin/west", "init", "-m", "https://example.invalid/zephyr.git",
+                 "--mr", "main", ws_dir],
+            )
+            self.assertIn(["git", "checkout", sha], seen_cmds)
+            self.assertEqual(seen_cmds[-1], ["/venv/bin/west", "update"])
+
+    def test_download_zephyr_recovery_protects_parent_repo_lvgl_and_serializes(self):
+        with tempfile.TemporaryDirectory() as root:
+            # Put an enclosing git repo at root to verify empty zephyr/.git/
+            # cannot trick _zephyr_repo_valid into climbing to the parent repo.
+            _git("init", "-q", root)
+            dl_dir = os.path.join(root, "dl")
+            manifest = {
+                "rtos": {
+                    "zephyr": {
+                        "url": "https://example.invalid/zephyr.git",
+                        "version": "v4.4.0",
+                    },
+                },
+                "libraries": {
+                    "lvgl": {
+                        "url": "https://example.invalid/lvgl.git",
+                        "version": "v9.5.0",
+                    },
+                },
+            }
+            ws_dir = os.path.join(dl_dir, f"zephyr-workspace-{rev_hash('v4.4.0')}")
+            zephyr_repo = os.path.join(ws_dir, "zephyr")
+            lvgl_dest = os.path.join(dl_dir, f"lvgl-{rev_hash('v9.5.0')}")
+            lvgl_link = os.path.join(ws_dir, "modules", "lib", "gui", "lvgl")
+
+            # (a) Empty zephyr/.git/ dir inside enclosing repo + pre-existing lvgl symlink:
+            # _zephyr_repo_valid must reject it, wipe zephyr/ and re-run west init
+            # (never git checkout in parent), unlink modules/lib/gui/lvgl before
+            # west update, and NEVER persist manifest.project-filter -lvgl.
+            os.makedirs(os.path.join(ws_dir, ".west"))
+            with open(os.path.join(ws_dir, ".west", "config"), "w", encoding="utf-8") as f:
+                f.write("[manifest]\npath = zephyr\n")
+            os.makedirs(os.path.join(zephyr_repo, ".git"))
+            with open(os.path.join(zephyr_repo, "leftover.txt"), "w") as f:
+                f.write("partial\n")
+            self.assertFalse(download._zephyr_repo_valid(zephyr_repo))
+            os.makedirs(lvgl_dest)
+            os.makedirs(os.path.dirname(lvgl_link), exist_ok=True)
+            os.symlink(lvgl_dest, lvgl_link)
+
+            seen_cmds = []
+            lvgl_link_present_during_update = []
+
+            def fake_run(cmd, *args, **kwargs):
+                if ((cmd[:1] == ["git"] and "rev-parse" in cmd)
+                        or cmd[1:2] == ["--version"]
+                        or cmd[1:3] == ["manifest", "--path"]):
+                    return _REAL_SUBPROCESS_RUN(cmd, *args, **kwargs)
+                seen_cmds.append(cmd)
+                if len(cmd) >= 2 and cmd[1] == "init":
+                    self.assertFalse(os.path.exists(os.path.join(zephyr_repo, "leftover.txt")))
+                    _seed_west_workspace(ws_dir)
+                if len(cmd) >= 2 and cmd[1] == "update":
+                    lvgl_link_present_during_update.append(os.path.lexists(lvgl_link))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def fake_clone(_url, _tag, dest, _name, submodules=None):
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+
+            self.assertEqual(
+                seen_cmds,
+                [
+                    [_REAL_WEST, "init", "-m", "https://example.invalid/zephyr.git",
+                     "--mr", "v4.4.0", ws_dir],
+                    [_REAL_WEST, "update"],
+                ],
+            )
+            self.assertEqual(lvgl_link_present_during_update, [False])
+            self.assertEqual(os.path.realpath(lvgl_link), os.path.realpath(lvgl_dest))
+            with open(os.path.join(ws_dir, ".west", "config"), encoding="utf-8") as f:
+                self.assertNotIn("project-filter", f.read())
+
+            # (b) Real `west manifest --path` validation across West config edge cases:
+            cfg_path = os.path.join(ws_dir, ".west", "config")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write("[manifest]\npath = zephyr\nfile = west.yml\n[foo]\nflag\n")
+            self.assertTrue(download._west_manifest_valid(ws_dir, zephyr_repo, _REAL_WEST))
+            seen_cmds.clear()
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(seen_cmds, [])
+
+            for label, cfg_bytes in (
+                ("bad-interp", b"[manifest]\npath = zephyr\n[zephyr]\nbase = 100%raw\n"),
+                ("double-pct", b"[manifest]\npath = zephyr\nfile = west.yml\n[zephyr]\nbase = 100%%raw\n"),
+                ("bare-flag-interp", b"[manifest]\npath = zephyr\n[zephyr]\nflag\nbase = %(flag)s\n"),
+                ("ws-interp-file", b"[manifest]\npath = zephyr\na =\nfile = %(a)s west.yml\n"),
+                ("stale-file", b"[manifest]\npath = zephyr\nfile = missing.yml\n"),
+                ("nul-path", b"[manifest]\npath = zephyr\x00bad\n"),
+                ("nul-file", b"[manifest]\npath = zephyr\nfile = west.yml\x00bad\n"),
+                ("stale-path", b"[manifest]\npath = stale\n"),
+                ("bad-utf8", b"\xff\xfe[manifest]\npath = zephyr\n"),
+            ):
+                with self.subTest(invalid_west_config=label):
+                    with open(cfg_path, "wb") as f:
+                        f.write(cfg_bytes)
+                    self.assertFalse(download._west_manifest_valid(ws_dir, zephyr_repo, _REAL_WEST))
+                    seen_cmds.clear()
+                    with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                            mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                            mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                        self.assertTrue(download.download_zephyr(
+                            {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+                    self.assertEqual(seen_cmds[0][:2], [_REAL_WEST, "init"])
+
+            # Missing west.yml triggers re-init even with valid .west/config.
+            os.unlink(os.path.join(zephyr_repo, "west.yml"))
+            self.assertFalse(download._west_manifest_valid(ws_dir, zephyr_repo, _REAL_WEST))
+            seen_cmds.clear()
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(seen_cmds[0][:2], [_REAL_WEST, "init"])
+
+            # Symlinked zephyr/ and symlinked zephyr/.git pointing to another repo
+            # must be rejected and replaced without touching the target repo.
+            other_repo = os.path.join(root, "other-repo")
+            _git("init", "-q", other_repo)
+            with open(os.path.join(other_repo, "west.yml"), "w", encoding="utf-8") as f:
+                f.write("manifest:\n  projects: []\n")
+
+            shutil.rmtree(zephyr_repo)
+            os.symlink(other_repo, zephyr_repo)
+            self.assertFalse(download._zephyr_repo_valid(zephyr_repo))
+            seen_cmds.clear()
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(seen_cmds[0][:2], [_REAL_WEST, "init"])
+            self.assertFalse(os.path.islink(zephyr_repo))
+            self.assertTrue(os.path.isdir(other_repo))
+
+            shutil.rmtree(os.path.join(zephyr_repo, ".git"))
+            os.symlink(os.path.join(other_repo, ".git"), os.path.join(zephyr_repo, ".git"))
+            self.assertFalse(download._zephyr_repo_valid(zephyr_repo))
+            seen_cmds.clear()
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(seen_cmds[0][:2], [_REAL_WEST, "init"])
+            self.assertFalse(os.path.islink(os.path.join(zephyr_repo, ".git")))
+            self.assertTrue(os.path.isdir(os.path.join(other_repo, ".git")))
+
+            os.unlink(cfg_path)
+            self.assertFalse(download._west_manifest_valid(ws_dir, zephyr_repo, _REAL_WEST))
+            seen_cmds.clear()
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(
+                seen_cmds,
+                [
+                    [_REAL_WEST, "init", "-m", "https://example.invalid/zephyr.git",
+                     "--mr", "v4.4.0", ws_dir],
+                    [_REAL_WEST, "update"],
+                ],
+            )
+
+            # (c) Concurrent init completes while this caller waits for the lock:
+            # re-check inside flock must skip west init/update.
+            shutil.rmtree(ws_dir)
+            real_flock = fcntl.flock
+
+            def flock_complete_peer(f, op):
+                if op & fcntl.LOCK_EX:
+                    _seed_west_workspace(ws_dir)
+                    with open(os.path.join(ws_dir, ".west_update_done"), "w") as m:
+                        m.write("v4.4.0\n")
+                return real_flock(f, op)
+
+            seen_cmds.clear()
+            with mock.patch("fcntl.flock", side_effect=flock_complete_peer), \
+                    mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(seen_cmds, [])
+            self.assertTrue(os.path.isfile(
+                os.path.join(dl_dir, f".{os.path.basename(ws_dir)}.lock")))
+
+            # (d) Missing west executable must return False without deleting a valid
+            # or partial workspace (even when .west/config is absent).
+            with self.assertLogs("ove", "ERROR"):
+                self.assertFalse(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest,
+                    west="/nonexistent/west"))
+            self.assertTrue(os.path.isfile(os.path.join(ws_dir, ".west", "config")))
+            self.assertTrue(os.path.isdir(zephyr_repo))
+            self.assertTrue(os.path.isfile(os.path.join(ws_dir, ".west_update_done")))
+
+            os.unlink(os.path.join(ws_dir, ".west", "config"))
+            with self.assertLogs("ove", "ERROR"):
+                self.assertFalse(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest,
+                    west="/nonexistent/west"))
+            self.assertTrue(os.path.isdir(os.path.join(ws_dir, ".west")))
+            self.assertTrue(os.path.isdir(zephyr_repo))
+            self.assertTrue(os.path.isfile(os.path.join(ws_dir, ".west_update_done")))
+            with open(os.path.join(ws_dir, ".west", "config"), "w", encoding="utf-8") as f:
+                f.write("[manifest]\npath = zephyr\nfile = west.yml\n")
+
+            # (e) Symlinked modules/lib/gui inside workspace is unlinked before west update
+            # rather than modifying the external target directory.
+            os.unlink(os.path.join(ws_dir, ".west_update_done"))
+            ext_gui = os.path.join(root, "ext_gui")
+            os.makedirs(os.path.join(ext_gui, "lvgl"))
+            ext_sentinel = os.path.join(ext_gui, "lvgl", "keep.c")
+            with open(ext_sentinel, "w", encoding="utf-8") as f:
+                f.write("// external\n")
+            gui_dir = os.path.join(ws_dir, "modules", "lib", "gui")
+            if os.path.islink(gui_dir):
+                os.unlink(gui_dir)
+            elif os.path.isdir(gui_dir):
+                shutil.rmtree(gui_dir)
+            os.makedirs(os.path.dirname(gui_dir), exist_ok=True)
+            os.symlink(ext_gui, gui_dir)
+
+            gui_is_link_during_update = []
+
+            def run_check_gui(cmd, *args, **kwargs):
+                if ((cmd[:1] == ["git"] and "rev-parse" in cmd)
+                        or cmd[1:3] == ["manifest", "--path"]):
+                    return _REAL_SUBPROCESS_RUN(cmd, *args, **kwargs)
+                if len(cmd) >= 2 and cmd[1] == "update":
+                    gui_is_link_during_update.append(os.path.lexists(gui_dir))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(download, "_find_west", return_value=_REAL_WEST), \
+                    mock.patch.object(download.subprocess, "run", side_effect=run_check_gui), \
+                    mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                self.assertTrue(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest))
+            self.assertEqual(gui_is_link_during_update, [False])
+            self.assertTrue(os.path.isfile(ext_sentinel))
+            self.assertFalse(os.path.islink(os.path.join(ext_gui, "lvgl")))
+
+            # (f) Symlinked dl/zephyr-workspace-<hash> root is rejected without
+            # deleting the external target's modules/lib/gui/lvgl directory.
+            ext_ws = os.path.join(root, "ext_ws")
+            _seed_west_workspace(ext_ws)
+            ext_lvgl = os.path.join(ext_ws, "modules", "lib", "gui", "lvgl")
+            os.makedirs(ext_lvgl)
+            ext_lvgl_file = os.path.join(ext_lvgl, "keep_ws.c")
+            with open(ext_lvgl_file, "w", encoding="utf-8") as f:
+                f.write("// external ws\n")
+            with open(os.path.join(ext_ws, ".west_update_done"), "w", encoding="utf-8") as f:
+                f.write("v4.4.0\n")
+            shutil.rmtree(ws_dir)
+            os.symlink(ext_ws, ws_dir)
+            with self.assertLogs("ove", "ERROR"):
+                self.assertFalse(download.download_zephyr(
+                    {}, dl_dir, build_dir=None, ove_dir=root, manifest=manifest,
+                    west=_REAL_WEST))
+            self.assertTrue(os.path.isfile(ext_lvgl_file))
+            self.assertFalse(os.path.islink(ext_lvgl))
+
+    def test_git_clone_without_submodules_uses_locked_part_staging(self):
+        with tempfile.TemporaryDirectory() as root:
+            dl_dir = os.path.join(root, "dl")
+            dest = os.path.join(dl_dir, "FreeRTOS-Kernel-deadbeef")
+            part = os.path.join(dl_dir, ".FreeRTOS-Kernel-deadbeef.part")
+            seen_targets = []
+
+            def fake_run(cmd, **_kwargs):
+                seen_targets.append(cmd[-1])
+                os.makedirs(cmd[-1], exist_ok=True)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(download.subprocess, "run", side_effect=fake_run):
+                self.assertTrue(download.git_clone(
+                    "https://example.invalid/fr.git", "V11.2.0", dest,
+                    "FreeRTOS-Kernel"))
+            self.assertEqual(seen_targets, [part])
+            self.assertTrue(os.path.isdir(dest))
+            self.assertFalse(os.path.exists(part))
+            self.assertTrue(os.path.isfile(
+                os.path.join(dl_dir, ".FreeRTOS-Kernel-deadbeef.lock")))
+
+    def test_ensure_nuttx_sources_uses_relative_symlinks_and_dev_mode(self):
+        from ove import nuttx
+
+        with tempfile.TemporaryDirectory() as root:
+            dl_dir = os.path.join(root, "dl")
+            manifest = {
+                "rtos": {
+                    "nuttx": {
+                        "kernel": {
+                            "url": "https://example.invalid/nuttx.git",
+                            "version": "nuttx-12.12.0",
+                        },
+                        "apps": {
+                            "url": "https://example.invalid/nuttx-apps.git",
+                            "version": "nuttx-12.12.0",
+                        },
+                    },
+                },
+            }
+
+            def fake_clone(_url, _tag, dest, _name, submodules=None):
+                os.makedirs(dest, exist_ok=True)
+                return True
+
+            with mock.patch.object(download, "git_clone", side_effect=fake_clone):
+                k_dir, a_dir, cmocka_dir = download.ensure_nuttx_sources(
+                    root, manifest=manifest)
+
+            k_link = os.path.join(dl_dir, "nuttx")
+            a_link = os.path.join(dl_dir, "nuttx-apps")
+            self.assertFalse(os.path.isabs(os.readlink(k_link)))
+            self.assertFalse(os.path.isabs(os.readlink(a_link)))
+            self.assertEqual(os.readlink(k_link), os.path.basename(k_dir))
+            self.assertEqual(os.readlink(a_link), os.path.basename(a_dir))
+            self.assertEqual(cmocka_dir, os.path.join(dl_dir, "cmocka"))
+
+            # Dev mode returns active dev trees without re-cloning kernel/apps.
+            for sw, copy in (
+                (nuttx.switch_path(root), nuttx.dev_copy(root)),
+                (nuttx.apps_switch_path(root), nuttx.apps_dev_copy(root)),
+            ):
+                os.makedirs(os.path.dirname(sw), exist_ok=True)
+                open(sw, "w").close()
+                os.makedirs(os.path.join(copy, ".git"), exist_ok=True)
+
+            with mock.patch.object(download, "git_clone", side_effect=fake_clone) as gc:
+                k_dev, a_dev, cm_dev = download.ensure_nuttx_sources(
+                    root, manifest=manifest)
+            self.assertEqual(k_dev, nuttx.dev_copy(root))
+            self.assertEqual(a_dev, nuttx.apps_dev_copy(root))
+            self.assertEqual(cm_dev, os.path.join(dl_dir, "cmocka"))
+            gc.assert_called_once()
+
+    def test_find_zig_precedence_and_allow_download(self):
+        with tempfile.TemporaryDirectory() as root:
+            tc_dir = os.path.join(root, "output", "toolchains")
+            manifest = {"toolchains": {"zig": {"version": "0.16.0"}}}
+
+            def make_zig(dirname):
+                p = os.path.join(tc_dir, dirname, "zig")
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write("#!/bin/sh\n")
+                os.chmod(p, 0o755)
+                return p
+
+            with mock.patch.object(download, "_zig_arch", return_value="x86_64"):
+                # Stale version in output/toolchains is ignored when manifest pins 0.16.0.
+                make_zig("zig-x86_64-linux-0.14.0")
+                with mock.patch.object(download.shutil, "which", return_value="/usr/bin/zig"), \
+                        mock.patch.object(download, "download_zig_toolchain") as dl_mock:
+                    self.assertEqual(
+                        download.find_zig(root, allow_download=False, manifest=manifest),
+                        "/usr/bin/zig")
+                    dl_mock.assert_not_called()
+
+                # Foreign-architecture cache alone is ignored even at the pinned version.
+                make_zig("zig-aarch64-linux-0.16.0")
+                with mock.patch.object(download.shutil, "which", return_value="/usr/bin/zig"), \
+                        mock.patch.object(download, "download_zig_toolchain") as dl_mock:
+                    self.assertEqual(
+                        download.find_zig(root, allow_download=False, manifest=manifest),
+                        "/usr/bin/zig")
+                    dl_mock.assert_not_called()
+
+                # allow_download=True prefers downloading the host-arch manifest pin over PATH.
+                def fake_dl(_cfg, _dl, _tc, manifest=None):
+                    make_zig("zig-x86_64-linux-0.16.0")
+                    return True
+
+                with mock.patch.object(download.shutil, "which", return_value="/usr/bin/zig"), \
+                        mock.patch.object(download, "download_zig_toolchain",
+                                          side_effect=fake_dl) as dl_mock:
+                    got = download.find_zig(root, allow_download=True, manifest=manifest)
+                pinned = os.path.join(tc_dir, "zig-x86_64-linux-0.16.0", "zig")
+                self.assertEqual(got, pinned)
+                dl_mock.assert_called_once()
+
+                # With both aarch64 and x86_64 cached, host arch (x86_64) is selected.
+                with mock.patch.object(download.shutil, "which", return_value="/usr/bin/zig"), \
+                        mock.patch.object(download, "download_zig_toolchain") as dl_mock:
+                    self.assertEqual(
+                        download.find_zig(root, allow_download=False, manifest=manifest),
+                        pinned)
+                    self.assertEqual(
+                        download.find_zig(root, allow_download=True, manifest=manifest),
+                        pinned)
+                    dl_mock.assert_not_called()
+
+                # If host-arch pinned is absent and download fails, falls back to PATH (or None).
+                os.unlink(pinned)
+                with mock.patch.object(download.shutil, "which", return_value="/usr/bin/zig"), \
+                        mock.patch.object(download, "download_zig_toolchain", return_value=False):
+                    self.assertEqual(
+                        download.find_zig(root, allow_download=True, manifest=manifest),
+                        "/usr/bin/zig")
+                with mock.patch.object(download.shutil, "which", return_value=None), \
+                        mock.patch.object(download, "download_zig_toolchain", return_value=False):
+                    self.assertIsNone(
+                        download.find_zig(root, allow_download=True, manifest=manifest))
 
 
 if __name__ == "__main__":
