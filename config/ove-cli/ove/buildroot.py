@@ -23,7 +23,7 @@ from pathlib import Path
 
 import yaml
 
-from . import dev_tree
+from . import dev_tree, patch_tree
 from .manifest import get_component, load_manifest
 from .ui import (AnsiStreamFilter, BuildUI, current_ui, decode_stream_bytes,
                  ensure_open_stdio_fds, format_size, silence_broken_stdout,
@@ -179,7 +179,7 @@ def _kconfig_layers(ws):
 
 def _lxp_patches_touch_uapi(patch_dir):
     """Return True if any *.patch in *patch_dir* modifies ``include/uapi/``."""
-    for path in dev_tree._patch_files(patch_dir):
+    for path in patch_tree.patch_files(patch_dir):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 for line in f:
@@ -198,10 +198,10 @@ def profile(ws):
     layers, kconfig, name = _layers(ws), _kconfig_layers(ws), base(ws)
     board_dir = getattr(ws, "board_dir", None)
     app_dir = getattr(ws, "app_dir", None)
-    board_patches = dev_tree._patch_files(dev_tree._board_patch_dir(board_dir, SPEC))
-    app_patches = dev_tree._patch_files(dev_tree._app_patch_dir(app_dir, SPEC))
-    board_uapi = _lxp_patches_touch_uapi(dev_tree._board_patch_dir(board_dir, lxp.SPEC))
-    app_uapi = _lxp_patches_touch_uapi(dev_tree._app_patch_dir(app_dir, lxp.SPEC))
+    board_patches = patch_tree.patch_files(dev_tree.board_patch_dir(board_dir, SPEC))
+    app_patches = patch_tree.patch_files(dev_tree.app_patch_dir(app_dir, SPEC))
+    board_uapi = _lxp_patches_touch_uapi(dev_tree.board_patch_dir(board_dir, lxp.SPEC))
+    app_uapi = _lxp_patches_touch_uapi(dev_tree.app_patch_dir(app_dir, lxp.SPEC))
     if (layers["board"] or any(k["board"] for k in kconfig.values())
             or board_patches or board_uapi):
         name += f"-{ws.board_name}"
@@ -235,11 +235,6 @@ def dev_copy(ove_dir):
 def ensure_dev_branch(ws, *, quiet=False):
     """Ensure output/dev/buildroot is on the ove/* branch matching *ws*."""
     return dev_tree.ensure_dev_branch(ws, SPEC, quiet=quiet)
-
-
-def _switch(ws):
-    """The file that turns dev mode on: builds use the output/dev/buildroot/ copy."""
-    return switch_path(ws.ove_dir)
 
 
 def _tree(ws):
@@ -398,12 +393,11 @@ def _setup(ws, out, *, record=True):
             board_dir=getattr(ws, "board_dir", None),
             app_dir=getattr(ws, "app_dir", None),
         )
-        if any(dev_tree._patch_files(pdir) for _, pdir in layers):
-            from .build import _prepare_shared_patched_tree, _shared_patched_tree
+        if any(patch_tree.patch_files(pdir) for _, pdir in layers):
             if record and getattr(ws, "build_dir", None):
-                src = _shared_patched_tree(ws, dl_src, layers)
+                src = patch_tree.shared_patched_tree(ws, dl_src, layers)
             else:
-                src = _prepare_shared_patched_tree(dl_src, layers)
+                src = patch_tree.prepare_shared_patched_tree(dl_src, layers)
             patch_key = src.rsplit("-", 1)[-1]
             sha = f"{pin}-{patch_key}"
         else:

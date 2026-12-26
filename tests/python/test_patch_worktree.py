@@ -11,13 +11,15 @@ import subprocess
 import tempfile
 import unittest
 
-from ove.build import (
-    _check_source_trees_unchanged,
+from ove.patch_tree import (
     _prepare_patched_git_tree,
     _record_source_tree,
-    _shared_patched_tree,
+    check_source_trees_unchanged,
     discard_all_patch_worktrees,
     discard_unreferenced_source_trees,
+    patch_files,
+    prepare_shared_patched_tree,
+    shared_patched_tree,
 )
 
 
@@ -130,6 +132,37 @@ class PatchWorktreeTest(_GitSourceCase):
         self._prepare()
         self.assertEqual(self._read_worktree("a.txt"), "bravo\n")
 
+    def test_dangling_patch_symlink_fails_loudly(self):
+        os.symlink(
+            os.path.join(self.root, "missing.patch"),
+            os.path.join(self.patches, "0001-dangling.patch"),
+        )
+        with self.assertRaises(FileNotFoundError):
+            self._prepare()
+        with self.assertRaises(FileNotFoundError):
+            prepare_shared_patched_tree(
+                self.source, [("test patch", self.patches)])
+
+    def test_patch_symlink_to_directory_fails_loudly(self):
+        os.symlink(self.source, os.path.join(self.patches, "directory.patch"))
+        with self.subTest("direct"), self.assertRaises(IsADirectoryError):
+            self._prepare()
+        with self.subTest("shared"), self.assertRaises(IsADirectoryError):
+            prepare_shared_patched_tree(
+                self.source, [("test patch", self.patches)])
+
+    def test_patch_files_lists_only_regular_files_and_links_to_files(self):
+        regular = os.path.join(self.patches, "original.patch")
+        link = os.path.join(self.patches, "link.patch")
+        self._write(regular, "")
+        os.symlink(regular, link)
+        os.mkdir(os.path.join(self.patches, "directory.patch"))
+        os.symlink(self.source, os.path.join(self.patches, "dirlink.patch"))
+        os.symlink("missing", os.path.join(self.patches, "dangling.patch"))
+        os.mkfifo(os.path.join(self.patches, "pipe.patch"))
+
+        self.assertEqual(patch_files(self.patches), [link, regular])
+
     def test_equal_basenames_in_distinct_layers_are_not_collapsed(self):
         second = os.path.join(self.root, "second-patches")
         os.makedirs(second)
@@ -187,7 +220,7 @@ class SharedSourceTreeTest(_GitSourceCase):
         return Ws()
 
     def _shared(self, ws):
-        return _shared_patched_tree(ws, self.source, [("test patch", self.patches)])
+        return shared_patched_tree(ws, self.source, [("test patch", self.patches)])
 
     @staticmethod
     def _records(ws):
@@ -297,16 +330,16 @@ class SharedSourceTreeTest(_GitSourceCase):
         self._patch_a("bravo")
         ws = self._workspace("a")
         tree = self._shared(ws)
-        _check_source_trees_unchanged(ws)  # patches alone are fine
+        check_source_trees_unchanged(ws)  # patches alone are fine
 
         self._write(os.path.join(tree, "b.txt"), "changed\n")
         with self.assertRaises(SystemExit):
-            _check_source_trees_unchanged(ws)
+            check_source_trees_unchanged(ws)
         _run("git", "checkout", "--", "b.txt", cwd=tree)
 
         self._write(os.path.join(tree, "generated.txt"), "new\n")
         with self.assertRaises(SystemExit):
-            _check_source_trees_unchanged(ws)
+            check_source_trees_unchanged(ws)
 
     def test_check_source_trees_unchanged_allows_rename_patch(self):
         # Create a patch that renames a.txt -> renamed.txt
@@ -321,7 +354,7 @@ class SharedSourceTreeTest(_GitSourceCase):
         tree = self._shared(ws)
         self.assertTrue(os.path.isfile(os.path.join(tree, "renamed.txt")))
         self.assertFalse(os.path.exists(os.path.join(tree, "a.txt")))
-        _check_source_trees_unchanged(ws)
+        check_source_trees_unchanged(ws)
 
     def test_clean_all_removes_shared_trees(self):
         self._patch_a("bravo")

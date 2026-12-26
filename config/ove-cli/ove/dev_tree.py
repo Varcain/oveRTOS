@@ -34,6 +34,7 @@ import tempfile
 from typing import Any, Callable
 
 from .manifest import get_component, invalidate_manifest_cache, load_manifest
+from .patch_tree import patch_files
 from .utils import hashed_dir, update_symlink
 
 logger = logging.getLogger("ove")
@@ -74,6 +75,19 @@ class PatchStack:
     branch: str
     parent: str | None
     patch_dir: str
+
+
+def all_dev_specs():
+    """Return all registered DevSpec descriptors in canonical order."""
+    from . import buildroot, lxp, nuttx, zephyr
+
+    return (
+        zephyr.SPEC,
+        nuttx.KERNEL_SPEC,
+        nuttx.APPS_SPEC,
+        lxp.SPEC,
+        buildroot.SPEC,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -158,28 +172,19 @@ def require_repo(ove_dir, spec: DevSpec, manifest=None, *, quiet=False):
 # ---------------------------------------------------------------------------
 
 
-def _patch_files(directory):
-    """Sorted list of ``*.patch`` files inside *directory* (empty if absent)."""
-    if not directory or not os.path.isdir(directory):
-        return []
-    return [
-        os.path.join(directory, name)
-        for name in sorted(os.listdir(directory))
-        if name.endswith(".patch") and os.path.isfile(os.path.join(directory, name))
-    ]
-
-
 def _global_patch_dir(ove_dir, spec: DevSpec):
     return os.path.join(ove_dir, "config", "patches", spec.name)
 
 
-def _board_patch_dir(board_dir, spec: DevSpec):
+def board_patch_dir(board_dir, spec: DevSpec):
+    """Return the board-level patch directory for *spec*, or None."""
     if board_dir and spec.board_patch_subpath:
         return os.path.join(board_dir, *spec.board_patch_subpath)
     return None
 
 
-def _app_patch_dir(app_dir, spec: DevSpec):
+def app_patch_dir(app_dir, spec: DevSpec):
+    """Return the app-level patch directory for *spec*, or None."""
     if app_dir and spec.app_patch_subpath:
         return os.path.join(app_dir, *spec.app_patch_subpath)
     return None
@@ -189,10 +194,10 @@ def patch_layers_for(ove_dir, spec: DevSpec, board_name=None, board_dir=None,
                      app_dir=None):
     """Return ordered ``[(label, path), ...]`` patch directories for *spec*."""
     layers = [("global patch", _global_patch_dir(ove_dir, spec))]
-    bdir = _board_patch_dir(board_dir, spec)
+    bdir = board_patch_dir(board_dir, spec)
     if bdir:
         layers.append(("board patch", bdir))
-    adir = _app_patch_dir(app_dir, spec)
+    adir = app_patch_dir(app_dir, spec)
     if adir:
         layers.append(("app patch", adir))
     return layers
@@ -202,7 +207,7 @@ def has_patches(ove_dir, spec: DevSpec, board_name=None, board_dir=None,
                 app_dir=None):
     """Return True if any patch layer for *spec* contains ``*.patch`` files."""
     return any(
-        _patch_files(pdir)
+        patch_files(pdir)
         for _, pdir in patch_layers_for(ove_dir, spec, board_name=board_name,
                                         board_dir=board_dir, app_dir=app_dir)
     )
@@ -227,10 +232,10 @@ def workspace_stack(ove_dir, spec: DevSpec, board_name=None, board_dir=None,
                     app_dir=None):
     """Return the PatchStack corresponding to a workspace's patch layers."""
     global_dir = _global_patch_dir(ove_dir, spec)
-    board_patches = _board_patch_dir(board_dir, spec) if board_name and board_dir else None
-    has_board = bool(board_patches and _patch_files(board_patches))
-    app_patches = _app_patch_dir(app_dir, spec)
-    has_app = bool(app_patches and _patch_files(app_patches))
+    board_patches = board_patch_dir(board_dir, spec) if board_name and board_dir else None
+    has_board = bool(board_patches and patch_files(board_patches))
+    app_patches = app_patch_dir(app_dir, spec)
+    has_app = bool(app_patches and patch_files(app_patches))
 
     if has_app:
         slug = _app_slug(ove_dir, app_dir)
@@ -255,7 +260,7 @@ def discover_stacks(ove_dir, spec: DevSpec, *, board_name=None, board_dir=None,
     if spec.board_patch_subpath and os.path.isdir(boards_root):
         for name in sorted(os.listdir(boards_root)):
             pdir = os.path.join(boards_root, name, *spec.board_patch_subpath)
-            if _patch_files(pdir):
+            if patch_files(pdir):
                 branch = f"{_BOARD_BRANCH_PREFIX}{name}"
                 stacks.append(PatchStack(branch=branch, parent=_GLOBAL_BRANCH,
                                          patch_dir=pdir))
@@ -264,7 +269,7 @@ def discover_stacks(ove_dir, spec: DevSpec, *, board_name=None, board_dir=None,
     if board_name or app_dir:
         active = workspace_stack(ove_dir, spec, board_name, board_dir, app_dir)
         if active.parent and active.parent not in seen and board_name and board_dir:
-            bp = _board_patch_dir(board_dir, spec)
+            bp = board_patch_dir(board_dir, spec)
             if bp:
                 stacks.append(PatchStack(branch=active.parent, parent=_GLOBAL_BRANCH,
                                          patch_dir=bp))
@@ -317,7 +322,7 @@ def _stack_chain(ove_dir, spec: DevSpec, stack: PatchStack, *, board_dir=None):
             cur = PatchStack(
                 branch=cur.parent,
                 parent=_GLOBAL_BRANCH,
-                patch_dir=_board_patch_dir(bdir, spec) or "",
+                patch_dir=board_patch_dir(bdir, spec) or "",
             )
         else:
             break
@@ -608,7 +613,7 @@ def _create_stack_branch(ove_dir, repo, stack: PatchStack, base_sha, state):
     start = stack.parent if stack.parent else base_sha
     _git(repo, "checkout", "-q", "--detach", start)
     try:
-        for patch in _patch_files(stack.patch_dir):
+        for patch in patch_files(stack.patch_dir):
             _apply_patch_commit(repo, patch)
         _git(repo, "checkout", "-q", "-B", stack.branch)
     except BaseException:
@@ -1115,7 +1120,7 @@ def _export_layer_patches(repo, base_rev, tip_rev, patch_dir):
     Returns ``(written_names, removed_count)``.
     """
     commits = _git_out(repo, "rev-list", "--reverse", f"{base_rev}..{tip_rev}").splitlines()
-    old_patches = _patch_files(patch_dir)
+    old_patches = patch_files(patch_dir)
 
     if not commits:
         for old in old_patches:
@@ -1138,6 +1143,181 @@ def _export_layer_patches(repo, base_rev, tip_rev, patch_dir):
         for name in generated:
             shutil.copyfile(os.path.join(tmp, name), os.path.join(patch_dir, name))
         return generated, len(old_patches)
+
+
+def _plan_layer_exports(ws, spec: DevSpec, repo, ordered, known_branches,
+                        tips, orig_init_tips, upstream_sha, pin, pin_changed):
+    """Build and validate the per-layer patch export plan before disk mutations."""
+    export_plan = []
+    for b in ordered:
+        info = known_branches[b]
+        tip = tips[b]
+        init_tip = orig_init_tips[b]
+        parent = info.get("parent")
+        pdir = info["patch_dir"]
+        if not os.path.isabs(pdir):
+            pdir = os.path.join(ws.ove_dir, pdir)
+
+        branch_modified = tip != init_tip
+        if not branch_modified and not pin_changed:
+            continue
+
+        if parent is None:
+            if _is_ancestor(repo, tip, upstream_sha):
+                eff_base = tip
+            elif _is_ancestor(repo, upstream_sha, tip):
+                eff_base = upstream_sha
+            else:
+                logger.error(f"Branch '{b}' does not descend from upstream commit "
+                             f"{upstream_sha[:8]}; rebase '{b}' first")
+                sys.exit(1)
+        else:
+            if not branch_modified:
+                if _is_ancestor(repo, tip, upstream_sha):
+                    eff_base = tip
+                else:
+                    continue
+            else:
+                anc = parent
+                seen_ancs = set()
+                while anc is not None:
+                    if anc in seen_ancs:
+                        break
+                    seen_ancs.add(anc)
+                    if anc not in tips:
+                        logger.error(
+                            f"Branch '{b}' requires ancestor branch '{anc}', "
+                            f"which is missing from {repo}. Restore or recreate "
+                            f"'{anc}' before running '{cli_cmd(spec)} --finish'.")
+                        sys.exit(1)
+                    if not _is_ancestor(repo, tips[anc], tip):
+                        logger.error(
+                            f"Branch '{b}' diverged from ancestor layer '{anc}' "
+                            f"(did you edit '{anc}' or rebase without updating "
+                            f"'{b}'?). Rebase '{b}' onto '{anc}' first.")
+                        sys.exit(1)
+                    anc = (known_branches.get(anc) or {}).get("parent")
+                if _is_ancestor(repo, tip, upstream_sha):
+                    eff_base = tip
+                elif not _is_ancestor(repo, upstream_sha, tip):
+                    logger.error(
+                        f"Branch '{b}' does not descend from upstream commit "
+                        f"{upstream_sha[:8]}; rebase '{b}' first")
+                    sys.exit(1)
+                elif _is_ancestor(repo, tips[parent], upstream_sha):
+                    eff_base = upstream_sha
+                else:
+                    eff_base = tips[parent]
+
+        export_plan.append((b, eff_base, tip, pdir))
+
+    if not pin_changed and not export_plan:
+        logger.error(
+            f"Nothing to finish: no upstream advance beyond {pin} and no "
+            f"modified patch branches in {repo}; commit changes or run "
+            f"'{cli_cmd(spec)} --reset'")
+        sys.exit(1)
+
+    seen_pdirs = {}
+    for b, eff_base, tip, pdir in export_plan:
+        canon = os.path.realpath(pdir)
+        if canon in seen_pdirs:
+            other = seen_pdirs[canon]
+            logger.error(
+                f"Branches '{other}' and '{b}' both target patch directory "
+                f"'{pdir}'; finish or reset one branch at a time.")
+            sys.exit(1)
+        seen_pdirs[canon] = b
+        _validate_linear_nonempty_range(repo, spec, b, eff_base, tip)
+
+    return export_plan
+
+
+def _execute_finish_plan(ws, spec: DevSpec, root, repo, export_plan,
+                         known_branches, pin, pin_sha, new_pin,
+                         upstream_sha, pin_changed):
+    """Seed dl/, export planned layer patches, and update manifest.yaml."""
+    # Render manifest update and seed dl/ BEFORE mutating patches or manifest.yaml.
+    manifest_path = os.path.join(ws.ove_dir, "manifest.yaml")
+    new_manifest_text = None
+    if pin_changed:
+        new_manifest_text = _replace_manifest_version(
+            manifest_path, spec.manifest_path, pin, new_pin)
+        if spec.seed_pinned:
+            spec.seed_pinned(ws.ove_dir, ws.dl_dir, root, new_pin,
+                             upstream_sha, pin_sha)
+        else:
+            _default_seed_pinned(ws.ove_dir, ws.dl_dir, root, new_pin,
+                                 upstream_sha, pin_sha, spec)
+
+    # Export patches now that dl/ seeding and manifest validation have succeeded.
+    summaries = []
+    updated_branches = set()
+    exported_any = False
+    for b, eff_base, tip, pdir in export_plan:
+        written, removed = _export_layer_patches(repo, eff_base, tip, pdir)
+        rel_pdir = _rel_patch_dir(ws.ove_dir, pdir)
+        known_branches[b]["initial_tip"] = tip
+        updated_branches.add(b)
+        if written:
+            exported_any = True
+            summaries.append(f"  {b} -> {rel_pdir}/ ({len(written)} patch(es)): "
+                             + ", ".join(written))
+        elif removed:
+            suffix = " now in upstream" if pin_changed else ""
+            summaries.append(f"  {b} -> {rel_pdir}/ (removed {removed} patch(es){suffix})")
+
+    if pin_changed:
+        _write_manifest(manifest_path, new_manifest_text)
+        invalidate_manifest_cache(ws.ove_dir)
+        _git(repo, "tag", "-f", _BASE_TAG, upstream_sha)
+
+    return summaries, updated_branches, exported_any
+
+
+def _prune_stale_branches(ws, repo, cur, root_branch, ordered, known_branches,
+                          tips, orig_init_tips, export_plan, updated_branches,
+                          upstream_sha, pin_changed):
+    """Remove untouched child branches invalidated by an upstream/parent move."""
+    updated_pdirs = {os.path.realpath(pdir) for _, _, _, pdir in export_plan}
+    stale_branches = set()
+    for b in ordered:
+        info = known_branches[b]
+        parent = info.get("parent")
+        if parent is None:
+            continue
+        if tips[b] != orig_init_tips[b]:
+            continue
+        pdir = info["patch_dir"]
+        if not os.path.isabs(pdir):
+            pdir = os.path.join(ws.ove_dir, pdir)
+        if (pin_changed or parent in updated_branches
+                or parent in stale_branches
+                or os.path.realpath(pdir) in updated_pdirs):
+            stale_branches.add(b)
+
+    if cur in stale_branches:
+        if root_branch not in stale_branches and _branch_exists(repo, root_branch):
+            _git(repo, "checkout", "-q", root_branch)
+            cur = root_branch
+        else:
+            _git(repo, "checkout", "-q", "--detach", upstream_sha)
+            cur = None
+    for b in reversed(ordered):
+        if b in stale_branches:
+            _git(repo, "branch", "-D", b)
+            known_branches.pop(b, None)
+
+    if (pin_changed and root_branch not in stale_branches
+            and root_branch in tips and tips[root_branch] != upstream_sha
+            and _is_ancestor(repo, tips[root_branch], upstream_sha)):
+        if cur == root_branch:
+            _git(repo, "merge", "--ff-only", "-q", upstream_sha)
+        else:
+            _git(repo, "branch", "-f", root_branch, upstream_sha)
+        known_branches[root_branch]["initial_tip"] = upstream_sha
+
+    return {b: info for b, info in known_branches.items() if _branch_exists(repo, b)}
 
 
 def finish(ws, spec: DevSpec):
@@ -1220,170 +1400,22 @@ def finish(ws, spec: DevSpec):
             upstream_sha, new_pin = cur_up_sha, cur_new_pin
 
     pin_changed = upstream_sha != pin_sha
-
-    # Plan & validate patch exports per modified layer before mutating anything on disk.
-    export_plan = []
     tips = {b: _git_out(repo, "rev-parse", b) for b in ordered}
     orig_init_tips = {b: known_branches[b].get("initial_tip") for b in ordered}
-    for b in ordered:
-        info = known_branches[b]
-        tip = tips[b]
-        init_tip = orig_init_tips[b]
-        parent = info.get("parent")
-        pdir = info["patch_dir"]
-        if not os.path.isabs(pdir):
-            pdir = os.path.join(ws.ove_dir, pdir)
 
-        branch_modified = tip != init_tip
-        if not branch_modified and not pin_changed:
-            continue
-
-        if parent is None:
-            if _is_ancestor(repo, tip, upstream_sha):
-                eff_base = tip
-            elif _is_ancestor(repo, upstream_sha, tip):
-                eff_base = upstream_sha
-            else:
-                logger.error(f"Branch '{b}' does not descend from upstream commit "
-                             f"{upstream_sha[:8]}; rebase '{b}' first")
-                sys.exit(1)
-        else:
-            if not branch_modified:
-                if _is_ancestor(repo, tip, upstream_sha):
-                    eff_base = tip
-                else:
-                    continue
-            else:
-                anc = parent
-                seen_ancs = set()
-                while anc is not None:
-                    if anc in seen_ancs:
-                        break
-                    seen_ancs.add(anc)
-                    if anc not in tips:
-                        logger.error(
-                            f"Branch '{b}' requires ancestor branch '{anc}', "
-                            f"which is missing from {repo}. Restore or recreate "
-                            f"'{anc}' before running '{cli_cmd(spec)} --finish'.")
-                        sys.exit(1)
-                    if not _is_ancestor(repo, tips[anc], tip):
-                        logger.error(
-                            f"Branch '{b}' diverged from ancestor layer '{anc}' "
-                            f"(did you edit '{anc}' or rebase without updating "
-                            f"'{b}'?). Rebase '{b}' onto '{anc}' first.")
-                        sys.exit(1)
-                    anc = (known_branches.get(anc) or {}).get("parent")
-                if _is_ancestor(repo, tip, upstream_sha):
-                    eff_base = tip
-                elif not _is_ancestor(repo, upstream_sha, tip):
-                    logger.error(
-                        f"Branch '{b}' does not descend from upstream commit "
-                        f"{upstream_sha[:8]}; rebase '{b}' first")
-                    sys.exit(1)
-                elif _is_ancestor(repo, tips[parent], upstream_sha):
-                    eff_base = upstream_sha
-                else:
-                    eff_base = tips[parent]
-
-        export_plan.append((b, eff_base, tip, pdir))
-
-    if not pin_changed and not export_plan:
-        logger.error(
-            f"Nothing to finish: no upstream advance beyond {pin} and no "
-            f"modified patch branches in {repo}; commit changes or run "
-            f"'{cli_cmd(spec)} --reset'")
-        sys.exit(1)
-
-    seen_pdirs = {}
-    for b, eff_base, tip, pdir in export_plan:
-        canon = os.path.realpath(pdir)
-        if canon in seen_pdirs:
-            other = seen_pdirs[canon]
-            logger.error(
-                f"Branches '{other}' and '{b}' both target patch directory "
-                f"'{pdir}'; finish or reset one branch at a time.")
-            sys.exit(1)
-        seen_pdirs[canon] = b
-        _validate_linear_nonempty_range(repo, spec, b, eff_base, tip)
-
-    # Render manifest update and seed dl/ BEFORE mutating patches or manifest.yaml.
-    manifest_path = os.path.join(ws.ove_dir, "manifest.yaml")
-    new_manifest_text = None
-    if pin_changed:
-        new_manifest_text = _replace_manifest_version(
-            manifest_path, spec.manifest_path, pin, new_pin)
-        if spec.seed_pinned:
-            spec.seed_pinned(ws.ove_dir, ws.dl_dir, root, new_pin,
-                             upstream_sha, pin_sha)
-        else:
-            _default_seed_pinned(ws.ove_dir, ws.dl_dir, root, new_pin,
-                                 upstream_sha, pin_sha, spec)
-
-    # Export patches now that dl/ seeding and manifest validation have succeeded.
-    summaries = []
-    updated_branches = set()
-    exported_any = False
-    for b, eff_base, tip, pdir in export_plan:
-        written, removed = _export_layer_patches(repo, eff_base, tip, pdir)
-        rel_pdir = _rel_patch_dir(ws.ove_dir, pdir)
-        known_branches[b]["initial_tip"] = tip
-        updated_branches.add(b)
-        if written:
-            exported_any = True
-            summaries.append(f"  {b} -> {rel_pdir}/ ({len(written)} patch(es)): "
-                             + ", ".join(written))
-        elif removed:
-            suffix = " now in upstream" if pin_changed else ""
-            summaries.append(f"  {b} -> {rel_pdir}/ (removed {removed} patch(es){suffix})")
-
-    if pin_changed:
-        _write_manifest(manifest_path, new_manifest_text)
-        invalidate_manifest_cache(ws.ove_dir)
-        _git(repo, "tag", "-f", _BASE_TAG, upstream_sha)
-
-    # Remove untouched child branches whose parent, base, or shared patch_dir
-    # moved so future cycles recreate them cleanly on demand.
-    updated_pdirs = {os.path.realpath(pdir) for _, _, _, pdir in export_plan}
-    stale_branches = set()
-    for b in ordered:
-        info = known_branches[b]
-        parent = info.get("parent")
-        if parent is None:
-            continue
-        if tips[b] != orig_init_tips[b]:
-            continue
-        pdir = info["patch_dir"]
-        if not os.path.isabs(pdir):
-            pdir = os.path.join(ws.ove_dir, pdir)
-        if (pin_changed or parent in updated_branches
-                or parent in stale_branches
-                or os.path.realpath(pdir) in updated_pdirs):
-            stale_branches.add(b)
-
-    if cur in stale_branches:
-        if root_branch not in stale_branches and _branch_exists(repo, root_branch):
-            _git(repo, "checkout", "-q", root_branch)
-            cur = root_branch
-        else:
-            _git(repo, "checkout", "-q", "--detach", upstream_sha)
-            cur = None
-    for b in reversed(ordered):
-        if b in stale_branches:
-            _git(repo, "branch", "-D", b)
-            known_branches.pop(b, None)
-
-    if (pin_changed and root_branch not in stale_branches
-            and root_branch in tips and tips[root_branch] != upstream_sha
-            and _is_ancestor(repo, tips[root_branch], upstream_sha)):
-        if cur == root_branch:
-            _git(repo, "merge", "--ff-only", "-q", upstream_sha)
-        else:
-            _git(repo, "branch", "-f", root_branch, upstream_sha)
-        known_branches[root_branch]["initial_tip"] = upstream_sha
-
-    known_branches = {
-        b: info for b, info in known_branches.items() if _branch_exists(repo, b)
-    }
+    export_plan = _plan_layer_exports(
+        ws, spec, repo, ordered, known_branches, tips, orig_init_tips,
+        upstream_sha, pin, pin_changed,
+    )
+    summaries, updated_branches, exported_any = _execute_finish_plan(
+        ws, spec, root, repo, export_plan, known_branches,
+        pin, pin_sha, new_pin, upstream_sha, pin_changed,
+    )
+    known_branches = _prune_stale_branches(
+        ws, repo, cur, root_branch, ordered, known_branches, tips,
+        orig_init_tips, export_plan, updated_branches, upstream_sha,
+        pin_changed,
+    )
     _save_state(ws.ove_dir, spec, {"base_commit": upstream_sha, "branches": known_branches})
 
     sw = switch_path(ws.ove_dir, spec)

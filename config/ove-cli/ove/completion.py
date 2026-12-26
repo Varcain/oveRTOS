@@ -59,7 +59,7 @@ _ove_complete() {
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
             ;;
         clean)
-            COMPREPLY=( $(compgen -W "--all --dist" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--all --sources --dist" -- "$cur") )
             ;;
         manifest)
             COMPREPLY=( $(compgen -W "--check" -- "$cur") )
@@ -126,7 +126,7 @@ _ove() {
             _values 'shell' 'bash' 'zsh' 'fish'
             ;;
         clean)
-            _values 'option' '--all' '--dist'
+            _values 'option' '--all' '--sources' '--dist'
             ;;
         manifest)
             _values 'option' '--check'
@@ -171,6 +171,7 @@ complete -c ove -n '__fish_seen_subcommand_from test' -a '%(tests)s'
 complete -c ove -n '__fish_seen_subcommand_from ensure-toolchain' -a 'zig zephyr-sdk renode qemu-wasm qemu-native'
 complete -c ove -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 complete -c ove -n '__fish_seen_subcommand_from clean' -l all -d 'Clean all workspaces'
+complete -c ove -n '__fish_seen_subcommand_from clean' -l sources -d 'Remove unused shared source trees and old pins'
 complete -c ove -n '__fish_seen_subcommand_from clean' -l dist -d 'Full reset'
 complete -c ove -n '__fish_seen_subcommand_from manifest' -l check
 complete -c ove -n '__fish_seen_subcommand_from doctor build all test' -l json

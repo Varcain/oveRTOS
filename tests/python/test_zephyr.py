@@ -607,7 +607,7 @@ class ZephyrFinishTest(_ZephyrFixture):
 
         # Clean old pin: another workspace whose ws_dl_dir symlink still pointed
         # at old pin must now resolve the manifest-pinned new workspace!
-        download.discard_old_zephyr_trees(str(self.root), str(self.root / "dl"))
+        download.discard_old_dev_trees(str(self.root), str(self.root / "dl"), zephyr.SPEC)
         other_ws = self._make_ws(rtos="zephyr", board="qemu-mps2-an500")
         other_ws.ws_dl_dir = str(self.root / "other-ws-dl")
         os.makedirs(other_ws.ws_dl_dir)
@@ -1063,8 +1063,8 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
                 mock.patch("ove.rtos_menuconfig.write_zephyr_merged_conf", return_value=None), \
                 mock.patch("ove.build.yaml_zephyr_board", return_value="stm32f746g_disco"), \
                 mock.patch("ove.build.run", side_effect=fake_run), \
-                mock.patch("ove.build._shared_patched_tree") as shared, \
-                mock.patch("ove.build._check_source_trees_unchanged"), \
+                mock.patch("ove.patch_tree.shared_patched_tree") as shared, \
+                mock.patch("ove.patch_tree.check_source_trees_unchanged"), \
                 mock.patch("ove.build._create_run_or_flash_script"), \
                 self.assertLogs("ove", "INFO") as logs:
             build._preflight_check(stm_ws)
@@ -1264,7 +1264,7 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
 
         stale = self.root / "dl/zephyr-workspace-deadbeef"
         stale.mkdir(parents=True)
-        self.assertEqual(download.discard_old_zephyr_trees(str(self.root), str(self.root / "dl")), 1)
+        self.assertEqual(download.discard_old_dev_trees(str(self.root), str(self.root / "dl"), zephyr.SPEC), 1)
         self.assertFalse(stale.exists())
         self.assertTrue(Path(zephyr.pinned_workspace(str(self.root))).is_dir())
 
@@ -1274,13 +1274,12 @@ class ZephyrIntegrationWiringTest(_ZephyrFixture):
             self.assertIn("zephyr", out.getvalue())
 
         with mock.patch("ove.workspace.Workspace", return_value=self.ws), \
-                mock.patch("ove.build.discard_unreferenced_source_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_buildroot_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_lxp_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_zephyr_trees", return_value=2) as dz, \
+                mock.patch("ove.patch_tree.discard_unreferenced_source_trees", return_value=0), \
+                mock.patch("ove.download.discard_old_dev_trees", return_value=0) as dd, \
                 self.assertLogs("ove", "INFO"):
             _cmd_clean(SimpleNamespace(dist=False, all=False, sources=True))
-        dz.assert_called_once()
+        called_specs = [call.args[2] for call in dd.call_args_list]
+        self.assertIn(zephyr.SPEC, called_specs)
 
         with mock.patch.object(download, "_ensure_lvgl", return_value=True) as ensure_lvgl, \
                 mock.patch.object(download.subprocess, "run") as dl_run:

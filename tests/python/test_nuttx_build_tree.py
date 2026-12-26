@@ -68,7 +68,7 @@ class NuttXBuildTreeTest(unittest.TestCase):
                        side_effect=write_defconfig),
             mock.patch("ove.build.run", side_effect=self._record_run),
             mock.patch("ove.build._check_config_landed"),
-            mock.patch("ove.build._check_source_trees_unchanged"),
+            mock.patch("ove.patch_tree.check_source_trees_unchanged"),
             mock.patch("ove.build._create_run_or_flash_script"),
         ]
         for patcher in patches:

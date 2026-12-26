@@ -424,34 +424,10 @@ def _discard_old_pinned_trees(dl_dir, prefix, sha):
     return removed
 
 
-def discard_old_buildroot_trees(ove_dir, dl_dir):
-    """Remove Buildroot fork checkouts of pins other than the manifest's."""
-    sha = get_component(load_manifest(ove_dir), "tools", "buildroot",
-                        "version")
-    return _discard_old_pinned_trees(dl_dir, "buildroot", sha)
-
-
-def discard_old_lxp_trees(ove_dir, dl_dir):
-    """Remove LXP checkouts of pins other than the manifest's."""
-    sha = get_component(load_manifest(ove_dir), "libraries", "lxp",
-                        "version")
-    return _discard_old_pinned_trees(dl_dir, "lxp", sha)
-
-
-def discard_old_zephyr_trees(ove_dir, dl_dir):
-    """Remove Zephyr workspaces of pins other than the manifest's."""
-    rev = get_component(load_manifest(ove_dir), "rtos", "zephyr",
-                        "version")
-    return _discard_old_pinned_trees(dl_dir, "zephyr-workspace", rev)
-
-
-def discard_old_nuttx_trees(ove_dir, dl_dir):
-    """Remove NuttX kernel and apps checkouts of pins other than the manifest's."""
-    manifest = load_manifest(ove_dir)
-    kernel_rev = get_component(manifest, "rtos", "nuttx", "kernel", "version")
-    apps_rev = get_component(manifest, "rtos", "nuttx", "apps", "version")
-    return (_discard_old_pinned_trees(dl_dir, "nuttx", kernel_rev)
-            + _discard_old_pinned_trees(dl_dir, "nuttx-apps", apps_rev))
+def discard_old_dev_trees(ove_dir, dl_dir, spec: dev_tree.DevSpec):
+    """Remove hashed checkouts of *spec* for pins other than the manifest's."""
+    rev = get_component(load_manifest(ove_dir), *spec.manifest_path, "version")
+    return _discard_old_pinned_trees(dl_dir, spec.dl_prefix, rev)
 
 
 STM32CUBE_SUBMODULES = [

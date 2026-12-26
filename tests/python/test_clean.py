@@ -6,6 +6,8 @@
 
 """Regression tests for ove clean --all and --dist preserving output/dev/."""
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -15,7 +17,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from ove import buildroot, completion, dev_tree, download, lxp, nuttx, zephyr
 from ove.cli import _cmd_clean
+from ove.manifest import invalidate_manifest_cache
+from ove.utils import rev_hash
 from ove.workspace import WORKSPACE_DIR_ENV
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -297,6 +302,74 @@ class MakefileCleanFallbackTest(unittest.TestCase):
                 "lxp\n",
             )
             self.assertTrue((ext_target / "precious").is_file())
+
+
+class CleanSourcesAndCompletionTest(unittest.TestCase):
+    def test_all_dev_specs_registry_is_complete_and_unique(self):
+        specs = dev_tree.all_dev_specs()
+        self.assertEqual(
+            specs,
+            (zephyr.SPEC, nuttx.KERNEL_SPEC, nuttx.APPS_SPEC, lxp.SPEC, buildroot.SPEC),
+        )
+        names = [spec.name for spec in specs]
+        prefixes = [spec.dl_prefix for spec in specs]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(len(prefixes), len(set(prefixes)))
+
+    def test_discard_old_dev_trees_covers_every_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            dl_dir = root / "dl"
+            dl_dir.mkdir()
+            pins = {
+                zephyr.SPEC: "v4.4.0",
+                nuttx.KERNEL_SPEC: "nuttx-12.12.0",
+                nuttx.APPS_SPEC: "nuttx-12.12.0",
+                lxp.SPEC: "a" * 40,
+                buildroot.SPEC: "b" * 40,
+            }
+            (root / "manifest.yaml").write_text(
+                "rtos:\n"
+                "  zephyr:\n"
+                f'    version: "{pins[zephyr.SPEC]}"\n'
+                "  nuttx:\n"
+                "    kernel:\n"
+                f'      version: "{pins[nuttx.KERNEL_SPEC]}"\n'
+                "    apps:\n"
+                f'      version: "{pins[nuttx.APPS_SPEC]}"\n'
+                "libraries:\n"
+                "  lxp:\n"
+                f'    version: "{pins[lxp.SPEC]}"\n'
+                "tools:\n"
+                "  buildroot:\n"
+                f'    version: "{pins[buildroot.SPEC]}"\n',
+                encoding="utf-8",
+            )
+            invalidate_manifest_cache(str(root))
+            self.addCleanup(invalidate_manifest_cache, str(root))
+
+            for spec, pin in pins.items():
+                keep = dl_dir / f"{spec.dl_prefix}-{rev_hash(pin)}"
+                stale = dl_dir / f"{spec.dl_prefix}-deadbeef"
+                keep.mkdir()
+                stale.mkdir()
+                self.assertEqual(
+                    download.discard_old_dev_trees(str(root), str(dl_dir), spec), 1
+                )
+                self.assertTrue(keep.is_dir())
+                self.assertFalse(stale.exists())
+
+    def test_completion_includes_clean_sources_for_all_shells(self):
+        for shell, token in (
+            ("bash", "--sources"),
+            ("zsh", "'--sources'"),
+            ("fish", "-l sources"),
+        ):
+            with self.subTest(shell):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    completion._emit(shell)
+                text = out.getvalue()
+                self.assertIn(token, text)
 
 
 if __name__ == "__main__":

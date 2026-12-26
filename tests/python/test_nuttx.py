@@ -27,6 +27,7 @@ from ove import (
     doctor,
     download,
     nuttx,
+    patch_tree,
     rtos_menuconfig,
     test as ove_test,
 )
@@ -767,14 +768,21 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         self.assertIn("nuttx kernel version/url missing", err_text)
         self.assertIn("nuttx apps version/url missing", err_text)
 
-        # discard_old_nuttx_trees removes stale kernel & apps pins (and their worktrees)
+        # discard_old_dev_trees removes stale kernel & apps pins (and their worktrees)
         self._write_manifest()
         stale_k = self.root / "dl/nuttx-deadbeef"
         stale_a = self.root / "dl/nuttx-apps-cafebabe"
         stale_wt = self.root / "dl/.ove-worktrees/nuttx-deadbeef-1234567890abcdef"
         for d in (stale_k, stale_a, stale_wt):
             d.mkdir(parents=True)
-        self.assertEqual(download.discard_old_nuttx_trees(str(self.root), str(self.root / "dl")), 2)
+        self.assertEqual(
+            download.discard_old_dev_trees(str(self.root), str(self.root / "dl"), nuttx.KERNEL_SPEC),
+            1,
+        )
+        self.assertEqual(
+            download.discard_old_dev_trees(str(self.root), str(self.root / "dl"), nuttx.APPS_SPEC),
+            1,
+        )
         self.assertFalse(stale_k.exists())
         self.assertFalse(stale_a.exists())
         self.assertFalse(stale_wt.exists())
@@ -782,14 +790,13 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         self.assertTrue(self.dl_apps.is_dir())
 
         with mock.patch("ove.workspace.Workspace", return_value=self.ws), \
-                mock.patch("ove.build.discard_unreferenced_source_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_buildroot_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_lxp_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_zephyr_trees", return_value=0), \
-                mock.patch("ove.download.discard_old_nuttx_trees", return_value=2) as dn, \
+                mock.patch("ove.patch_tree.discard_unreferenced_source_trees", return_value=0), \
+                mock.patch("ove.download.discard_old_dev_trees", return_value=0) as dd, \
                 self.assertLogs("ove", "INFO"):
             _cmd_clean(SimpleNamespace(dist=False, all=False, sources=True))
-        dn.assert_called_once()
+        called_specs = [call.args[2] for call in dd.call_args_list]
+        self.assertIn(nuttx.KERNEL_SPEC, called_specs)
+        self.assertIn(nuttx.APPS_SPEC, called_specs)
 
     def test_nuttx_test_helpers_fetch_stage_and_cmake_build(self):
         (self.root / "dl/cmocka").mkdir(parents=True)
@@ -862,14 +869,14 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         # _nuttx_cmake_build in dev mode:
         # 1) wipes build_dir when <apps_build>/.ove-apps-source differs from <build_dir>/.ove-apps-source
         # 2) removes build_dir/nuttx-apps/Kconfig before configure in apps dev mode
-        # 3) bypasses _shared_patched_tree & _check_source_trees_unchanged and stamps build_dir
+        # 3) bypasses shared_patched_tree & check_source_trees_unchanged and stamps build_dir
         bdir = self.root / "output/tests/sample/build"
         bdir.mkdir(parents=True, exist_ok=True)
         (bdir / ".ove-apps-source").write_text("pinned:/old/apps\n", encoding="utf-8")
         (bdir / "stale_obj.o").write_text("stale\n", encoding="utf-8")
         seen_cmds = []
-        with mock.patch.object(build, "_shared_patched_tree") as shared, \
-                mock.patch.object(build, "_check_source_trees_unchanged") as unchanged, \
+        with mock.patch.object(patch_tree, "shared_patched_tree") as shared, \
+                mock.patch.object(patch_tree, "check_source_trees_unchanged") as unchanged, \
                 mock.patch.object(ove_test, "run", side_effect=lambda cmd, **_kw: seen_cmds.append(cmd)), \
                 mock.patch.object(ove_test.venv, "bin_path", return_value="olddefconfig"):
             ove_test._nuttx_cmake_build(
@@ -912,11 +919,11 @@ class NuttxIntegrationWiringTest(_NuttxFixture):
         self.assertIn("return 1;", (apps_build / "nsh.c").read_text(encoding="utf-8"))
         (bdir / "dev_artifact.o").write_text("from-dev\n", encoding="utf-8")
 
-        # _nuttx_cmake_build in pinned mode uses _shared_patched_tree, wipes build_dir on
+        # _nuttx_cmake_build in pinned mode uses shared_patched_tree, wipes build_dir on
         # apps-source change, and checks unchanged
         self._cmd(stm_ws, reset=True)
-        with mock.patch.object(build, "_shared_patched_tree", return_value=str(self.dl_kernel)) as shared, \
-                mock.patch.object(build, "_check_source_trees_unchanged") as unchanged, \
+        with mock.patch.object(patch_tree, "shared_patched_tree", return_value=str(self.dl_kernel)) as shared, \
+                mock.patch.object(patch_tree, "check_source_trees_unchanged") as unchanged, \
                 mock.patch.object(ove_test, "run"), \
                 mock.patch.object(ove_test.venv, "bin_path", return_value="olddefconfig"):
             ove_test._nuttx_cmake_build(

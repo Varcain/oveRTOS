@@ -11,7 +11,7 @@ import logging
 import os
 import sys
 
-from . import dev_tree
+from . import dev_tree, patch_tree
 from .manifest import load_manifest
 from .workspace import Workspace, get_bool
 
@@ -105,12 +105,11 @@ def resolve_lxp(ove_dir, ws=None, manifest=None, *, ensure=False,
     app_dir = getattr(ws, "app_dir", None) if ws is not None else None
     layers = dev_tree.patch_layers_for(
         ove_dir, SPEC, board_name=board_name, board_dir=board_dir, app_dir=app_dir)
-    if any(dev_tree._patch_files(pdir) for _, pdir in layers):
-        from .build import _prepare_shared_patched_tree, _shared_patched_tree
+    if any(patch_tree.patch_files(pdir) for _, pdir in layers):
         if record and ws is not None and getattr(ws, "build_dir", None):
-            return _shared_patched_tree(ws, src, layers,
-                                        log_file=getattr(ws, "build_log", None))
-        return _prepare_shared_patched_tree(src, layers)
+            return patch_tree.shared_patched_tree(
+                ws, src, layers, log_file=getattr(ws, "build_log", None))
+        return patch_tree.prepare_shared_patched_tree(src, layers)
     return src
 
 

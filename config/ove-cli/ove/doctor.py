@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import sys
 
-from . import buildroot, dev_tree, lxp, nuttx, venv, zephyr
+from . import dev_tree, venv
 from .download import qemu_dir
 from .manifest import get_component, load_manifest
 from .workspace import Workspace, find_ove_dir
@@ -268,8 +268,7 @@ def _checks():
         if get_component(manifest, "libraries", "lwip"):
             out.append(_check_manifest_component(
                 ove_dir, "lwip", "lwip-*"))
-        for spec in (zephyr.SPEC, nuttx.KERNEL_SPEC, nuttx.APPS_SPEC,
-                     lxp.SPEC, buildroot.SPEC):
+        for spec in dev_tree.all_dev_specs():
             if dev_tree.is_dev_mode(ove_dir, spec):
                 copy = dev_tree.dev_repo(ove_dir, spec)
                 if os.path.isdir(copy):

@@ -656,7 +656,7 @@ class LxpDevModeTest(unittest.TestCase):
         self.assertNotIn("ove/board/ghost", after_state["branches"])
 
     def test_clean_sources_removes_old_lxp_worktrees_and_build_succeeds(self):
-        from ove.build import _check_source_trees_unchanged, discard_unreferenced_source_trees
+        from ove.patch_tree import check_source_trees_unchanged, discard_unreferenced_source_trees
 
         work, bare, _ = self._make_remote_and_dev()
         self._cmd(reset=True)
@@ -675,7 +675,7 @@ class LxpDevModeTest(unittest.TestCase):
         old_sha = self.sha
         wt_old = lxp.ensure_lxp(str(self.root), ws=ws)
         self.assertTrue(os.path.isdir(wt_old))
-        _check_source_trees_unchanged(ws)
+        check_source_trees_unchanged(ws)
 
         # Advance manifest pin to a new commit
         (work / "README").write_text("v2\n", encoding="utf-8")
@@ -687,26 +687,26 @@ class LxpDevModeTest(unittest.TestCase):
         self._write_manifest(sha=new_sha, url=f"file://{bare}")
 
         # Clean old pinned trees -> removes dl/lxp-<oldhash> AND its dl/.ove-worktrees/lxp-<oldhash>-*
-        removed = download.discard_old_lxp_trees(str(self.root), str(self.root / "dl"))
+        removed = download.discard_old_dev_trees(str(self.root), str(self.root / "dl"), lxp.SPEC)
         self.assertEqual(removed, 1)
         self.assertFalse((self.root / "dl" / f"lxp-{rev_hash(old_sha)}").exists())
         self.assertFalse(os.path.exists(wt_old))
 
-        # Re-resolve with new pin (patched) -> works and _check_source_trees_unchanged passes
+        # Re-resolve with new pin (patched) -> works and check_source_trees_unchanged passes
         wt_new = lxp.ensure_lxp(str(self.root), ws=ws)
         self.assertTrue(os.path.isdir(wt_new))
-        _check_source_trees_unchanged(ws)
+        check_source_trees_unchanged(ws)
         # Re-recording deduplicated the old-pin entry in .ove-source-trees
         rec = (Path(ws.build_dir) / ".ove-source-trees").read_text(encoding="utf-8").splitlines()
         self.assertEqual(rec, [wt_new])
 
-        # Drop patches and verify clean --sources + _check_source_trees_unchanged succeed
+        # Drop patches and verify clean --sources + check_source_trees_unchanged succeed
         shutil.rmtree(pdir)
         (Path(ws.build_dir) / ".ove-source-trees").unlink()
         self.assertEqual(discard_unreferenced_source_trees(str(self.root), str(self.root / "dl")), 1)
         self.assertEqual(lxp.require_lxp(str(self.root), ws=ws),
                          str(self.root / "dl" / f"lxp-{rev_hash(new_sha)}"))
-        _check_source_trees_unchanged(ws)
+        check_source_trees_unchanged(ws)
 
     def test_build_switches_lxp_dev_branch_before_writing_build_id_header(self):
         from ove import build
@@ -1085,9 +1085,9 @@ class BuildLxpWiringTest(unittest.TestCase):
             patch_mock = mock.Mock(return_value=str(root / "patched-freertos"))
             with mock.patch("ove.build._find_cmake", return_value="cmake"), \
                     mock.patch("ove.build.run", run_mock), \
-                    mock.patch("ove.build._shared_patched_tree", patch_mock), \
+                    mock.patch("ove.patch_tree.shared_patched_tree", patch_mock), \
                     mock.patch("ove.build._copy_images"), \
-                    mock.patch("ove.build._check_source_trees_unchanged"), \
+                    mock.patch("ove.patch_tree.check_source_trees_unchanged"), \
                     mock.patch("ove.build._create_run_or_flash_script"), \
                     mock.patch("ove.lxp.require_lxp", return_value=str(lxp_dir)):
                 build_freertos(ws)
@@ -1124,7 +1124,7 @@ class BuildLxpWiringTest(unittest.TestCase):
                     mock.patch("ove.rtos_menuconfig.write_zephyr_merged_conf", return_value=None), \
                     mock.patch("ove.build.yaml_zephyr_board", return_value="mps2/an500"), \
                     mock.patch("ove.build.run", run_mock), \
-                    mock.patch("ove.build._check_source_trees_unchanged"), \
+                    mock.patch("ove.patch_tree.check_source_trees_unchanged"), \
                     mock.patch("ove.build._create_run_or_flash_script"), \
                     mock.patch("ove.lxp.require_lxp", return_value=str(lxp_dir)):
                 build_zephyr(ws)
@@ -1156,13 +1156,13 @@ class BuildLxpWiringTest(unittest.TestCase):
             defconfig.write_text("CONFIG_A=y\n", encoding="utf-8")
             run_mock = mock.Mock()
             with mock.patch("ove.build._find_cmake", return_value="cmake"), \
-                    mock.patch("ove.build._shared_patched_tree", side_effect=lambda _w, src, *_a, **_k: src), \
-                    mock.patch("ove.build._drop_legacy_source_copy"), \
+                    mock.patch("ove.patch_tree.shared_patched_tree", side_effect=lambda _w, src, *_a, **_k: src), \
+                    mock.patch("ove.patch_tree.drop_legacy_source_copy"), \
                     mock.patch("ove.build.nuttx_board_config", return_value="mps2-an500:nsh"), \
                     mock.patch("ove.build._write_nuttx_defconfig", return_value=str(defconfig)), \
                     mock.patch("ove.build.run", run_mock), \
                     mock.patch("ove.build._check_config_landed"), \
-                    mock.patch("ove.build._check_source_trees_unchanged"), \
+                    mock.patch("ove.patch_tree.check_source_trees_unchanged"), \
                     mock.patch("ove.build._create_run_or_flash_script"), \
                     mock.patch("ove.lxp.require_lxp", return_value=str(lxp_dir)):
                 build_nuttx(ws)

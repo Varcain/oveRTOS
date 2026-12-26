@@ -28,6 +28,24 @@ def _ensure_stdio_fd(fd: int, attr: str) -> None:
         setattr(sys, attr, os.fdopen(fd, "w", closefd=False))
 
 
+def _add_dev_mode_flags(parser, *, name, dev_rel, group=None):
+    """Register mutually exclusive --modify/--reset/--finish dev-mode flags."""
+    g = group if group is not None else parser.add_mutually_exclusive_group()
+    g.add_argument(
+        "--modify", action="store_true",
+        help=f"Prepare {dev_rel} with layered patch branches "
+             "(ove/global, ove/board/<board>, ove/app/...) "
+             f"and switch {name} dev mode on")
+    g.add_argument(
+        "--reset", action="store_true",
+        help=f"Build from pinned {name} again (keeps {dev_rel})")
+    g.add_argument(
+        "--finish", action="store_true",
+        help="Pin latest upstream commit in manifest.yaml, export "
+             "unpushed commits as patches, and switch dev mode off")
+    return g
+
+
 def main():
     _ensure_stdio_fd(1, "stdout")
     _ensure_stdio_fd(2, "stderr")
@@ -122,48 +140,21 @@ def main():
     g.add_argument("--cache-key", action="store_true",
                    help="Print <profile>-<pin>-<inputs digest>, a key for "
                         "caching the rootfs, and exit")
-    g.add_argument("--modify", action="store_true",
-                   help="Prepare output/dev/buildroot/ with layered patch "
-                        "branches (ove/global, ove/board/<board>, "
-                        "ove/app/...) and switch Buildroot dev mode on")
-    g.add_argument("--reset", action="store_true",
-                   help="Build from the pinned Buildroot fork again (keeps "
-                        "output/dev/buildroot/ and its outputs)")
-    g.add_argument("--finish", action="store_true",
-                   help="Pin latest upstream commit in manifest.yaml, export "
-                        "unpushed commits as patches, and switch dev mode off")
+    _add_dev_mode_flags(p, name="Buildroot", dev_rel="output/dev/buildroot/",
+                        group=g)
 
     # ── lxp ────────────────────────────────────────────────────────────
     p = sub.add_parser("lxp",
                        help="Switch between pinned LXP (manifest.yaml) and "
                             "an editable dev copy in output/dev/lxp/ (--modify)")
-    g = p.add_mutually_exclusive_group()
-    g.add_argument("--modify", action="store_true",
-                   help="Prepare output/dev/lxp/ with layered patch "
-                        "branches (ove/global, ove/board/<board>, "
-                        "ove/app/...) and switch LXP dev mode on")
-    g.add_argument("--reset", action="store_true",
-                   help="Build from pinned LXP again (keeps output/dev/lxp/)")
-    g.add_argument("--finish", action="store_true",
-                   help="Pin latest upstream commit in manifest.yaml, export "
-                        "unpushed commits as patches, and switch dev mode off")
+    _add_dev_mode_flags(p, name="LXP", dev_rel="output/dev/lxp/")
 
     # ── zephyr ─────────────────────────────────────────────────────────
     p = sub.add_parser("zephyr",
                        help="Switch between pinned Zephyr (manifest.yaml) and "
                             "an editable west workspace in output/dev/zephyr/ "
                             "(--modify)")
-    g = p.add_mutually_exclusive_group()
-    g.add_argument("--modify", action="store_true",
-                   help="Prepare output/dev/zephyr/ with layered patch "
-                        "branches (ove/global, ove/board/<board>, "
-                        "ove/app/...) and switch Zephyr dev mode on")
-    g.add_argument("--reset", action="store_true",
-                   help="Build from pinned Zephyr again (keeps "
-                        "output/dev/zephyr/)")
-    g.add_argument("--finish", action="store_true",
-                   help="Pin latest upstream commit in manifest.yaml, export "
-                        "unpushed commits as patches, and switch dev mode off")
+    _add_dev_mode_flags(p, name="Zephyr", dev_rel="output/dev/zephyr/")
 
     # ── nuttx ──────────────────────────────────────────────────────────
     p = sub.add_parser("nuttx",
@@ -172,17 +163,9 @@ def main():
                             "output/dev/nuttx-apps/ (--modify)")
     p.add_argument("--apps", action="store_true",
                    help="Operate on nuttx-apps instead of the NuttX kernel")
-    g = p.add_mutually_exclusive_group()
-    g.add_argument("--modify", action="store_true",
-                   help="Prepare output/dev/nuttx/ (or nuttx-apps/ with "
-                        "--apps) with layered patch branches (ove/global, "
-                        "ove/board/<board>, ove/app/...) and switch dev mode on")
-    g.add_argument("--reset", action="store_true",
-                   help="Build from pinned NuttX again (keeps "
-                        "output/dev/nuttx/ or nuttx-apps/)")
-    g.add_argument("--finish", action="store_true",
-                   help="Pin latest upstream commit in manifest.yaml, export "
-                        "unpushed commits as patches, and switch dev mode off")
+    _add_dev_mode_flags(
+        p, name="NuttX",
+        dev_rel="output/dev/nuttx/ (or nuttx-apps/ with --apps)")
 
     # ── allconfigs ─────────────────────────────────────────────────────
     from .allconfigs import add_subcommands as _add_allconfigs
@@ -588,28 +571,19 @@ def _cmd_clean(args):
 
     elif args.all:
         logger.info("Cleaning all workspaces and toolchains...")
-        from .build import discard_all_patch_worktrees
-        discard_all_patch_worktrees(ws.dl_dir)
+        from . import patch_tree
+        patch_tree.discard_all_patch_worktrees(ws.dl_dir)
         _clean_output_dir(ws.output_dir)
         if os.path.islink(ws.config_path) or os.path.isfile(ws.config_path):
             os.unlink(ws.config_path)
 
     elif args.sources:
-        from .build import discard_unreferenced_source_trees
-        removed = discard_unreferenced_source_trees(ws.ove_dir, ws.dl_dir)
+        from . import dev_tree, download, patch_tree
+        removed = patch_tree.discard_unreferenced_source_trees(ws.ove_dir, ws.dl_dir)
         logger.info(f"Removed {removed} unused shared source tree(s)")
-        from .download import (discard_old_buildroot_trees,
-                               discard_old_lxp_trees,
-                               discard_old_nuttx_trees,
-                               discard_old_zephyr_trees)
-        removed = discard_old_buildroot_trees(ws.ove_dir, ws.dl_dir)
-        logger.info(f"Removed {removed} old Buildroot tree(s)")
-        removed = discard_old_lxp_trees(ws.ove_dir, ws.dl_dir)
-        logger.info(f"Removed {removed} old LXP tree(s)")
-        removed = discard_old_zephyr_trees(ws.ove_dir, ws.dl_dir)
-        logger.info(f"Removed {removed} old Zephyr workspace(s)")
-        removed = discard_old_nuttx_trees(ws.ove_dir, ws.dl_dir)
-        logger.info(f"Removed {removed} old NuttX tree(s)")
+        for spec in dev_tree.all_dev_specs():
+            removed = download.discard_old_dev_trees(ws.ove_dir, ws.dl_dir, spec)
+            logger.info(f"Removed {removed} old {spec.display_name} tree(s)")
 
     else:
         # Shared patched source trees stay: other workspaces may use them

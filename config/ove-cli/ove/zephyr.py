@@ -34,8 +34,6 @@ from .workspace import Workspace
 
 logger = logging.getLogger("ove")
 
-_LEGACY_STATE_FILE = ".ove-dev-state.json"
-
 
 def _ws_is_zephyr(ws):
     return ws.rtos == "zephyr"
@@ -203,8 +201,7 @@ def _seed_pinned_workspace(ove_dir, dl_dir, dev_ws, new_pin, upstream_sha,
         part = dest + ".part"
         _rm_path(part)
         try:
-            _copy_workspace(dev_ws, part,
-                            exclude=(_LEGACY_STATE_FILE, ".ove-worktrees"))
+            _copy_workspace(dev_ws, part, exclude=(".ove-worktrees",))
             zrepo = os.path.join(part, "zephyr")
             shutil.rmtree(os.path.join(zrepo, ".git", "worktrees"),
                           ignore_errors=True)

@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import download, venv
+from . import download, patch_tree, venv
 from .utils import CARGO_CLIPPY_COMMAND, run, nproc, apply_defconfig_overlay, atomic_symlink
 from .appgen import generate_app_kconfig
 from .board_yaml import nuttx_board_config, zephyr_board
@@ -2523,8 +2523,7 @@ def _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, app_subdir):
     worktree when present and copy fresh whenever the resolved source changes
     (e.g. toggling dev <-> pinned, advancing pin, or editing patches).
     """
-    from . import dev_tree, nuttx as nuttx_dev
-    from .build import _shared_patched_tree
+    from . import nuttx as nuttx_dev
 
     marker = os.path.join(apps_build, ".ove-apps-source")
     if nuttx_dev.is_apps_dev_mode(ove_dir):
@@ -2540,11 +2539,11 @@ def _nuttx_stage_test_apps(ove_dir, apps_dl, apps_build, app_subdir):
         apps_src = apps_dl
         layers = [("global patch",
                    os.path.join(ove_dir, "config", "patches", "nuttx-apps"))]
-        if (dev_tree._patch_files(layers[0][1])
+        if (patch_tree.patch_files(layers[0][1])
                 and os.path.exists(os.path.join(os.path.realpath(apps_dl), ".git"))):
             source_record = SimpleNamespace(
                 build_dir=os.path.dirname(os.path.abspath(apps_build)))
-            apps_src = _shared_patched_tree(source_record, apps_dl, layers)
+            apps_src = patch_tree.shared_patched_tree(source_record, apps_dl, layers)
         source_key = f"pinned:{os.path.realpath(apps_src)}"
         recorded = None
         if os.path.isfile(marker):
@@ -2598,8 +2597,6 @@ def _nuttx_cmake_build(ove_dir, *, nuttx_src, apps_build, build_dir,
 
     Build artifacts live under build_dir."""
     from . import nuttx as nuttx_dev
-    from .build import (_shared_patched_tree,
-                        _check_source_trees_unchanged)
 
     kernel_dev = nuttx_dev.is_dev_mode(ove_dir)
     apps_dev = nuttx_dev.is_apps_dev_mode(ove_dir)
@@ -2607,7 +2604,7 @@ def _nuttx_cmake_build(ove_dir, *, nuttx_src, apps_build, build_dir,
     # change removes that directory, while copied test apps stay intact.
     source_record = SimpleNamespace(build_dir=os.path.dirname(os.path.abspath(build_dir)))
     if not kernel_dev:
-        nuttx_src = _shared_patched_tree(source_record, nuttx_src, [
+        nuttx_src = patch_tree.shared_patched_tree(source_record, nuttx_src, [
             ("global patch", os.path.join(ove_dir, "config", "patches", "nuttx"))])
     _drop_stale_cmake_cache(build_dir, nuttx_src, apps_dir=apps_build)
 
@@ -2693,7 +2690,7 @@ def _nuttx_cmake_build(ove_dir, *, nuttx_src, apps_build, build_dir,
         with open(build_apps_marker, "w", encoding="utf-8") as f:
             f.write(apps_source + "\n")
     if not kernel_dev:
-        _check_source_trees_unchanged(source_record)
+        patch_tree.check_source_trees_unchanged(source_record)
 
 
 def _run_nuttx_sim(ove_dir, output_dir, *, build_subdir, label, overlay=None, env=None):
