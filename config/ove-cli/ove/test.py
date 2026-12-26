@@ -10,18 +10,18 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 from . import download, patch_tree, venv
+from .utils import run_owned_process as _run_owned_test_process
 from .utils import CARGO_CLIPPY_COMMAND, run, nproc, apply_defconfig_overlay, atomic_symlink
 from .appgen import generate_app_kconfig
 from .board_yaml import nuttx_board_config, zephyr_board
@@ -921,42 +921,6 @@ def test_rust_strings(ove_dir, output_dir):
         result.passed += int(check.returncode == 0)
         result.failed += int(check.returncode != 0)
     return result
-
-
-def _run_owned_test_process(command, *, env, timeout, cleanup_timeout=5, stdout=None, cwd=None):
-    """Run *command* in its own process group and kill the group afterwards.
-
-    Returns the exit status (negative for a signal) or 124 on timeout. The
-    group gets SIGTERM and *cleanup_timeout* seconds before SIGKILL; an
-    interruption, including SIGTERM to this process, still kills the group
-    before it propagates.
-    """
-    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
-    process = None
-    try:
-        process = subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True, stdout=stdout,
-                                   stderr=subprocess.STDOUT if stdout is not None else None)
-        return process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        logger.error('Test process exceeded %s seconds: %s', timeout, command)
-        return 124
-    finally:
-        try:
-            if process is not None and process.poll() is None:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
-                with suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=cleanup_timeout)
-        finally:
-            if process is not None:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                # An interruption inside wait() can leave Popen's wait lock
-                # held, so reap the child directly instead.
-                if process.returncode is None:
-                    with suppress(ChildProcessError):
-                        process.returncode = os.waitstatus_to_exitcode(os.waitpid(process.pid, 0)[1])
-            signal.signal(signal.SIGTERM, previous)
 
 
 def _test_sync_condvar(ove_dir, output_dir, sanitize=False):

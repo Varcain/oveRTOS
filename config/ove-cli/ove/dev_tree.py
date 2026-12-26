@@ -35,7 +35,7 @@ from typing import Any, Callable
 
 from .manifest import get_component, invalidate_manifest_cache, load_manifest
 from .patch_tree import patch_files
-from .utils import hashed_dir, update_symlink
+from .utils import git_capture, hashed_dir, run_git as _git, update_symlink
 
 logger = logging.getLogger("ove")
 
@@ -336,15 +336,6 @@ def _stack_chain(ove_dir, spec: DevSpec, stack: PatchStack, *, board_dir=None):
 # ---------------------------------------------------------------------------
 
 
-def _git(repo, *args, check=True):
-    run = subprocess.run(["git", "-C", repo, *args], capture_output=True)
-    if check and run.returncode:
-        logger.error(f"git {' '.join(args)} failed in {repo}:\n"
-                     f"{run.stderr.decode(errors='replace')}")
-        sys.exit(1)
-    return run
-
-
 def _git_out(repo, *args):
     return _git(repo, *args).stdout.decode(errors="replace").strip()
 
@@ -364,8 +355,7 @@ def _repo_meta(ove_dir, spec: DevSpec):
 
 def _verify_git_repo(repo):
     """Exit unless *repo* is a git repository of its own."""
-    top = subprocess.run(["git", "-C", repo, "rev-parse", "--show-toplevel"],
-                         capture_output=True, text=True).stdout.strip()
+    top = git_capture(repo, "rev-parse", "--show-toplevel", text=True).stdout.strip()
     if top != os.path.realpath(repo):
         logger.error(f"{repo} is not a git clone; move it away and rerun")
         sys.exit(1)
@@ -962,10 +952,8 @@ def _query_upstream_refs(repo, branch, pin_sha, *,
         stdin_data = "".join(
             f"{sha}^{{commit}}\n" for sha in sorted(raw_candidates)
         ).encode()
-        res = subprocess.run(
-            ["git", "-C", repo, "cat-file", "--batch-check=%(objecttype) %(objectname)"],
-            input=stdin_data, capture_output=True,
-        )
+        res = git_capture(repo, "cat-file", "--batch-check=%(objecttype) %(objectname)",
+                          input=stdin_data)
         if res.returncode == 0:
             for line in res.stdout.decode(errors="replace").splitlines():
                 parts = line.split(" ", 1)
@@ -992,11 +980,8 @@ def _find_upstream_base(repo, tip_ref, branch, pin, pin_sha, upstream_refs=None,
 
     tip_sha = _git_out(repo, "rev-parse", f"{tip_ref}^{{commit}}")
     stdin_lines = [tip_sha, *(f"^{c}" for c in sorted(candidates))]
-    res = subprocess.run(
-        ["git", "-C", repo, "rev-list", "--boundary", "--stdin"],
-        input=("\n".join(stdin_lines) + "\n").encode(),
-        capture_output=True,
-    )
+    res = git_capture(repo, "rev-list", "--boundary", "--stdin",
+                      input=("\n".join(stdin_lines) + "\n").encode())
     if res.returncode != 0:
         return pin_sha, pin
 

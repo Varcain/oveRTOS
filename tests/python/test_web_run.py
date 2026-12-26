@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import build, download
+from ove import download, web_bundle
 
 
 class WebRunTest(unittest.TestCase):
@@ -39,11 +39,11 @@ class WebRunTest(unittest.TestCase):
             web = {"firmware": "firmware.elf", "emulator": "qemu/",
                    "args": ["-serial", "stdio"], "files": {"rootfs.cpio": "/rootfs.cpio"}}
             with mock.patch.object(download, "build_qemu", return_value=root / "qemu") as emulator, \
-                    mock.patch.object(build, "_strip_firmware"), \
-                    mock.patch.object(build, "_personality_web_config", return_value=web), \
-                    mock.patch.object(build, "_write_web_manifest",
+                    mock.patch.object(web_bundle, "strip_firmware"), \
+                    mock.patch.object(web_bundle, "personality_web_config", return_value=web), \
+                    mock.patch.object(web_bundle, "write_web_manifest",
                                       side_effect=lambda _, path: Path(path).write_text("{}")):
-                build._assemble_web_bundle(ws)
+                web_bundle.assemble_web_bundle(ws)
                 self.assertEqual(emulator.call_args.args[3], "wasm")
                 self.assertIn('src="qemu-wasm.js"', (serve / "index.html").read_text(encoding="utf-8"))
                 self.assertEqual((serve / "manifest.json").read_text(), "{}")
@@ -51,7 +51,7 @@ class WebRunTest(unittest.TestCase):
                 self.assertEqual(json.loads((serve / "web.json").read_text()), web)
 
                 ws.config["CONFIG_OVE_SIM_DASHBOARD"] = "n"
-                build._assemble_web_bundle(ws)
+                web_bundle.assemble_web_bundle(ws)
                 self.assertTrue((serve / "terminal.js").is_file())
                 # Not dated like the checkout's page, or a browser that
                 # cached the dashboard page would get a 304 for this one.
@@ -85,7 +85,7 @@ class WebRunTest(unittest.TestCase):
             start = self._hold_ports(stack)
             bundle = Path(temp)
             run_sh = bundle / "run.sh"
-            build._write_web_run_sh(run_sh)
+            web_bundle.write_web_run_sh(run_sh)
             (bundle / "index.html").write_text("page", encoding="utf-8")
             browser = bundle / "browser"
             browser.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1"\n', encoding="utf-8")

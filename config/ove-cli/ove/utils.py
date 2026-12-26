@@ -152,6 +152,15 @@ def _pgid_has_live_member(pgid: int) -> bool:
         return False
 
 
+def _group_survived(pgid, deadline):
+    while _pgid_has_live_member(pgid):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(0.05, remaining))
+    return False
+
+
 def terminate_process_group(proc: subprocess.Popen,
                             timeout: float = 3.0) -> None:
     """Terminate *proc* and its entire POSIX process group with escalation."""
@@ -175,14 +184,9 @@ def terminate_process_group(proc: subprocess.Popen,
         except subprocess.TimeoutExpired:
             pass
 
-    if os.name == "posix":
-        while time.monotonic() < deadline and _pgid_has_live_member(pgid):
-            time.sleep(0.05)
-        if _pgid_has_live_member(pgid):
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+    if os.name == "posix" and _group_survived(pgid, deadline):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
 
     if proc.poll() is None:
         proc.kill()
@@ -190,13 +194,12 @@ def terminate_process_group(proc: subprocess.Popen,
 
 
 @contextlib.contextmanager
-def signal_guard():
+def signal_guard(*, handle_sigterm=None):
     """Defer SIGTERM and SIGINT until armed so detached children are owned.
 
-    Yields an ``arm()`` callable. Signals arriving before ``arm()`` (while
-    ``Popen`` is starting a detached session) are recorded and delivered as
-    soon as ``arm()`` runs inside the caller's ``try:`` block so
-    ``terminate_process_group()`` always owns the child.
+    Call the yielded arm() inside the child's cleanup scope. By default
+    SIGTERM raises SystemExit. Owned processes request KeyboardInterrupt
+    (True) or the caller's SIGTERM handler (False).
     """
     if (
         os.name != "posix"
@@ -207,35 +210,45 @@ def signal_guard():
     prev_term = signal.getsignal(signal.SIGTERM)
     prev_int = signal.getsignal(signal.SIGINT)
     armed = False
-    pending: int | None = None
+    pending = []
     raised = False
+    resend = None
 
-    def _deliver(signum: int) -> None:
-        nonlocal raised
-        if raised:
-            return
-        raised = True
-        if signum == signal.SIGINT:
-            raise KeyboardInterrupt()
-        raise SystemExit(128 + signum)
-
-    def _handler(signum, _frame):
-        nonlocal pending
+    def _handler(signum, frame):
+        nonlocal raised, resend
         if raised:
             return
         if not armed:
-            if pending is None:
-                pending = signum
+            if not any(sig == signum for sig, _ in pending):
+                pending.append((signum, frame))
             return
-        _deliver(signum)
+        raised = True
+        if signum == signal.SIGTERM:
+            if handle_sigterm is True:
+                raise KeyboardInterrupt
+            if handle_sigterm is None or not callable(prev_term):
+                # Unwind child cleanup before restoring the default action.
+                if handle_sigterm is False and prev_term == signal.SIG_DFL:
+                    resend = signum
+                raise SystemExit(128 + signum)
+            prev_term(signum, frame)
+        elif prev_int == signal.SIG_DFL:
+            resend = signum
+            raise SystemExit(128 + signum)
+        elif handle_sigterm is not None and callable(prev_int):
+            prev_int(signum, frame)
+        else:
+            raise KeyboardInterrupt
+        raised = False
 
     def _arm():
-        nonlocal armed
+        nonlocal armed, pending
         armed = True
-        if pending is not None and not raised:
-            _deliver(pending)
+        queued, pending = pending, []
+        for args in queued:
+            _handler(*args)
 
-    if prev_term is not signal.SIG_IGN:
+    if handle_sigterm is True or prev_term is not signal.SIG_IGN:
         signal.signal(signal.SIGTERM, _handler)
     if prev_int is not signal.SIG_IGN:
         signal.signal(signal.SIGINT, _handler)
@@ -244,11 +257,75 @@ def signal_guard():
     finally:
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)
+        if resend is not None:
+            signal.raise_signal(resend)
+
+
+def git_capture(repo, *args, **kwargs):
+    """Capture git output in a repository using subprocess.run options."""
+    if kwargs.get("text") or kwargs.get("universal_newlines") or kwargs.get("encoding"):
+        kwargs.setdefault("errors", "surrogateescape")
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, **kwargs)
+
+
+def run_git(repo, *args, check=True):
+    """Capture raw git output, exiting on failure unless check=False."""
+    run = git_capture(repo, *args)
+    if check and run.returncode:
+        logger.error(f"git {' '.join(args)} failed in {repo}:\n"
+                     f"{run.stderr.decode(errors='replace')}")
+        sys.exit(1)
+    return run
+
+
+def run_owned_process(command, *, env, timeout=None, cleanup_timeout=5,
+                      stdout=None, cwd=None, handle_sigterm=True, kill_strays=True):
+    """Run a new process group, returning the exit status or 124 on timeout.
+
+    By default SIGTERM raises KeyboardInterrupt and even a normal exit
+    kills remaining group members. Matrix builds manage SIGTERM themselves
+    and only escalate when the interrupted command fails to stop.
+    """
+    with signal_guard(handle_sigterm=handle_sigterm) as arm_signals:
+        interrupted = False
+        process = subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True,
+                                   stdout=stdout, stderr=subprocess.STDOUT if stdout is not None else None)
+        try:
+            arm_signals()
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            interrupted = True
+            logger.error('Test process exceeded %s seconds: %s', timeout, command)
+            return 124
+        except BaseException:
+            interrupted = True
+            raise
+        finally:
+            try:
+                if process is not None and (process.poll() is None or interrupted):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
+                    deadline = time.monotonic() + cleanup_timeout
+                    try:
+                        process.wait(timeout=cleanup_timeout)
+                    except subprocess.TimeoutExpired:
+                        kill_strays = True
+                    else:
+                        kill_strays = _group_survived(process.pid, deadline)
+            finally:
+                if process is not None and kill_strays:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    # Interrupted wait() can leave Popen's wait lock held.
+                    if process.returncode is None:
+                        with contextlib.suppress(ChildProcessError):
+                            process.returncode = os.waitstatus_to_exitcode(os.waitpid(process.pid, 0)[1])
 
 
 def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
         check: bool = True, capture: bool = False,
-        log_file=None) -> subprocess.CompletedProcess:
+        log_file=None, stream: bool = False, extract_warnings: bool = True,
+        milestones_only: bool = False) -> subprocess.CompletedProcess:
     """Unified subprocess runner with consistent error handling.
 
     Args:
@@ -258,6 +335,9 @@ def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
         check: If True, exit on non-zero return code
         capture: If True, capture stdout/stderr
         log_file: If provided, stream output to terminal AND this file object
+        stream: Force merged output streaming and return the tail with check=False
+        extract_warnings: Report warnings from streamed lines in the UI
+        milestones_only: Ignore nested progress updates in the UI
     """
     import collections
     from .ui import (AnsiStreamFilter, _write_stderr, current_ui, decode_stream_bytes,
@@ -270,10 +350,10 @@ def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
     tail_filter = AnsiStreamFilter()
     stdout_broken = False
 
-    if log_file or (ui is not None and not capture):
+    if stream or log_file or (ui is not None and not capture):
         # The CLI substitutes /dev/null for missing stdout. Keep verbose
         # diagnostics on stderr when there was no stdout at startup.
-        keep_stderr = not capture_ui and sys.__stdout__ is None
+        keep_stderr = not stream and not capture_ui and sys.__stdout__ is None
         stderr_thread = None
         log_lock = threading.Lock()
         log_error = None
@@ -328,10 +408,12 @@ def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
                         text = decode_stream_bytes(line)
                         if log_file:
                             write_log(text)
-                        stripped = tail_filter.feed(text).rstrip()
+                        stripped = tail_filter.feed(text).rstrip("\n" if stream else None)
                         if stripped:
                             tail.append(stripped)
-                        if not stdout_broken and (ui is None or ui.consume_line(text)):
+                        if not stdout_broken and (ui is None or ui.consume_line(
+                            text, extract_warnings=extract_warnings, milestones_only=milestones_only
+                        )):
                             try:
                                 write_stdout_safe(text)
                             except BrokenPipeError:
@@ -350,7 +432,7 @@ def run(cmd: list[str], *, env: dict | None = None, cwd: str | None = None,
                         ui.reset_stream_filter()
         if log_file:
             write_log_marker(f"# exit {proc.returncode}\n\n")
-        captured_tail = "\n".join(tail) if (capture_ui and not check) else None
+        captured_tail = "\n".join(tail) if (stream or capture_ui) and not check else None
         result = subprocess.CompletedProcess(
             cmd, proc.returncode, stdout=captured_tail
         )

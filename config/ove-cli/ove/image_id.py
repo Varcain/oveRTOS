@@ -26,7 +26,7 @@ import logging
 import os
 import subprocess
 
-from .utils import hash_file
+from .utils import git_capture, hash_file
 
 logger = logging.getLogger("ove")
 
@@ -42,8 +42,7 @@ def _git(repo, *args):
     if not os.path.isdir(repo):
         return None
     try:
-        out = subprocess.run(("git", "-C", repo) + args,
-                             capture_output=True, text=True, check=True)
+        out = git_capture(repo, *args, text=True, check=True)
     except (subprocess.CalledProcessError, OSError):
         return None
     return out.stdout.strip()

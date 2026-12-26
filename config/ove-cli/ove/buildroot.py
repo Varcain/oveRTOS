@@ -26,11 +26,9 @@ import yaml
 from . import dev_tree, patch_tree
 from .manifest import get_component, load_manifest
 from .ui import (AnsiStreamFilter, BuildUI, current_ui, decode_stream_bytes,
-                 ensure_open_stdio_fds, format_size, silence_broken_stdout,
-                 target_header, write_stdout_safe)
+                 format_size, target_header)
 from .utils import (apply_defconfig_overlay, config_assignments, diff_configs,
-                    hashed_dir, run as ove_run, signal_guard,
-                    terminate_process_group)
+                    git_capture, hashed_dir, run as ove_run, run_git)
 from .workspace import Workspace, get_bool
 
 logger = logging.getLogger("ove")
@@ -270,12 +268,7 @@ def _read(path):
 
 
 def _git(src, *args):
-    run = subprocess.run(["git", "-C", src, *args], capture_output=True)
-    if run.returncode:
-        logger.error(f"git {' '.join(args)} failed in {src}:\n"
-                     f"{run.stderr.decode(errors='replace')}")
-        sys.exit(1)
-    return run.stdout
+    return run_git(src, *args).stdout
 
 
 def _content(path):
@@ -609,8 +602,8 @@ def _dirclean_changed(src, out, args, env):
     except (OSError, ValueError, KeyError, TypeError):
         old_head = None
     if old_head:
-        diff = subprocess.run(["git", "-C", src, "diff", "--name-only", "-z",
-                               "--no-renames", old_head, "--"], capture_output=True)
+        diff = git_capture(src, "diff", "--name-only", "-z",
+                           "--no-renames", old_head, "--")
         if diff.returncode:
             logger.warning(f"The dev copy's history changed since {out} was "
                            "built; delete it for a clean rebuild")
@@ -727,43 +720,13 @@ def ensure_rootfs(ws, force=False, words=()):
         # brmake writes br.log through a pipeline it does not wait for; the
         # pipe reaches EOF only once that pipeline has finished the log.
         log_offset = os.path.getsize(log) if os.path.isfile(log) else 0
-        brmake_tail: collections.deque[str] = collections.deque(maxlen=25)
-        tail_filter = AnsiStreamFilter()
-        stdout_broken = False
-        with signal_guard() as arm_signals:
-            ensure_open_stdio_fds()
-            with subprocess.Popen([os.path.join(src, "utils", "brmake"), "-C",
-                                   src, *words, *args,
-                                   "BR_FORCE_CHECK_DEPENDENCIES=YES",
-                                   "overtos-lvbench-dirclean", "all"],
-                                  cwd=out, env=env, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT,
-                                  start_new_session=(os.name == "posix")) as brmake:
-                try:
-                    arm_signals()
-                    for raw_line in brmake.stdout:
-                        line = decode_stream_bytes(raw_line)
-                        stripped = tail_filter.feed(line).rstrip("\n")
-                        if stripped:
-                            brmake_tail.append(stripped)
-                        # brmake greps for >>> and can omit control string delimiters.
-                        if not stdout_broken and (
-                            ui is None or ui.consume_line(
-                                line, extract_warnings=False, milestones_only=True
-                            )
-                        ):
-                            try:
-                                write_stdout_safe(line)
-                            except BrokenPipeError:
-                                stdout_broken = True
-                                silence_broken_stdout()
-                    brmake.wait()
-                except BaseException:
-                    terminate_process_group(brmake)
-                    raise
-                finally:
-                    if ui is not None:
-                        ui.reset_stream_filter()
+        # brmake greps for >>> and can omit control string delimiters.
+        brmake = ove_run(
+            [os.path.join(src, "utils", "brmake"), "-C", src, *words, *args,
+             "BR_FORCE_CHECK_DEPENDENCIES=YES", "overtos-lvbench-dirclean", "all"],
+            cwd=out, env=env, check=False, stream=True,
+            extract_warnings=False, milestones_only=True,
+        )
         if brmake.returncode:
             tail_lines: list[str] = []
             if os.path.isfile(log):
@@ -778,8 +741,8 @@ def ensure_rootfs(ws, force=False, words=()):
                         if cleaned.strip():
                             tail_dq.append(cleaned if cleaned.endswith("\n") else cleaned + "\n")
                     tail_lines = list(tail_dq)
-            if not tail_lines:
-                tail_lines = [f"{ln}\n" for ln in brmake_tail]
+            if not tail_lines and brmake.stdout:
+                tail_lines = [f"{ln}\n" for ln in brmake.stdout.split("\n")]
             if ui is not None and (not ui.verbose or ui.json_mode or ui.quiet):
                 ui.fail_phase(
                     f"exit {brmake.returncode}",

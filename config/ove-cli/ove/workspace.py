@@ -17,6 +17,10 @@ from . import venv
 WORKSPACE_DIR_ENV = "OVE_WORKSPACE_DIR"
 APP_PATH_FILE = ".ove-app-path"
 
+# A rootfs.cpio that replaces the configured Buildroot output for every
+# consumer of a Linux build's staged <ws>/build/rootfs.cpio.
+LINUX_ROOTFS_ENV = "OVE_LINUX_ROOTFS"
+
 
 class MissingConfigError(FileNotFoundError):
     """Raised when no .config file exists for the workspace."""

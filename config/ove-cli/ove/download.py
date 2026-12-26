@@ -24,7 +24,7 @@ import urllib.request
 from . import dev_tree, venv
 from .manifest import get_component, load_manifest, warn_if_dirty
 from .ui import BuildUI, current_ui, sanitize_text, target_header, write_stdout_safe
-from .utils import hashed_dir, rev_hash, run as ove_run, update_symlink, atomic_symlink
+from .utils import git_capture, hashed_dir, rev_hash, run as ove_run, update_symlink, atomic_symlink
 from .workspace import Workspace, get_bool, get_str
 
 logger = logging.getLogger("ove")
@@ -615,9 +615,7 @@ def _zephyr_repo_valid(zephyr_repo):
     dot_git = os.path.join(zephyr_repo, ".git")
     if os.path.islink(dot_git) or not os.path.exists(dot_git):
         return False
-    res = subprocess.run(
-        ["git", "-C", zephyr_repo, "rev-parse", "--show-toplevel"],
-        capture_output=True, text=True)
+    res = git_capture(zephyr_repo, "rev-parse", "--show-toplevel", text=True)
     if res.returncode != 0:
         return False
     return os.path.realpath(res.stdout.strip()) == os.path.realpath(zephyr_repo)

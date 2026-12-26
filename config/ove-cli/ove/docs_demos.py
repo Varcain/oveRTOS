@@ -30,14 +30,14 @@ import time
 
 from . import download
 from .allconfigs import _ove_bin, _run_interruptible, _run_pipeline
-from .build import _DASHBOARD_PAGES, _TERMINAL_PAGES
+from .web_bundle import DASHBOARD_PAGES, TERMINAL_PAGES
 from .workspace import Workspace
 
 logger = logging.getLogger("ove")
 
 # What a demo page needs out of the bundle 'ove build' wrote to serve/.
-_DEMO_FILES = ("index.html", *_DASHBOARD_PAGES, "manifest.json", "firmware.elf")
-_TERMINAL_FILES = ("index.html", *_TERMINAL_PAGES, "firmware.elf")
+_DEMO_FILES = ("index.html", *DASHBOARD_PAGES, "manifest.json", "firmware.elf")
+_TERMINAL_FILES = ("index.html", *TERMINAL_PAGES, "firmware.elf")
 _EMULATOR_SCRIPT = "qemu-system-arm.js"
 _EMULATOR_SHARED = ("qemu-system-arm.wasm", "SOURCE.txt")
 _TBD_PAGE = """<!DOCTYPE html>

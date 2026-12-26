@@ -16,7 +16,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import allconfigs
+from ove import allconfigs, utils
 from ove.kconfig import (
     _advertise_workspace_app,
     _savedefconfig_destination,
@@ -314,9 +314,9 @@ class AllconfigsChildTest(unittest.TestCase):
                 return None
 
         proc = InterruptedProcess()
-        with mock.patch.object(allconfigs.subprocess, "Popen",
+        with mock.patch.object(utils.subprocess, "Popen",
                                return_value=proc), \
-                mock.patch.object(allconfigs.os, "killpg") as killpg:
+                mock.patch.object(utils.os, "killpg") as killpg:
             with self.assertRaises(KeyboardInterrupt):
                 allconfigs._run_command(["ove", "build"], {}, "/repo")
 

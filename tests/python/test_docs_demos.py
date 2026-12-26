@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import allconfigs, build, docs_demos, kconfig
+from ove import allconfigs, build, docs_demos, kconfig, web_bundle
 from ove.workspace import WORKSPACE_DIR_ENV
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -61,13 +61,13 @@ class DocsDemosTest(unittest.TestCase):
     def test_web_bundles_include_local_page_assets(self):
         dashboard = _REPO / "sim" / "dashboard"
         terminal_html = (dashboard / "terminal.html").read_text()
-        dashboard_html = build._web_index_html(dashboard)
+        dashboard_html = web_bundle.web_index_html(dashboard)
         board_js = (dashboard / "board.js").read_text()
         references = re.compile(r'(?:src|href)="([^":]+)"|loadScript\("([^":]+)"\)')
         for source, pages in (
-            (terminal_html, build._TERMINAL_PAGES),
-            (dashboard_html, build._DASHBOARD_PAGES),
-            (board_js, build._DASHBOARD_PAGES),
+            (terminal_html, web_bundle.TERMINAL_PAGES),
+            (dashboard_html, web_bundle.DASHBOARD_PAGES),
+            (board_js, web_bundle.DASHBOARD_PAGES),
         ):
             for src, script in references.findall(source):
                 self.assertIn(src or script, pages)

@@ -88,7 +88,7 @@ def check_image(root, build, provider):
 
 
 def run_qemu(qemu, elf, workspace):
-    from .test import _run_owned_test_process
+    from .utils import run_owned_process
 
     log, diagnostics = workspace / "qualification.log", workspace / "qualification-qemu.log"
     log.unlink(missing_ok=True)
@@ -97,8 +97,8 @@ def run_qemu(qemu, elf, workspace):
                "-semihosting-config", "enable=on,target=native,chardev=qualification",
                "-kernel", str(elf)]
     with diagnostics.open("w") as output:
-        rc = _run_owned_test_process(command, env=dict(os.environ), timeout=45,
-                                     stdout=output, cwd=str(workspace))
+        rc = run_owned_process(command, env=dict(os.environ), timeout=45,
+                               stdout=output, cwd=str(workspace))
     require(rc == 0 and log.is_file(), "QEMU qualification failed; see " + str(diagnostics))
     # The pinned board's disconnected NIC warning is the only accepted diagnostic.
     expected = Path(qemu).name + ": warning: nic lan9118.0 has no peer"

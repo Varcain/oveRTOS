@@ -373,6 +373,24 @@ class BuildUIRenderTest(unittest.TestCase):
         self.assertIn("unused ?tmp?", err_bytes.getvalue().decode("ascii"))
         self.assertIn("unused ?tmp?", verb_bytes.getvalue().decode("ascii"))
 
+    def test_forced_stream_keeps_stderr_and_tail_without_ui(self):
+        with mock.patch.object(sys, "__stdout__", None), contextlib.redirect_stdout(io.StringIO()) as out:
+            result = utils.run(["sh", "-c", "echo start; echo 'error  ' >&2; exit 7"],
+                               stream=True, check=False)
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(out.getvalue(), "start\nerror  \n")
+        self.assertEqual(result.stdout, "start\nerror  ")
+
+    def test_stream_only_tracks_milestones_without_warnings(self):
+        with _pin_size(), mock.patch.dict(os.environ, _clean_tty_env(), clear=True), \
+                ui.BuildUI(["Linux Rootfs"], stream=_FakeTTY()) as u:
+            u.start_phase("Linux Rootfs")
+            utils.run(["sh", "-c", "echo '>>> busybox Building'; echo '[1/2] nested'; "
+                       "echo 'src/a.c:1: warning: ignored'"],
+                      stream=True, extract_warnings=False, milestones_only=True)
+            self.assertEqual(u._task_text, "busybox Building")
+            self.assertEqual(u._phase_warnings, [])
+
     def test_milestones_only_ignores_nested_progress(self):
         with _pin_size(), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
             with ui.BuildUI(["Linux Rootfs"], stream=_FakeTTY()) as u:
@@ -1307,10 +1325,10 @@ with ui.BuildUI(["Firmware"]):
                 u.start_phase("Firmware", "FreeRTOS")
                 orig_consume = u.consume_line
 
-                def _interrupt_on_ready(line):
+                def _interrupt_on_ready(line, **kwargs):
                     if "READY" in line:
                         raise KeyboardInterrupt()
-                    return orig_consume(line)
+                    return orig_consume(line, **kwargs)
 
                 with mock.patch.object(u, "consume_line", side_effect=_interrupt_on_ready):
                     with self.assertRaises(KeyboardInterrupt):
@@ -1813,8 +1831,8 @@ class PipelineIntegrityTest(unittest.TestCase):
                     mock.patch.object(buildroot, "_configure", return_value=[]), \
                     mock.patch.object(buildroot, "_layers", return_value={}), \
                     mock.patch.object(build, "_check_config_landed"), \
-                    mock.patch.object(buildroot.subprocess, "Popen", return_value=fake_proc), \
-                    mock.patch.object(buildroot, "terminate_process_group") as term:
+                    mock.patch.object(utils.subprocess, "Popen", return_value=fake_proc), \
+                    mock.patch.object(utils, "terminate_process_group") as term:
                 with self.assertRaises(KeyboardInterrupt):
                     buildroot.ensure_rootfs(ws, force=True)
             term.assert_called_once_with(fake_proc)

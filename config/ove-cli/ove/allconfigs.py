@@ -15,12 +15,12 @@ import json
 import logging
 import os
 import signal
-import subprocess
 import sys
 import time
 
 from . import venv
 from .kconfig import parse_defconfig_name, workspace_path
+from .utils import run_owned_process
 from .workspace import WORKSPACE_DIR_ENV, Workspace
 
 logger = logging.getLogger("ove")
@@ -93,36 +93,9 @@ def _discover_defconfigs(app_dir):
     return found
 
 
-def _stop_child(proc):
-    """Terminate a command and every descendant in its process group."""
-    if proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        proc.wait()
-        return
-    try:
-        proc.wait(timeout=5)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        proc.wait()
-        return
-    proc.wait()
-
-
 def _run_command(cmd, env, cwd):
-    """Run one build stage without allowing descendants to outlive it."""
-    proc = subprocess.Popen(cmd, env=env, cwd=cwd, start_new_session=True)
-    try:
-        return proc.wait()
-    except BaseException:
-        _stop_child(proc)
-        raise
+    """Leave SIGTERM handling to the matrix command."""
+    return run_owned_process(cmd, env=env, cwd=cwd, handle_sigterm=False, kill_strays=False)
 
 
 def _run_pipeline(ove_dir, ove_bin, setup_command, workspace_dir,

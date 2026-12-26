@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ove import build, buildroot, image_id, rtos_menuconfig
+from ove import build, buildroot, image_id, rtos_menuconfig, web_bundle
 from ove.utils import hash_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -155,7 +155,7 @@ class LinuxRootfsTest(unittest.TestCase):
                                "CONFIG_OVE_LINUX_GUEST_POOL_SIZE": "0x00800000"})
         serve = self.root / "serve"
         serve.mkdir()
-        args = build._personality_web_config(self.ws, [], str(serve))["args"]
+        args = web_bundle.personality_web_config(self.ws, [], str(serve))["args"]
         self.assertEqual(args[args.index("-m") + 1], "24")
         served = serve / "rootfs.cpio"
         self.assertEqual(served.read_bytes(), b"staged")
@@ -164,7 +164,7 @@ class LinuxRootfsTest(unittest.TestCase):
         # A rootfs larger than its window is refused, not served.
         self.ws.config["CONFIG_OVE_LINUX_ROOTFS_SIZE"] = "0x4"
         with self.assertLogs("ove", "ERROR"), self.assertRaises(SystemExit):
-            build._personality_web_config(self.ws, [], str(serve))
+            web_bundle.personality_web_config(self.ws, [], str(serve))
 
     def test_rtos_menuconfig_stages_before_cmake(self):
         for linux in (True, False):
