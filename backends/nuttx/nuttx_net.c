@@ -618,6 +618,20 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 }
 
 #if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_set_reuseaddr(ove_socket_t sock, int enabled)
+{
+#ifdef CONFIG_NET_SOCKOPTS
+	if (!psock_ok(PSOCK(sock)))
+		return OVE_ERR_NET_CLOSED;
+	int r = psock_setsockopt(PSOCK(sock), SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
+	return r < 0 ? psockerr(r) : OVE_OK;
+#else
+	(void)sock;
+	(void)enabled;
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
+}
+
 int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
 {
 	if (!psock_ok(PSOCK(sock)))

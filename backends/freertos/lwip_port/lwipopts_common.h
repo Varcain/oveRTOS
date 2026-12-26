@@ -62,6 +62,9 @@
 #ifndef LWIP_SOCKET
 #define LWIP_SOCKET 1
 #endif
+#if defined(CONFIG_OVE_LINUX_NET) && !defined(SO_REUSE)
+#define SO_REUSE 1
+#endif
 #ifndef LWIP_NETCONN
 #define LWIP_NETCONN 1
 #endif

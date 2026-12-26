@@ -726,6 +726,12 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 }
 
 #if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_set_reuseaddr(ove_socket_t sock, int enabled)
+{
+	int r = lwip_setsockopt(sock->fd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
+	return r == 0 ? OVE_OK : lwip_errno_to_ove(errno);
+}
+
 int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
 {
 	(void)sock;

@@ -11,6 +11,8 @@
 #if defined(CONFIG_OVE_LINUX_NET)
 #include "ove/net.h"
 
+int ove_net_set_reuseaddr(ove_socket_t sock, int enabled);
+
 /* LXP buffer options. Zero queries the size, positive values request it. */
 int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes);
 
