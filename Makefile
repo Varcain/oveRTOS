@@ -90,7 +90,20 @@ setup:
 menuconfig: $(VENV_STAMP)
 	@$(OVE) menuconfig
 
-# Linux personality rootfs: make buildroot, or any Buildroot target in the
+_DEV_DEPS := buildroot lxp zephyr nuttx nuttx-apps
+_DEV_TARGETS := $(foreach dep,$(_DEV_DEPS),$(addprefix $(dep)-,modify reset finish))
+
+# Multiple finish actions can update the same manifest.
+ifneq ($(filter $(_DEV_TARGETS),$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
+
+# For example, nuttx-apps-modify runs ove nuttx --apps --modify.
+.PHONY: $(_DEV_TARGETS)
+$(_DEV_TARGETS): $(VENV_STAMP)
+	@$(OVE) $(subst -, --,$@)
+
+# Linux personality rootfs: make buildroot, or a Buildroot target in the
 # workspace's output (make buildroot-busybox-rebuild); VAR=value passes on.
 # The shell re-reads the values, so pass plain ones only; use
 # 'ove buildroot <target> VAR=...' for values with shell characters.
@@ -587,6 +600,16 @@ help:
 	@echo "    DRYRUN=1              - Dry-run for download/configure/build"
 	@echo "    JSON=1                - Emit JSON summary for build/test/doctor"
 	@echo ""
+	@echo "Dev mode:"
+	@echo "  <dep> = buildroot, lxp, zephyr, nuttx (kernel), or nuttx-apps"
+	@echo "  make <dep>-modify       - Switch to an editable checkout in output/dev/"
+	@echo "  make <dep>-reset        - Use the pinned revision and keep the checkout"
+	@echo "  make <dep>-finish       - Update the pin if needed, export unpushed"
+	@echo "                            commits as patches and leave dev mode"
+	@echo "  Examples:"
+	@echo "    make buildroot-modify"
+	@echo "    make nuttx-apps-modify"
+	@echo ""
 	@echo "Tests:"
 	@echo "  test                    - Run the default sim group"
 	@echo "  test-<name>             - Run a test target or group (see ove test --help)"
@@ -663,7 +686,7 @@ help:
 	@echo "                          - Stamp a new external app from the bundled template"
 	@echo ""
 	@echo "CLI:"
-	@echo "  ove <command>       - Direct CLI usage (after 'make setup')"
+	@echo "  .venv/bin/ove <command> - Direct CLI usage (after 'make setup')"
 	@echo ""
 	@echo "New to oveRTOS?  Visit the quickstart:"
 	@echo "  https://varcain.github.io/oveRTOS/getting-started/quickstart/"

@@ -28,6 +28,21 @@ class MakefileTargetsTest(unittest.TestCase):
         return subprocess.check_output(
             ["make", "--no-print-directory", *args], cwd=self.root, text=True, timeout=15)
 
+    def test_dev_mode_targets(self):
+        for dep in ("buildroot", "lxp", "zephyr", "nuttx", "nuttx-apps"):
+            command = "nuttx --apps" if dep == "nuttx-apps" else dep
+            for action in ("modify", "reset", "finish"):
+                target = f"{dep}-{action}"
+                with self.subTest(target=target):
+                    (self.root / target).touch()
+                    result = self.make(target, "OVE=echo")
+                    self.assertEqual(result.splitlines(), [f"{command} --{action}"])
+
+    def test_dev_mode_help(self):
+        help_text = self.make("help")
+        self.assertIn("make buildroot-modify", help_text)
+        self.assertIn("make nuttx-apps-modify", help_text)
+
     def test_board_lists_require_manifest(self):
         (self.root / "boards/qemu-mps2").mkdir(parents=True)
         board = self.root / "boards/qemu-mps2-an500"
