@@ -40,6 +40,8 @@ def layout(rtos, board, profile):
     if rtos == "zephyr":
         size = "0x20000u" if board == STM and not remote else "0x40000u"
         defs += [f"LXP_PROG_REGION_SIZE={size}", "LXP_PIPE_BUF=2048", "LXP_PTY_BUF=512"]
+    if board == AN500:
+        defs.append("LXP_NPIPE=12")
     if board == STM:
         defs += ["LXP_WFS_POOL=0x40000u", "LXP_NPIPE=12"]
         if rtos == "nuttx":

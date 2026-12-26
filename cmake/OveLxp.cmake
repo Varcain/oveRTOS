@@ -94,8 +94,9 @@ macro(ove_configure_lxp)
             add_compile_definitions(LXP_PROG_REGION_SIZE=0x20000u LXP_NREG=8)
         endif()
     endif()
-    # Explicit slot classes take precedence over the fixed PSRAM layouts.
     if(OVE_BOARD_QEMU_MPS2_AN500)
+        add_compile_definitions(LXP_NPIPE=12)
+        # Explicit slot classes take precedence over the fixed PSRAM layouts.
         if(OVE_LINUX_GUEST_SLOTS)
             add_compile_definitions(LXP_NREG=${OVE_LXP_REGIONS}
                 LXP_DYN_POOL_SIZE=${OVE_LXP_DYN_POOL_SIZE}u
