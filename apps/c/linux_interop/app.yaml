@@ -51,6 +51,9 @@ rtos_defconfig:
     - CONFIG_OVE_ZEPHYR_NET_BUF_RX_COUNT=36
     - CONFIG_OVE_ZEPHYR_NET_BUF_TX_COUNT=12
   zephyr@qemu-mps2-an500:
+    # Local TCP delivery holds TX fragments until the receiver reads them.
+    # Leave room for queued sends, ACKs and control traffic.
+    - CONFIG_OVE_ZEPHYR_NET_BUF_TX_COUNT=36
     # Allow a 24-connection loopback burst with overlap during TCP teardown.
     # DHCP needs one extra registration without a socket context.
     - CONFIG_OVE_ZEPHYR_NET_MAX_CONTEXTS=32

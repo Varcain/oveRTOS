@@ -32,10 +32,11 @@ The protocol stacks (lwIP, mbedTLS, the Zephyr network stack, NuttX networking) 
 
 Size the three `NET_BUF` options as one geometry.  Increasing data size reduces
 fragment chaining, but the product of data size and count determines most of the
-static SRAM cost and the TCP receive window.  For example, `linux_interop` uses
-512-byte fragments and twelve RX/TX buffers: three fragments per Ethernet
-frame, four full-frame slots, enough objects for concurrent small packets, and
-a 2048-byte derived receive window.
+static SRAM cost and the default TCP windows.  For example, `linux_interop` uses
+36 RX fragments of 512 bytes each, giving a 6 KiB receive window.  It normally
+uses 12 TX fragments for a 2 KiB send window.  On QEMU MPS2 AN500 (including
+the web variant), 36 TX fragments give a 6 KiB send window and leave room for
+control traffic while unread local TCP data holds TX fragments.
 
 ## NuttX net stack
 
