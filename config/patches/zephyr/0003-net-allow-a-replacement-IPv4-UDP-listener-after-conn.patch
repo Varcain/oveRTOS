@@ -1,0 +1,78 @@
+From 2fec4df114e27968376de9c400a245d977138f00 Mon Sep 17 00:00:00 2001
+From: Kamil Lulko <kamil.lulko@gmail.com>
+Date: Sat, 26 Dec 2026 18:22:11 +0100
+Subject: [PATCH] net: allow a replacement IPv4 UDP listener after connect
+
+An application may connect its wildcard socket to the first sender
+and bind another socket to serve other peers. Permit that bind when
+both datagram sockets enable address reuse and the existing socket
+has a specific peer. Keep checking for other conflicts on the port.
+
+Test the transition and duplicate rejection in the native socket
+suite. Check two-peer delivery on the emulated MPS2.
+
+diff --git a/subsys/net/ip/net_context.c b/subsys/net/ip/net_context.c
+index a70e11a0a4a..9c9a9ea05a0 100644
+--- a/subsys/net/ip/net_context.c
++++ b/subsys/net/ip/net_context.c
+@@ -299,11 +299,20 @@ static int check_used_port(struct net_context *context,
+ 						net_sin_ptr(&contexts[i].local)->sin_addr) &&
+ 					     net_ipv4_is_addr_unspecified(
+ 						&net_sin(local_addr)->sin_addr))) {
+-					/* In case of REUSEADDR, only one context may be
+-					 * bound to the unspecified address, but not both.
+-					 * Furthermore, in case the existing context is in
+-					 * TCP LISTEN state, we ignore the REUSEADDR option
+-					 * (Linux behavior).
++					/* Allow a mixed wildcard and specific bind unless
++					 * the existing socket is a TCP listener.
++					 */
++					continue;
++				} else if (reuseaddr_set && proto == NET_IPPROTO_UDP &&
++					   net_context_is_reuseaddr_set(&contexts[i]) &&
++					   net_context_get_family(context) == NET_AF_INET &&
++					   net_context_get_family(&contexts[i]) == NET_AF_INET &&
++					   net_context_get_type(context) == NET_SOCK_DGRAM &&
++					   net_context_get_type(&contexts[i]) == NET_SOCK_DGRAM &&
++					   (contexts[i].flags & NET_CONTEXT_REMOTE_ADDR_SET) &&
++					   net_sin(&contexts[i].remote)->sin_port != 0) {
++					/* A connected UDP socket matches only its peer, so a
++					 * new wildcard listener can receive other peers.
+ 					 */
+ 					continue;
+ 				} else {
+diff --git a/tests/net/socket/reuseaddr_reuseport/src/main.c b/tests/net/socket/reuseaddr_reuseport/src/main.c
+index 2c1550b8f98..c758750b27e 100644
+--- a/tests/net/socket/reuseaddr_reuseport/src/main.c
++++ b/tests/net/socket/reuseaddr_reuseport/src/main.c
+@@ -370,6 +370,30 @@ ZTEST_USER(socket_reuseaddr_test_suite, test_ipv4_both_unspecified)
+ 						    SHOULD_FAIL);
+ }
+ 
++ZTEST_USER(socket_reuseaddr_test_suite, test_ipv4_udp_replace_listener)
++{
++	struct net_sockaddr local, peer;
++	int first, replacement, duplicate;
++
++	prepare_sock_udp(NET_AF_INET, TEST_IPV4_ANY_ADDR, LOCAL_PORT, &first, &local);
++	prepare_sock_udp(NET_AF_INET, TEST_IPV4_ANY_ADDR, LOCAL_PORT, &replacement, &local);
++	prepare_sock_udp(NET_AF_INET, TEST_MY_IPV4_ADDR, LOCAL_PORT + 1, &duplicate, &peer);
++
++	test_enable_reuseaddr(first);
++	test_enable_reuseaddr(replacement);
++	test_enable_reuseaddr(duplicate);
++	test_bind_success(first, &local, sizeof(local));
++	test_bind_fail(replacement, &local, sizeof(local));
++
++	test_connect_success(first, &peer, sizeof(peer));
++	test_bind_success(replacement, &local, sizeof(local));
++	test_bind_fail(duplicate, &local, sizeof(local));
++
++	zsock_close(duplicate);
++	zsock_close(replacement);
++	zsock_close(first);
++}
++
+ ZTEST_USER(socket_reuseaddr_test_suite, test_ipv6_both_unspecified)
+ {
+ 	test_reuseaddr_unspecified_specified_common(NET_AF_INET6,
