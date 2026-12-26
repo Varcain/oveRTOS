@@ -590,6 +590,46 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 }
 
 #if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
+{
+	(void)sock;
+#ifdef CONFIG_NET_BUF_FIXED_DATA_SIZE
+	int64_t pool = (int64_t)(tx ? CONFIG_NET_BUF_TX_COUNT : CONFIG_NET_BUF_RX_COUNT) *
+		       CONFIG_NET_BUF_DATA_SIZE;
+#else
+	int64_t pool = tx ? CONFIG_NET_PKT_BUF_TX_DATA_POOL_SIZE
+			  : CONFIG_NET_PKT_BUF_RX_DATA_POOL_SIZE;
+#endif
+	if (type == OVE_SOCK_DGRAM) {
+		/* UDP receives queue references into the shared data pool. Direct
+		 * sends budget one unfragmented IPv4 payload on the default interface. */
+		if (!tx)
+			return ove_net_fixed_buffer(bytes, pool);
+		struct net_if *iface = net_if_get_default();
+		if (!iface || !net_if_get_mtu(iface))
+			return OVE_ERR_NOT_SUPPORTED;
+		int mtu = MAX(net_if_get_mtu(iface), NET_IPV4_MTU);
+		return ove_net_fixed_buffer(bytes, MIN(pool, mtu) - 20 - 8);
+	}
+#if defined(CONFIG_NET_TCP)
+	/* Match tcp.c's initial windows and minimum send window. */
+	if (tx ? IS_ENABLED(CONFIG_NET_CONTEXT_SNDBUF) : IS_ENABLED(CONFIG_NET_CONTEXT_RCVBUF))
+		return OVE_ERR_NOT_SUPPORTED;
+	int64_t window = tx ? CONFIG_NET_TCP_MAX_SEND_WINDOW_SIZE
+			    : CONFIG_NET_TCP_MAX_RECV_WINDOW_SIZE;
+	if (!window)
+		window = pool / 3;
+	if (tx)
+		window = MAX(window, NET_IPV6_MTU);
+	/* Zephyr stores both maximum windows in uint16_t fields. */
+	if (window > UINT16_MAX)
+		return OVE_ERR_NOT_SUPPORTED;
+	return ove_net_fixed_buffer(bytes, window);
+#else
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
+}
+
 int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,
 		       int peek)
 {

@@ -11,6 +11,20 @@
 #if defined(CONFIG_OVE_LINUX_NET)
 #include "ove/net.h"
 
+/* LXP buffer options. Zero queries the size, positive values request it. */
+int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes);
+
+/* Fixed budgets are shared ceilings, with no per-socket reservation. */
+static inline int ove_net_fixed_buffer(int *bytes, int64_t capacity)
+{
+	if (capacity <= 0 || capacity > INT32_MAX)
+		return OVE_ERR_NOT_SUPPORTED;
+	if (*bytes > capacity)
+		return OVE_ERR_INVALID_PARAM;
+	*bytes = (int)capacity;
+	return OVE_OK;
+}
+
 /* Nonblocking UDP receive for LXP. The adapter supplies a positive capacity.
  * Return the packet length including any tail beyond the buffer. */
 int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,

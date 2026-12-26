@@ -15,6 +15,10 @@ typedef SemaphoreHandle_t sys_mutex_t;
 typedef QueueHandle_t sys_mbox_t;
 typedef TaskHandle_t sys_thread_t;
 
+#ifndef CONFIG_OVE_NET_LWIP_SYS_MBOX_DEPTH
+#define CONFIG_OVE_NET_LWIP_SYS_MBOX_DEPTH 32
+#endif
+
 #define SYS_MBOX_NULL NULL
 #define SYS_SEM_NULL NULL
 

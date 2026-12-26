@@ -618,6 +618,30 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 }
 
 #if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
+{
+	if (!psock_ok(PSOCK(sock)))
+		return OVE_ERR_NET_CLOSED;
+#ifndef CONFIG_NET_UDP_WRITE_BUFFERS
+	if (type == OVE_SOCK_DGRAM && tx) {
+		/* Unbuffered UDP FIONSPACE reports the fixed minimum UDP MSS. */
+		int size = 0;
+		int r = psock_ioctl(PSOCK(sock), FIONSPACE, (unsigned long)&size);
+		return r < 0 ? psockerr(r) : ove_net_fixed_buffer(bytes, size);
+	}
+#endif
+#ifndef CONFIG_NET_TCP_WRITE_BUFFERS
+	if (type == OVE_SOCK_STREAM && tx)
+		return OVE_ERR_NOT_SUPPORTED;
+#endif
+	/* Buffered paths with no per-socket limit share the throttled IOB pool.
+	 * FIONSPACE here would report fluctuating free space. */
+	if (tx ? CONFIG_NET_SEND_BUFSIZE : CONFIG_NET_RECV_BUFSIZE)
+		return OVE_ERR_NOT_SUPPORTED;
+	return ove_net_fixed_buffer(bytes, (int64_t)(CONFIG_IOB_NBUFFERS - CONFIG_IOB_THROTTLE) *
+						   CONFIG_IOB_BUFSIZE);
+}
+
 int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,
 		       int peek)
 {

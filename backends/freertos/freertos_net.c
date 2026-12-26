@@ -726,6 +726,31 @@ int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *s
 }
 
 #if defined(CONFIG_OVE_LINUX_NET)
+int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
+{
+	(void)sock;
+	if (type == OVE_SOCK_STREAM)
+		return ove_net_fixed_buffer(bytes, tx ? TCP_SND_BUF : TCP_WND);
+
+	/* Direct UDP send budget is one ordinary IPv4 payload. Receive counts
+	 * such payloads up to the mailbox depth and shared netbuf pool. */
+	int payload = (int)s_netif.mtu - 20 - 8;
+	if (tx)
+		return ove_net_fixed_buffer(bytes, payload);
+#if LWIP_SO_RCVBUF || MEMP_MEM_MALLOC
+	return OVE_ERR_NOT_SUPPORTED;
+#else
+#ifdef CONFIG_OVE_ZERO_HEAP
+	int depth = CONFIG_OVE_NET_LWIP_SYS_MBOX_DEPTH;
+#else
+	int depth = DEFAULT_UDP_RECVMBOX_SIZE;
+#endif
+	if (depth > MEMP_NUM_NETBUF)
+		depth = MEMP_NUM_NETBUF;
+	return ove_net_fixed_buffer(bytes, (int64_t)payload * depth);
+#endif
+}
+
 int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,
 		       int peek)
 {
