@@ -537,10 +537,35 @@ struct _nuttx_list_ctx {
 	bool overflow;
 };
 
-#if defined(CONFIG_ARCH_PERF_EVENTS)
+#if defined(CONFIG_ARCH_PERF_EVENTS) || (defined(__NuttX__) && defined(CONFIG_OVE_LINUX) && \
+					 defined(CONFIG_SCHED_INSTRUMENTATION_SWITCH))
+#define OVE_NX_SWITCH_RUNTIME
 
-/* Exact per-task execution time. The context-switch note hook folds the elapsed
- * DWT cycles into the outgoing task. ove_thread_list() also folds the current
+static bool _runtime_active(void)
+{
+#ifdef CONFIG_ARCH_PERF_EVENTS
+	return true;
+#else
+	/* The Linux note driver stops reporting switches between runs. */
+	return ove_nuttx_runtime_active();
+#endif
+}
+
+static uint32_t _runtime_now(void)
+{
+#ifdef CONFIG_ARCH_PERF_EVENTS
+	return (uint32_t)up_perf_gettime();
+#else
+	/* Use scheduler ticks directly. The arch timer can wrap its 32-bit
+	 * microsecond count before converting it to ticks. */
+	struct timespec ts;
+	nxclock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)clock_time2ticks_floor(&ts);
+#endif
+}
+
+/* The context-switch note hook charges the outgoing task in DWT cycles
+ * or scheduler ticks. ove_thread_list() also folds the current
  * interval, so a CPU-bound task that never switches still advances on every
  * /proc refresh. Both paths run with interrupts masked while touching 64-bit
  * counters on this 32-bit core. */
@@ -596,7 +621,7 @@ void ove_nuttx_runtime_reset(pid_t current_pid)
 	g_nx_runtime_current = current_pid;
 	g_nx_runtime_current_index = current_pid >= 0 ? _runtime_find(current_pid, true) : -1;
 	g_nx_runtime_total = 0;
-	g_nx_runtime_last = (uint32_t)up_perf_gettime();
+	g_nx_runtime_last = _runtime_now();
 	g_nx_runtime_ready = true;
 	leave_critical_section(flags);
 }
@@ -616,7 +641,7 @@ void ove_nuttx_runtime_stop(pid_t pid)
 	int idx = _runtime_find(pid, false);
 	if (idx >= 0) {
 		if (idx == g_nx_runtime_current_index) {
-			_runtime_fold((uint32_t)up_perf_gettime());
+			_runtime_fold(_runtime_now());
 			g_nx_runtime_current = -1;
 			g_nx_runtime_current_index = -1;
 		}
@@ -630,7 +655,7 @@ void ove_nuttx_runtime_switch(pid_t next_pid)
 	/* sched_note_resume() runs from NuttX's scheduler switch path with the
 	 * scheduler state protected. Keep this hot path free of a redundant
 	 * nested critical section: it runs for every 1 kHz scope wakeup. */
-	_runtime_fold((uint32_t)up_perf_gettime());
+	_runtime_fold(_runtime_now());
 	g_nx_runtime_current = next_pid;
 	g_nx_runtime_current_index = next_pid >= 0 ? _runtime_find(next_pid, true) : -1;
 }
@@ -638,7 +663,8 @@ void ove_nuttx_runtime_switch(pid_t next_pid)
 void ove_nuttx_runtime_snapshot(void)
 {
 	irqstate_t flags = enter_critical_section();
-	_runtime_fold((uint32_t)up_perf_gettime());
+	if (_runtime_active())
+		_runtime_fold(_runtime_now());
 	leave_critical_section(flags);
 }
 
@@ -646,6 +672,14 @@ int ove_nuttx_runtime_get(pid_t pid, uint64_t *task_cycles, uint64_t *total_cycl
 {
 	int ret = -1;
 	irqstate_t flags = enter_critical_section();
+	if (!_runtime_active()) {
+		if (task_cycles)
+			*task_cycles = 0;
+		if (total_cycles)
+			*total_cycles = 0;
+		leave_critical_section(flags);
+		return -1;
+	}
 	int idx = _runtime_find(pid, false);
 	if (idx >= 0) {
 		if (task_cycles)
@@ -660,11 +694,15 @@ int ove_nuttx_runtime_get(pid_t pid, uint64_t *task_cycles, uint64_t *total_cycl
 
 uint64_t ove_nuttx_runtime_cycles_to_us(uint64_t cycles)
 {
+#ifdef CONFIG_ARCH_PERF_EVENTS
 	uint64_t freq = up_perf_getfreq();
 	if (freq == 0)
 		return 0;
 	/* Quotient/remainder avoids overflowing cycles * 1,000,000 on long runs. */
 	return (cycles / freq) * 1000000u + ((cycles % freq) * 1000000u) / freq;
+#else
+	return cycles * USEC_PER_TICK;
+#endif
 }
 
 #else
@@ -718,7 +756,7 @@ uint64_t ove_nuttx_runtime_cycles_to_us(uint64_t cycles)
  * load fraction (cpu_percent_x100) over the wall-time between ove_thread_list() calls. Keyed by pid;
  * every listing frees the slots of threads that no longer exist before any new thread takes one,
  * so recreated/exited threads neither leak a slot nor carry a stale total. */
-#if !defined(CONFIG_ARCH_PERF_EVENTS)
+#if !defined(OVE_NX_SWITCH_RUNTIME)
 #define OVE_NX_CPUINT_MAX 32
 #else
 #define OVE_NX_CPUINT_MAX OVE_NX_RUNTIME_MAX
@@ -726,7 +764,7 @@ uint64_t ove_nuttx_runtime_cycles_to_us(uint64_t cycles)
 
 static mutex_t g_nx_list_lock = NXMUTEX_INITIALIZER;
 
-#if !defined(CONFIG_ARCH_PERF_EVENTS)
+#if !defined(OVE_NX_SWITCH_RUNTIME)
 static struct {
 	uint64_t cum_us; /* first: 16 bytes an entry instead of 24 */
 	pid_t pid;
@@ -735,7 +773,7 @@ static struct {
 static clock_t g_nx_cpuint_last;
 #endif
 
-#if defined(CONFIG_ARCH_PERF_EVENTS)
+#if defined(OVE_NX_SWITCH_RUNTIME)
 static uint32_t _runtime_percent(uint64_t part, uint64_t total)
 {
 	if (total == 0)
@@ -817,7 +855,7 @@ static void _nuttx_list_cb(struct tcb_s *tcb, void *arg)
  * exits while LXP's note hooks are off would keep it until the next reset. */
 static void _accounting_retain(void)
 {
-#if defined(CONFIG_ARCH_PERF_EVENTS)
+#if defined(OVE_NX_SWITCH_RUNTIME)
 	/* The context-switch hook writes this table with interrupts masked. */
 	irqstate_t flags = enter_critical_section();
 	for (int k = 0; k < OVE_NX_RUNTIME_MAX; k++) {
@@ -837,7 +875,7 @@ static void _accounting_retain(void)
 static void _nuttx_list_finish(struct ove_thread_info *info, uint64_t dt_us)
 {
 	const pid_t pid = (pid_t)info->identity;
-#if defined(CONFIG_ARCH_PERF_EVENTS)
+#if defined(OVE_NX_SWITCH_RUNTIME)
 	(void)dt_us;
 	uint64_t task_cycles;
 	uint64_t total_cycles;
@@ -922,8 +960,8 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 	};
 
 	/* The decayed-load fallback must integrate its samples into cumulative
-	 * time. Hardware perf-counter builds already have cumulative cycles. */
-#if !defined(CONFIG_ARCH_PERF_EVENTS)
+	 * time. Switch accounting already provides cumulative time. */
+#if !defined(OVE_NX_SWITCH_RUNTIME)
 	clock_t now = clock_systime_ticks();
 	uint64_t dt_us =
 		(g_nx_cpuint_last == 0) ? 0 : (uint64_t)(now - g_nx_cpuint_last) * USEC_PER_TICK;

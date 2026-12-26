@@ -9,8 +9,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-/* Exact single-core task accounting driven by the NuttX scheduler note hook.
+/* Single-core scheduler note accounting in DWT cycles or scheduler ticks.
  * All counters are reset when the Linux personality starts a new run. */
+int ove_nuttx_runtime_active(void);
 void ove_nuttx_runtime_reset(pid_t current_pid);
 void ove_nuttx_runtime_start(pid_t pid);
 void ove_nuttx_runtime_stop(pid_t pid);

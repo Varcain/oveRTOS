@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "lxp/arch/cortex_m_memory.h"
+#include "lxp/lxp_seam.h"
 #include "lxp/ports/nuttx.h"
 #include "lxp_ove_port_common.h"
 #include "lxp_ove_thread_adapter.h"
@@ -131,6 +132,11 @@ static int host_thread_list(struct lxp_thread_info *out, size_t max_count, size_
 #define LXP_SYSTEM_VERSION LXP_OVE_SYSTEM_VERSION("NuttX " CONFIG_VERSION_STRING)
 _Static_assert(sizeof(LXP_SYSTEM_VERSION) <= LXP_OVE_SYSTEM_VERSION_MAX,
 	       "uname version exceeds Linux utsname field");
+
+int ove_nuttx_runtime_active(void)
+{
+	return lxp_trap_active();
+}
 
 static uint64_t host_runtime_us(int32_t pid)
 {
