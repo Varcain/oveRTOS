@@ -349,11 +349,17 @@ static void sched_transition(struct k_thread *thread, int next, bool only_from_w
 
 void sys_trace_thread_switched_in_user(void)
 {
+	if (k_is_pre_kernel())
+		return;
+
 	sched_transition(k_current_get(), OVE_THREAD_STATE_RUNNING, false);
 }
 
 void sys_trace_thread_switched_out_user(void)
 {
+	if (k_is_pre_kernel())
+		return;
+
 	struct k_thread *thread = k_current_get();
 	int next;
 
