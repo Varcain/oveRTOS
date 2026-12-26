@@ -13,7 +13,7 @@ import sys
 
 import yaml
 
-from .appgen import generate_app_kconfig
+from .appgen import discover_apps, generate_app_kconfig
 from .boardgen import board_symbol as yaml_board_symbol, generate_board_kconfig
 from .utils import atomic_symlink
 from .workspace import Workspace, find_ove_dir, write_app_path
@@ -293,7 +293,6 @@ def _find_app_yaml(ove_dir, app_name):
     """
     import json
     app_paths_file = os.path.join(ove_dir, "output", "kconfig", "app_paths.json")
-    paths = {}
     if os.path.isfile(app_paths_file):
         with open(app_paths_file) as f:
             paths = json.load(f)
@@ -303,37 +302,14 @@ def _find_app_yaml(ove_dir, app_name):
         if f"{app_name}_heap" in paths:
             return os.path.join(paths[f"{app_name}_heap"], "app.yaml")
 
-    # Fallback: scan apps/ directories (handles two- and three-level layouts).
-    apps_dir = os.path.join(ove_dir, "apps")
-    candidates = []
-    for lang in ("c", "cpp", "rust", "zig"):
-        lang_dir = os.path.join(apps_dir, lang)
-        if not os.path.isdir(lang_dir):
-            continue
-        for entry in os.listdir(lang_dir):
-            entry_path = os.path.join(lang_dir, entry)
-            if not os.path.isdir(entry_path):
-                continue
-            # two-level
-            yaml_path = os.path.join(entry_path, "app.yaml")
-            if os.path.isfile(yaml_path):
-                candidates.append(yaml_path)
-                continue
-            # three-level: <lang>/<heapmode>/<app>/app.yaml
-            for app_entry in os.listdir(entry_path):
-                inner = os.path.join(entry_path, app_entry, "app.yaml")
-                if os.path.isfile(inner):
-                    candidates.append(inner)
-    for yaml_path in candidates:
-        data = _load_yaml(yaml_path)
-        if data.get("config_name") == app_name:
-            return yaml_path
-    # Bare-name → heap fallback when scanning manually too.
-    for yaml_path in candidates:
-        data = _load_yaml(yaml_path)
-        if data.get("config_name") == f"{app_name}_heap":
-            return yaml_path
-    return None
+    heap_path = None
+    for app in discover_apps(ove_dir, include_external=True):
+        name = app.data.get("config_name", os.path.basename(app.app_dir))
+        if name == app_name:
+            return app.yaml_path
+        if name == f"{app_name}_heap" and heap_path is None:
+            heap_path = app.yaml_path
+    return heap_path
 
 
 _CONFIG_LINE = re.compile(r"^(?:#\s*)?CONFIG_([A-Za-z0-9_]+)(?:=| is not set)")

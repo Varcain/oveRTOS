@@ -13,7 +13,7 @@ import unittest
 import yaml
 
 from ove.app_new import _stamp_tree
-from ove.appgen import AppManifestError, _scan_app_dirs, _scan_apps_dir
+from ove.appgen import AppManifestError, _kconfig_apps, discover_apps
 
 
 class ExternalAppTemplateTest(unittest.TestCase):
@@ -67,11 +67,10 @@ class ExternalAppTemplateTest(unittest.TestCase):
             template = os.path.join(root, "templates", "external-app", "c")
             _stamp_tree(template, output, context)
 
-            [(name, path, data)] = _scan_app_dirs([output])
+            [app] = discover_apps(output, roots=["."])
 
-            self.assertEqual(name, "template_smoke")
-            self.assertEqual(path, os.path.abspath(output))
-            self.assertEqual(data["config_name"], "template_smoke")
+            self.assertEqual(app.app_dir, os.path.abspath(output))
+            self.assertEqual(app.data["config_name"], "template_smoke")
 
     def test_in_tree_scan_is_depth_independent_and_stops_at_app(self):
         root, context = self._context()
@@ -84,9 +83,7 @@ class ExternalAppTemplateTest(unittest.TestCase):
             with open(os.path.join(nested, "app.yaml"), "w") as f:
                 f.write("config_name: must_not_escape_parent\n")
 
-            apps = []
-            paths = {}
-            _scan_apps_dir(output, apps, paths)
+            apps, paths = _kconfig_apps(discover_apps(output, roots=["."]))
 
             self.assertEqual(list(paths), ["template_smoke"])
             self.assertEqual(paths["template_smoke"], app)
@@ -102,7 +99,7 @@ class ExternalAppTemplateTest(unittest.TestCase):
 
             with self.assertRaisesRegex(
                     AppManifestError, "duplicate config_name 'duplicate'"):
-                _scan_apps_dir(output, [], {})
+                _kconfig_apps(discover_apps(output, roots=["."]))
 
     def test_invalid_manifest_identity_is_rejected_at_source(self):
         with tempfile.TemporaryDirectory() as output:
@@ -111,7 +108,7 @@ class ExternalAppTemplateTest(unittest.TestCase):
 
             with self.assertRaisesRegex(AppManifestError,
                                         "invalid config_name"):
-                _scan_app_dirs([output])
+                _kconfig_apps(discover_apps(output, roots=["."]))
 
     def test_hello_apps_declare_only_used_optional_modules(self):
         for language in ("c", "cpp", "rust", "zig"):

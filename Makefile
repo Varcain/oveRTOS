@@ -167,15 +167,16 @@ allconfigs-%: $(VENV_STAMP)
 
 .PHONY: alldefconfigs
 alldefconfigs: $(VENV_STAMP)
-	@BOARDS=$$(find $(OVE_DIR)/boards -maxdepth 1 -mindepth 1 -type d -exec basename {} \; | sort); \
-	RTOSES="freertos nuttx zephyr"; \
-	for board in $$BOARDS; do \
+	@RTOSES="freertos nuttx zephyr"; \
+	for d in "$(OVE_DIR)/boards"/*; do \
+		[ -f "$$d/board.yaml" ] || continue; \
+		board="$${d##*/}"; \
 		for rtos in $$RTOSES; do \
 			echo ""; \
 			echo "############################################################"; \
 			echo "# allconfigs-$$board.$$rtos"; \
 			echo "############################################################"; \
-			$(MAKE) "allconfigs-$$board.$$rtos" || true; \
+			$(OVE) allconfigs "$$board.$$rtos" || true; \
 		done; \
 	done
 
@@ -234,12 +235,14 @@ test-%: $(VENV_STAMP) FORCE
 .PHONY: FORCE
 FORCE:
 
+TEST_CMAKE = LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
+	OVE_LXP_DIR="$$LXP_DIR" cmake -S $(OVE_DIR)/tests
+
 ASAN_BUILD_DIR := $(OVE_DIR)/output/tests/stub_asan
 
 .PHONY: asan
 asan: $(VENV_STAMP)
-	@LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
-	OVE_LXP_DIR="$$LXP_DIR" cmake -S $(OVE_DIR)/tests -B $(ASAN_BUILD_DIR)
+	@$(TEST_CMAKE) -B $(ASAN_BUILD_DIR)
 	@cmake --build $(ASAN_BUILD_DIR) --target ove_test_stub_asan -j$$(nproc)
 	@$(ASAN_BUILD_DIR)/ove_test_stub_asan
 
@@ -256,8 +259,7 @@ COVERAGE_TRACEFILES        := $(COVERAGE_STUB_DIR)/coverage/coverage.filtered.in
 
 .PHONY: test-stub-coverage
 test-stub-coverage: $(VENV_STAMP)
-	@LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
-	OVE_LXP_DIR="$$LXP_DIR" cmake -S $(OVE_DIR)/tests -B $(COVERAGE_STUB_DIR) -DOVE_TEST_BUILD_COVERAGE=ON
+	@$(TEST_CMAKE) -B $(COVERAGE_STUB_DIR) -DOVE_TEST_BUILD_COVERAGE=ON
 	@cmake --build $(COVERAGE_STUB_DIR) --target coverage -j$$(nproc)
 
 .PHONY: test-cpp-coverage
@@ -368,8 +370,7 @@ miri:
 # not gated in CI to avoid noise from any future toolchain bump.
 .PHONY: c-analyze
 c-analyze: $(VENV_STAMP)
-	@LXP_DIR="$$($(VENV_PYTHON) -c 'import sys; from ove.lxp import ensure_lxp; print(ensure_lxp(sys.argv[1]))' "$(OVE_DIR)")" && \
-	OVE_LXP_DIR="$$LXP_DIR" cmake -B output/tests/c_analyzer -S tests \
+	@$(TEST_CMAKE) -B output/tests/c_analyzer \
 		-DCMAKE_C_COMPILER=gcc \
 		-DCMAKE_C_FLAGS="-fanalyzer -Wno-analyzer-too-complex" \
 		-DCMAKE_BUILD_TYPE=Debug
@@ -492,8 +493,14 @@ board-list: $(VENV_STAMP)
 .PHONY: clean
 clean:
 	@$(OVE) clean 2>/dev/null || { \
-		echo "Cleaning active workspace build artifacts..."; \
-		rm -rf output/*/build output/*/generated output/*/images; \
+		ws="$${OVE_WORKSPACE_DIR:-output/current}"; \
+		echo "Cleaning build artifacts in $$ws..."; \
+		if [ -d "$$ws" ]; then \
+			rm -rf -- "$$ws/build" "$$ws/generated" "$$ws/images" && \
+			if [ -L "$$ws/toolchain" ] || [ -f "$$ws/toolchain" ]; then \
+				rm -f -- "$$ws/toolchain"; \
+			fi; \
+		fi; \
 	}
 
 .PHONY: clean-sources
@@ -528,11 +535,12 @@ help:
 	@echo "Configuration:  make <board>.<rtos>.<app>"
 	@echo ""
 	@echo "  Boards:"
-	@for d in $$(find $(OVE_DIR)/boards -maxdepth 1 -mindepth 1 -type d | sort); do \
-		name=$$(basename $$d); \
-		rtoses=$$(find $$d -maxdepth 1 -mindepth 1 -type d -not -name src -not -name cmake | \
-			  sort | xargs -I{} basename {} | tr '\n' ' '); \
-		printf "    %-28s  [%s]\n" "$$name" "$$rtoses"; \
+	@for d in "$(OVE_DIR)/boards"/*; do \
+		[ -f "$$d/board.yaml" ] || continue; \
+		board="$${d##*/}"; \
+		rtoses=$$(find "$$d" -maxdepth 1 -mindepth 1 -type d -not -name src -not -name cmake -not -name common | \
+			  sed 's|.*/||' | sort | tr '\n' ' '); \
+		printf "    %-28s  [%s]\n" "$$board" "$$rtoses"; \
 	done
 	@echo ""
 	@echo "  Apps:"
@@ -646,6 +654,7 @@ help:
 	@echo ""
 	@echo "Clean:"
 	@echo "  clean                   - Clean active workspace"
+	@echo "  clean-sources           - Remove unused shared sources and old development trees"
 	@echo "  clean-all               - Remove all workspaces (output/, keeps output/dev/)"
 	@echo "  distclean               - Full reset (output/ except output/dev/, dl/, .venv, .config)"
 	@echo ""

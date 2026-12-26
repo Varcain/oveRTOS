@@ -19,6 +19,7 @@ import sys
 import time
 
 from . import venv
+from .appgen import discover_apps
 from .kconfig import parse_defconfig_name, workspace_path
 from .utils import run_owned_process
 from .workspace import WORKSPACE_DIR_ENV, Workspace
@@ -47,15 +48,9 @@ def _discover_apps(ove_dir):
     an app out of every matrix, for apps too costly to build there (e.g.
     one that can start a Buildroot build of the guest rootfs).
     """
-    import yaml
-    apps_dir = os.path.join(ove_dir, "apps")
     found = {}
-    for root, _dirs, files in os.walk(apps_dir):
-        if "app.yaml" not in files:
-            continue
-        path = os.path.join(root, "app.yaml")
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
+    for app in discover_apps(ove_dir, roots=("apps",), nested=True):
+        data = app.data
         name = data.get("config_name")
         if not name:
             continue

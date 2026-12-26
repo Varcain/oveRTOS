@@ -46,19 +46,25 @@ $(_DOT_TARGETS): $(VENV_STAMP)
 	@$(OVE) defconfig-fragments "$@"
 endif
 
-.PHONY: download configure all
+.PHONY: download
 download: $(VENV_STAMP)
-	@$(OVE) download
+	@$(OVE) $(if $(filter 1,$(V)),-v) download $(if $(filter 1,$(DRYRUN)),--dry-run)
+
+.PHONY: configure
 configure: $(VENV_STAMP)
-	@$(OVE) configure
+	@$(OVE) $(if $(filter 1,$(V)),-v) configure $(if $(filter 1,$(DRYRUN)),--dry-run)
+
+.PHONY: build
+build: $(VENV_STAMP)
+	@$(OVE) $(if $(filter 1,$(V)),-v) build $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(DRYRUN)),--dry-run)
+
+.PHONY: all
 all: $(VENV_STAMP)
-	@$(OVE) download
-	@$(OVE) configure
-	@$(OVE) build
+	@$(OVE) $(if $(filter 1,$(V)),-v) all $(if $(filter 1,$(JSON)),--json) $(if $(filter 1,$(DRYRUN)),--dry-run)
 
 .PHONY: run flash
 run: $(VENV_STAMP)
-	@$(OVE) run $(if $(filter 1,$(HEADLESS)),--headless)
+	@$(OVE) run $(if $(filter 1,$(HEADLESS)),--headless) $(EXTRA)
 flash: $(VENV_STAMP)
 	@$(OVE) flash
 

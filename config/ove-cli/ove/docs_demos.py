@@ -30,6 +30,7 @@ import time
 
 from . import download
 from .allconfigs import _ove_bin, _run_interruptible, _run_pipeline
+from .appgen import discover_apps
 from .web_bundle import DASHBOARD_PAGES, TERMINAL_PAGES
 from .workspace import Workspace
 
@@ -50,16 +51,9 @@ not build or start in the browser yet.</p>
 
 def _app_metadata(ove_dir):
     """Map each app's config_name to its app.yaml contents."""
-    import yaml
-    apps = {}
-    for root, _dirs, files in os.walk(os.path.join(ove_dir, "apps")):
-        if "app.yaml" not in files:
-            continue
-        with open(os.path.join(root, "app.yaml")) as f:
-            data = yaml.safe_load(f) or {}
-        if data.get("config_name"):
-            apps[data["config_name"]] = data
-    return apps
+    return {app.data["config_name"]: app.data
+            for app in discover_apps(ove_dir, roots=("apps",), nested=True)
+            if app.data.get("config_name")}
 
 
 def _smoke(ove_dir, firmware):

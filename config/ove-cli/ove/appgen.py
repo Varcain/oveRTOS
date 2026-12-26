@@ -9,6 +9,7 @@
 import json
 import os
 import re
+from typing import NamedTuple
 
 import yaml
 
@@ -19,53 +20,62 @@ class AppManifestError(ValueError):
     """An app manifest cannot be represented unambiguously in Kconfig."""
 
 
-def _scan_app_dirs(dirs):
-    """Scan a list of directories for app.yaml files.
+class AppManifest(NamedTuple):
+    app_dir: str
+    yaml_path: str
+    data: dict
 
-    Each directory should contain an app.yaml directly (not subdirs).
-    Returns list of (name, path, data) tuples.
+
+def _read_manifest(app_dir):
+    path = os.path.join(app_dir, "app.yaml")
+    with open(path) as f:
+        return AppManifest(app_dir, path, yaml.safe_load(f) or {})
+
+
+def discover_apps(ove_dir, *, roots=None, include_external=False, nested=False):
+    """Yield raw manifests in root order, then explicitly listed external apps.
+
+    Roots are relative to ove_dir or absolute. Only metadata listings need
+    to descend into directories that already contain an app.
     """
-    results = []
-    for d in dirs:
-        d = os.path.abspath(d)
-        app_yaml_path = os.path.join(d, "app.yaml")
-        if os.path.isfile(app_yaml_path):
-            with open(app_yaml_path) as f:
-                data = yaml.safe_load(f) or {}
-            name = data.get("config_name", os.path.basename(d))
-            if not isinstance(name, str) or not _CONFIG_NAME_RE.fullmatch(name):
-                raise AppManifestError(
-                    f"invalid config_name {name!r} in {app_yaml_path}; "
-                    "use lowercase letters, digits, and underscores"
-                )
-            results.append((name, d, data))
-    return results
+    if roots is None:
+        roots = ("apps", "tests/benchmarks", "tests/infer_target")
+    for root in roots:
+        start = os.path.abspath(os.path.join(ove_dir, root))
+        for directory, dirs, files in os.walk(start):
+            dirs.sort()
+            if "app.yaml" in files:
+                if not nested:
+                    dirs.clear()
+                yield _read_manifest(directory)
+
+    if include_external:
+        for entry in os.environ.get("OVE_EXTERNAL_APPS", "").split(os.pathsep):
+            directory = entry.strip()
+            if not directory:
+                continue
+            directory = os.path.abspath(directory)
+            if os.path.isfile(os.path.join(directory, "app.yaml")):
+                yield _read_manifest(directory)
 
 
-def _register_app(record, apps, app_paths):
-    """Add one scanned app, rejecting ambiguous Kconfig identities."""
-    name, path, data = record
-    if name in app_paths:
-        raise AppManifestError(
-            f"duplicate config_name '{name}': {app_paths[name]} and {path}"
-        )
-    data["name"] = name
-    data["config_name"] = name.upper()
-    apps.append(data)
-    app_paths[name] = path
-
-
-def _scan_apps_dir(apps_dir, apps, app_paths):
-    """Register each app below *apps_dir*, stopping at app boundaries."""
-    if not os.path.isdir(apps_dir):
-        return
-    for root, dirs, files in os.walk(apps_dir):
-        dirs.sort()
-        if "app.yaml" not in files:
-            continue
-        dirs[:] = []
-        [record] = _scan_app_dirs([root])
-        _register_app(record, apps, app_paths)
+def _kconfig_apps(manifests):
+    apps = []
+    paths = {}
+    for path, yaml_path, data in manifests:
+        name = data.get("config_name", os.path.basename(path))
+        if not isinstance(name, str) or not _CONFIG_NAME_RE.fullmatch(name):
+            raise AppManifestError(
+                f"invalid config_name {name!r} in {yaml_path}; "
+                "use lowercase letters, digits, and underscores"
+            )
+        if name in paths:
+            raise AppManifestError(
+                f"duplicate config_name '{name}': {paths[name]} and {path}"
+            )
+        apps.append(dict(data, name=name, config_name=name.upper()))
+        paths[name] = path
+    return apps, paths
 
 
 def generate_app_kconfig(ove_dir):
@@ -73,30 +83,9 @@ def generate_app_kconfig(ove_dir):
 
     Must be called before kconfiglib parses Config.in, since the root
     Config.in sources output/kconfig/apps/Config.in.
-
-    Scans (in order, first-wins on name collisions):
-      - app.yaml files below apps/
-      - app.yaml files below tests/benchmarks/ (the cross-binding benchmark
-        suite — historically lived under apps/<lang>/benchmark, moved
-        out to make tests/benchmarks the canonical home for measurement
-        apps)
-      - app.yaml files below tests/infer_target/ (target model qualification)
-      - $OVE_EXTERNAL_APPS — colon-separated dirs containing app.yaml
     """
-    apps = []
-    app_paths = {}  # config_name -> absolute path mapping
-
     try:
-        _scan_apps_dir(os.path.join(ove_dir, "apps"), apps, app_paths)
-        _scan_apps_dir(os.path.join(ove_dir, "tests", "benchmarks"),
-                       apps, app_paths)
-        _scan_apps_dir(os.path.join(ove_dir, "tests", "infer_target"),
-                       apps, app_paths)
-
-        ext_dirs = [path.strip() for path in os.environ.get(
-            "OVE_EXTERNAL_APPS", "").split(os.pathsep) if path.strip()]
-        for record in _scan_app_dirs(ext_dirs):
-            _register_app(record, apps, app_paths)
+        apps, app_paths = _kconfig_apps(discover_apps(ove_dir, include_external=True))
     except AppManifestError as exc:
         print(f"Error: {exc}")
         raise SystemExit(1) from None
