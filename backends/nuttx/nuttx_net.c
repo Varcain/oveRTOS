@@ -685,12 +685,10 @@ int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
 	if (type == OVE_SOCK_STREAM && tx)
 		return OVE_ERR_NOT_SUPPORTED;
 #endif
-	/* Buffered paths with no per-socket limit share the throttled IOB pool.
-	 * FIONSPACE here would report fluctuating free space. */
-	if (tx ? CONFIG_NET_SEND_BUFSIZE : CONFIG_NET_RECV_BUFSIZE)
-		return OVE_ERR_NOT_SUPPORTED;
-	return ove_net_fixed_buffer(bytes, (int64_t)(CONFIG_IOB_NBUFFERS - CONFIG_IOB_THROTTLE) *
-						   CONFIG_IOB_BUFSIZE);
+	/* Buffered sockets share the throttled IOB pool even with a per-socket limit. */
+	int64_t pool = (int64_t)(CONFIG_IOB_NBUFFERS - CONFIG_IOB_THROTTLE) * CONFIG_IOB_BUFSIZE;
+	int limit = tx ? CONFIG_NET_SEND_BUFSIZE : CONFIG_NET_RECV_BUFSIZE;
+	return ove_net_fixed_buffer(bytes, limit && limit < pool ? limit : pool);
 }
 
 int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, ove_sockaddr_t *src,

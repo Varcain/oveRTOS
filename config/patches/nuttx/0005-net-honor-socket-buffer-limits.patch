@@ -1,0 +1,57 @@
+diff --git a/net/tcp/tcp_send_buffered.c b/net/tcp/tcp_send_buffered.c
+index 3ad02a6d5f..34083eafac 100644
+--- a/net/tcp/tcp_send_buffered.c
++++ b/net/tcp/tcp_send_buffered.c
+@@ -1385,6 +1385,9 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
+       unsigned int off;
+       size_t chunk_len = len;
+       ssize_t chunk_result;
++#if CONFIG_NET_SEND_BUFSIZE > 0
++      uint32_t queued;
++#endif
+ 
+       net_lock();
+ 
+@@ -1429,7 +1432,8 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
+        * wait for the write buffer to be released
+        */
+ 
+-      while (tcp_wrbuffer_inqueue_size(conn) >= conn->snd_bufs)
++      while ((queued = tcp_wrbuffer_inqueue_size(conn)) >=
++             (uint32_t)conn->snd_bufs)
+         {
+           struct tcp_callback_s info;
+ 
+@@ -1461,6 +1465,10 @@ ssize_t psock_tcp_send(FAR struct socket *psock, FAR const void *buf,
+               goto errout_with_lock;
+             }
+         }
++
++      /* Limit new data before removing a coalescible tail from the queue. */
++
++      chunk_len = MIN(chunk_len, conn->snd_bufs - queued);
+ #endif /* CONFIG_NET_SEND_BUFSIZE */
+ 
+       while (true)
+diff --git a/net/udp/udp_ioctl.c b/net/udp/udp_ioctl.c
+index 39b74cb195..e330baf660 100644
+--- a/net/udp/udp_ioctl.c
++++ b/net/udp/udp_ioctl.c
+@@ -67,7 +67,7 @@ static void udp_path(FAR struct udp_conn_s *conn, FAR char *buf, size_t len)
+ 
+   snprintf(buf, len, "udp:["
+            "%s:%" PRIu16 "<->%s:%" PRIu16
+-#if CONFIG_NET_SEND_BUFSIZE > 0
++#if defined(CONFIG_NET_UDP_WRITE_BUFFERS) && CONFIG_NET_SEND_BUFSIZE > 0
+            ", tx %" PRIu32 "/%" PRId32
+ #endif
+ #if CONFIG_NET_RECV_BUFSIZE > 0
+@@ -79,7 +79,7 @@ static void udp_path(FAR struct udp_conn_s *conn, FAR char *buf, size_t len)
+            ntohs(conn->lport),
+            inet_ntop(domain, raddr, remote, sizeof(remote)),
+            ntohs(conn->rport),
+-#if CONFIG_NET_SEND_BUFSIZE > 0
++#if defined(CONFIG_NET_UDP_WRITE_BUFFERS) && CONFIG_NET_SEND_BUFSIZE > 0
+            udp_wrbuffer_inqueue_size(conn),
+            conn->sndbufs,
+ #endif

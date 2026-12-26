@@ -217,6 +217,11 @@ CONFIG_NET_SOCKOPTS=y
 CONFIG_NET_TCP=y
 {% if config.get("CONFIG_OVE_LINUX_NET") == True %}
 CONFIG_NET_TCPPROTO_OPTIONS=y
+{% if config.get("CONFIG_OVE_BOARD_QEMU_MPS2_AN500") == True and config.get("CONFIG_OVE_ZERO_HEAP") != True %}
+# Leave room in the shared IOB pool for other sockets when a peer stops reading.
+CONFIG_NET_SEND_BUFSIZE=2048
+CONFIG_NET_RECV_BUFSIZE=2048
+{% endif %}
 {% endif %}
 CONFIG_NET_TCP_WRITE_BUFFERS=y
 CONFIG_NET_UDP=y

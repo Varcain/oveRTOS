@@ -46,6 +46,12 @@ a 2048-byte derived receive window.
 | `CONFIG_OVE_NUTTX_IOB_NBUFFERS` | 24 | I/O buffer count (zero-heap only) |
 | `CONFIG_OVE_NUTTX_IOB_BUFSIZE` | 196, 1534 on STM32F746G-DISCO | Bytes per IOB |
 
+On QEMU MPS2-AN500, heap builds with Linux networking set the TCP send
+and receive budgets to 2048 bytes each. This leaves room in the shared
+IOB pool for another socket when a peer stops reading. UDP receive uses
+the same budget, checked before each datagram. Unbuffered UDP sends
+retain the native datagram limit.
+
 ## Sizing example
 
 For a device serving ~5 concurrent HTTPS sessions plus MQTT and a small HTTPD:
