@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Ordered firmware sources and build options across boards and engines."""
 
+import os
+import tempfile
 import unittest
 from itertools import product
+from unittest.mock import patch
 
-from ove_config_cmake import evaluate
+from ove_config_cmake import ROOT, evaluate
 
 STM = "STM32F746G_DISCO"
 AN500 = "QEMU_MPS2_AN500"
@@ -61,6 +64,19 @@ def layout(rtos, board, profile):
 
 
 class FirmwareConfigTest(unittest.TestCase):
+    def test_terminal_output_with_in_tree_tmpdir(self):
+        config = {"CONFIG_OVE_RTOS_NUTTX": True, "CONFIG_OVE_BOARD_QEMU_MPS2_AN500": True,
+                  "CONFIG_OVE_LINUX": True}
+        output = ROOT / "output"
+        output.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output) as tmp:
+            env = dict(MAKE_TERMERR="/dev/tty", CLICOLOR_FORCE="1", TMPDIR=tmp)
+            with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", None):
+                os.environ.pop("NO_COLOR", None)
+                result = evaluate(config)
+        self.assertEqual(result["OVE_LINUX"], ["ON"])
+        self.assertIn("lxp/ports/common/lxp_cortex_m_port.c", result["OVE_BACKEND_SOURCES"])
+
     def test_optional_settings(self):
         off = evaluate({"CONFIG_OVE_RTOS_NUTTX": True})
         self.assertEqual(off["OVE_LINUX"], ["OFF"])

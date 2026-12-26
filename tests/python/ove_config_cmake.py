@@ -13,26 +13,27 @@ from ove.configure.templates import generate_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SCRIPT = """
+SCRIPT = r"""
 cmake_minimum_required(VERSION 3.14)
 function(add_compile_definitions)
-    message("definitions=${ARGV}")
+    file(APPEND "${OVE_OUT_FILE}" "definitions=${ARGV}\n")
 endfunction()
 function(add_link_options)
-    message("links=${ARGV}")
+    file(APPEND "${OVE_OUT_FILE}" "links=${ARGV}\n")
 endfunction()
 function(add_custom_command)
-    message("commands=${ARGV}")
+    file(APPEND "${OVE_OUT_FILE}" "commands=${ARGV}\n")
 endfunction()
 function(add_custom_target)
-    message("targets=${ARGV}")
+    file(APPEND "${OVE_OUT_FILE}" "targets=${ARGV}\n")
 endfunction()
 include("${CMAKE_CURRENT_LIST_DIR}/ove_config.cmake")
 get_cmake_property(vars VARIABLES)
 list(REMOVE_DUPLICATES vars)
+list(REMOVE_ITEM vars OVE_OUT_FILE)
 foreach(var IN LISTS vars)
     if(var MATCHES "^(OVE_|LXP_|CONFIG_OVE_)")
-        message("${var}=${${var}}")
+        file(APPEND "${OVE_OUT_FILE}" "${var}=${${var}}\n")
     endif()
 endforeach()
 """
@@ -50,13 +51,15 @@ def evaluate(config, *cmake_args):
         inventory.write_text("".join(f"set(LXP_{g}_SOURCES {g})\n" for g in groups.split()))
         script = Path(tmp) / "test.cmake"
         script.write_text(SCRIPT)
+        output = Path(tmp) / "values.txt"
         result = subprocess.run(["cmake", f"-DOVE_DIR={ROOT}", f"-DOVE_LXP_DIR={tmp}",
-                                 *cmake_args, "-P", script],
+                                 *cmake_args, f"-DOVE_OUT_FILE={output}", "-P", script],
                                 capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
         values = {"definitions": [], "links": [], "commands": [], "targets": []}
-        for line in result.stderr.replace(str(ROOT) + "/", "").replace(tmp + "/", "lxp/").splitlines():
+        records = output.read_text().replace(tmp + "/", "lxp/").replace(str(ROOT) + "/", "")
+        for line in records.splitlines():
             key, _, value = line.partition("=")
             values.setdefault(key, []).extend(value.split(";"))
         return values
