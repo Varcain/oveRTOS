@@ -9,7 +9,11 @@
 #include "ove_config.h"
 
 #if defined(CONFIG_OVE_LINUX_NET)
+#include "lxp/lxp_net_ops.h"
 #include "ove/net.h"
+
+/* Fill the available fields of LXP's zeroed stream snapshot. */
+int ove_net_tcp_info(ove_socket_t sock, lxp_tcp_info_t *info);
 
 int ove_net_set_reuseaddr(ove_socket_t sock, int enabled);
 

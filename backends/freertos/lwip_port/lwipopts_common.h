@@ -134,6 +134,15 @@
 #ifndef LWIP_TCP
 #define LWIP_TCP 1
 #endif
+#if defined(CONFIG_OVE_LINUX_NET) && LWIP_TCP && !defined(LWIP_HOOK_SOCKETS_GETSOCKOPT)
+struct netconn;
+int ove_lwip_tcp_info(struct netconn *conn, void *value, unsigned len);
+#define OVE_LWIP_TCP_INFO 0x4f56
+/* A consumed hook bypasses done_socket, which full duplex needs for refcounts. */
+#define LWIP_HOOK_SOCKETS_GETSOCKOPT(s, sock, level, name, value, len, err)                   \
+	(!LWIP_NETCONN_FULLDUPLEX && (level) == IPPROTO_TCP && (name) == OVE_LWIP_TCP_INFO && \
+	 (*(err) = ove_lwip_tcp_info((sock)->conn, (value), *(len)), 1))
+#endif
 #ifndef TCP_MSS
 #define TCP_MSS 1460
 #endif

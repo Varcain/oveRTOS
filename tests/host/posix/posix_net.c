@@ -12,6 +12,9 @@
 
 #include <sys/socket.h>
 #include <netinet/in.h>
+#if defined(CONFIG_OVE_LINUX_NET) && defined(__linux__)
+#include <linux/tcp.h>
+#endif
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <unistd.h>
@@ -470,6 +473,42 @@ int ove_net_set_reuseaddr(ove_socket_t sock, int enabled)
 {
 	int r = setsockopt(sock->fd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 	return r == 0 ? OVE_OK : errno_to_ove(errno);
+}
+
+int ove_net_tcp_info(ove_socket_t sock, lxp_tcp_info_t *info)
+{
+#ifdef __linux__
+	/* The running kernel can supply extensions absent from older headers. */
+	union {
+		struct tcp_info tcp;
+		unsigned char bytes[232];
+	} native = {0};
+	socklen_t len = sizeof(native);
+	if (getsockopt(sock->fd, IPPROTO_TCP, TCP_INFO, &native, &len) != 0) {
+		if (errno == ENOPROTOOPT || errno == EOPNOTSUPP)
+			return OVE_ERR_NOT_SUPPORTED;
+		int err = errno_to_ove(errno);
+		return err == OVE_ERR_NOT_SUPPORTED ? OVE_ERR_IO : err;
+	}
+	if (len < 104)
+		return OVE_ERR_NOT_SUPPORTED;
+	info->state = native.tcp.tcpi_state;
+	info->snd_mss = native.tcp.tcpi_snd_mss;
+	info->pmtu = native.tcp.tcpi_pmtu;
+	info->rtt_us = native.tcp.tcpi_rtt;
+	info->rttvar_us = native.tcp.tcpi_rttvar;
+	info->snd_cwnd = native.tcp.tcpi_snd_cwnd;
+	info->total_retrans = native.tcp.tcpi_total_retrans;
+	if (len >= 224)
+		memcpy(&info->reord_seen, native.bytes + 220, sizeof(info->reord_seen));
+	if (len >= 232)
+		memcpy(&info->snd_wnd, native.bytes + 228, sizeof(info->snd_wnd));
+	return OVE_OK;
+#else
+	(void)sock;
+	(void)info;
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
 }
 
 int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)

@@ -283,6 +283,13 @@ static int a_set_reuseaddr(lxp_socket_t s, int enabled)
 		return LXP_ERR_INVALID_PARAM;
 	return lxp_err_from_ove(ove_net_set_reuseaddr(socket->h, enabled));
 }
+static int a_tcp_info(lxp_socket_t s, lxp_tcp_info_t *info)
+{
+	struct lxp_socket *socket = slot_lookup(s);
+	if (!socket || !info)
+		return LXP_ERR_INVALID_PARAM;
+	return lxp_err_from_ove(ove_net_tcp_info(socket->h, info));
+}
 static int a_buffer(lxp_socket_t s, lxp_sock_type_t type, int tx, int *bytes)
 {
 	struct lxp_socket *socket = slot_lookup(s);
@@ -417,6 +424,7 @@ const struct lxp_net_ops g_lxp_host_net_ops = {
 	.sock_recv_dgram = a_recv_dgram,
 	.sock_buffer = a_buffer,
 	.sock_set_reuseaddr = a_set_reuseaddr,
+	.sock_tcp_info = a_tcp_info,
 	.sock_set_nonblock = a_set_nonblock,
 	.sock_poll = a_poll,
 	.sock_shutdown = a_shutdown,

@@ -586,6 +586,47 @@ static void test_fs_adapter_async_transfer_owns_one_chunk(void **state)
 	ops->run_end();
 }
 
+static void test_adapter_tcp_info(void **state)
+{
+	(void)state;
+	const struct lxp_net_ops *ops = &g_lxp_host_net_ops;
+	assert_non_null(ops->sock_tcp_info);
+	assert_int_equal(ops->run_begin(test_socket_ready, NULL), LXP_OK);
+	lxp_socket_t listener;
+	lxp_tcp_info_t info = {0};
+	assert_int_equal(ops->sock_tcp_info(NULL, &info), LXP_ERR_INVALID_PARAM);
+	int rc = ops->sock_open(LXP_AF_INET, LXP_SOCK_STREAM, 0, &listener);
+	if (rc == LXP_ERR_NOT_SUPPORTED) {
+		ops->run_end();
+		skip();
+	}
+	assert_int_equal(rc, LXP_OK);
+	assert_int_equal(ops->sock_tcp_info(listener, NULL), LXP_ERR_INVALID_PARAM);
+#if defined(__linux__)
+	lxp_socket_t client, peer;
+	lxp_sockaddr_t addr = {.family = LXP_AF_INET, .addr = {127, 0, 0, 1}};
+	assert_int_equal(ops->sock_bind(listener, &addr), LXP_OK);
+	assert_int_equal(ops->sock_getsockname(listener, &addr), LXP_OK);
+	assert_int_equal(ops->sock_listen(listener, 1), LXP_OK);
+	assert_int_equal(ops->sock_tcp_info(listener, &info), LXP_OK);
+	assert_int_equal(info.state, 10);
+	assert_int_equal(ops->sock_open(LXP_AF_INET, LXP_SOCK_STREAM, 0, &client), LXP_OK);
+	assert_int_equal(ops->sock_connect(client, &addr, 1000000000), LXP_OK);
+	assert_int_equal(ops->sock_accept(listener, &peer, 1000000000), LXP_OK);
+	info = (lxp_tcp_info_t){0};
+	assert_int_equal(ops->sock_tcp_info(peer, &info), LXP_OK);
+	assert_int_equal(info.state, 1);
+	assert_true(info.snd_mss > 0);
+	assert_true(info.snd_cwnd > 0);
+	assert_true(info.pmtu > 0);
+#else
+	assert_int_equal(ops->sock_tcp_info(listener, &info), LXP_ERR_NOT_SUPPORTED);
+#endif
+	ops->sock_close(listener);
+	assert_int_equal(ops->sock_tcp_info(listener, &info), LXP_ERR_INVALID_PARAM);
+	ops->run_end();
+}
+
 static void test_adapter_udp_peek(void **state)
 {
 	(void)state;
@@ -1382,6 +1423,7 @@ int test_lxp_adapter_run(void)
 		cmocka_unit_test(test_fs_adapter_async_cancel_retires_owner),
 		cmocka_unit_test(test_fs_adapter_async_transfer_owns_one_chunk),
 		cmocka_unit_test(test_adapter_open_close),
+		cmocka_unit_test(test_adapter_tcp_info),
 		cmocka_unit_test(test_adapter_udp_peek),
 		cmocka_unit_test(test_host_facade_owns_composition),
 		cmocka_unit_test(test_host_facade_configured_bootstrap),

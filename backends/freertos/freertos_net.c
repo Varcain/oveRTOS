@@ -29,6 +29,10 @@
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 #include "lwip/tcpip.h"
+#if defined(OVE_LWIP_TCP_INFO) && LWIP_TCP
+#include "lwip/api.h"
+#include "lwip/priv/tcp_priv.h"
+#endif
 #include "lwip/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/netif.h"
@@ -730,6 +734,67 @@ int ove_net_set_reuseaddr(ove_socket_t sock, int enabled)
 {
 	int r = lwip_setsockopt(sock->fd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 	return r == 0 ? OVE_OK : lwip_errno_to_ove(errno);
+}
+
+#if defined(OVE_LWIP_TCP_INFO) && LWIP_TCP
+/* The socket hook runs under the core lock. Only the common PCB prefix
+ * exists on listeners. No per-connection cumulative loss counter exists. */
+int ove_lwip_tcp_info(struct netconn *conn, void *value, unsigned len)
+{
+	static const uint8_t linux_state[] = {
+		[CLOSED] = 7,	   [LISTEN] = 10,    [SYN_SENT] = 2,   [SYN_RCVD] = 3,
+		[ESTABLISHED] = 1, [FIN_WAIT_1] = 4, [FIN_WAIT_2] = 5, [CLOSE_WAIT] = 8,
+		[CLOSING] = 11,	   [LAST_ACK] = 9,   [TIME_WAIT] = 6,
+	};
+	if (len != sizeof(lxp_tcp_info_t))
+		return EINVAL;
+	if (!conn || NETCONNTYPE_GROUP(conn->type) != NETCONN_TCP || !conn->pcb.tcp)
+		return ENOPROTOOPT;
+
+	const struct tcp_pcb *pcb = conn->pcb.tcp;
+	lxp_tcp_info_t info = {.state = linux_state[pcb->state]};
+	if (pcb->state >= ESTABLISHED && pcb->state != TIME_WAIT) {
+		int mss = tcp_mss(pcb);
+		if (mss > 0) {
+			info.snd_mss = (uint32_t)mss;
+			info.snd_cwnd = pcb->cwnd / info.snd_mss;
+		}
+		info.snd_wnd = pcb->snd_wnd;
+
+		/* sa and sv use eighths and quarters of a slow tick. sv alone
+		 * can still be the initial RTO seed. */
+		if (pcb->sa > 0) {
+			const uint64_t tick_us = (uint64_t)TCP_SLOW_INTERVAL * 1000;
+			uint64_t rtt = (uint64_t)pcb->sa * tick_us / 8;
+			if (rtt <= UINT32_MAX)
+				info.rtt_us = (uint32_t)rtt;
+			if (pcb->sv > 0) {
+				uint64_t var = (uint64_t)pcb->sv * tick_us / 4;
+				if (var <= UINT32_MAX)
+					info.rttvar_us = (uint32_t)var;
+			}
+		}
+	}
+	memcpy(value, &info, sizeof(info));
+	return 0;
+}
+#endif
+
+int ove_net_tcp_info(ove_socket_t sock, lxp_tcp_info_t *info)
+{
+#if defined(OVE_LWIP_TCP_INFO) && LWIP_TCP && !LWIP_NETCONN_FULLDUPLEX
+	socklen_t len = sizeof(*info);
+	if (lwip_getsockopt(sock->fd, IPPROTO_TCP, OVE_LWIP_TCP_INFO, info, &len) == 0)
+		return OVE_OK;
+	if (errno == ENOPROTOOPT)
+		return OVE_ERR_NOT_SUPPORTED;
+	int err = lwip_errno_to_ove(errno);
+	return err == OVE_ERR_NOT_SUPPORTED ? OVE_ERR_IO : err;
+#else
+	(void)sock;
+	(void)info;
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
 }
 
 int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)

@@ -16,6 +16,9 @@
 
 #include <sys/socket.h>
 #include <netinet/in.h>
+#ifdef CONFIG_OVE_LINUX_NET
+#include <netinet/tcp.h>
+#endif
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <nuttx/net/dns.h>
@@ -628,6 +631,40 @@ int ove_net_set_reuseaddr(ove_socket_t sock, int enabled)
 #else
 	(void)sock;
 	(void)enabled;
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
+}
+
+int ove_net_tcp_info(ove_socket_t sock, lxp_tcp_info_t *info)
+{
+#if defined(CONFIG_NET_SOCKOPTS) && defined(CONFIG_NET_TCPPROTO_OPTIONS)
+	if (!psock_ok(PSOCK(sock)))
+		return OVE_ERR_NET_CLOSED;
+
+	/* TCP_MAXSEG also returns a default before a peer has connected. */
+	struct sockaddr_in peer;
+	socklen_t len = sizeof(peer);
+	int r = psock_getpeername(PSOCK(sock), (struct sockaddr *)&peer, &len);
+	if (r == -ENOTCONN)
+		return OVE_ERR_NOT_SUPPORTED;
+	if (r == 0) {
+		int mss = 0;
+		len = sizeof(mss);
+		r = psock_getsockopt(PSOCK(sock), IPPROTO_TCP, TCP_MAXSEG, &mss, &len);
+		if (r == 0) {
+			if (len != sizeof(mss) || mss <= 0)
+				return OVE_ERR_NOT_SUPPORTED;
+			info->snd_mss = (uint32_t)mss;
+			return OVE_OK;
+		}
+	}
+	if (r == -ENOPROTOOPT || r == -EOPNOTSUPP)
+		return OVE_ERR_NOT_SUPPORTED;
+	int err = psockerr(r);
+	return err == OVE_ERR_NOT_SUPPORTED ? OVE_ERR_IO : err;
+#else
+	(void)sock;
+	(void)info;
 	return OVE_ERR_NOT_SUPPORTED;
 #endif
 }
