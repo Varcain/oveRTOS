@@ -153,8 +153,18 @@ static void test_time_systick_progress_irq_locked(void **state)
 		/* Only one missed reload may be counted. Start early in the
 		 * down-counter period with no reload pending through t0. */
 		ove_irq_key_t key;
-		for (int attempt = 1;; attempt++) {
-			test_msleep(1);
+		/* Wakeups can repeatedly land late in the period. Probe
+		 * between sleeps, letting the timer ISR run on rejection. */
+		uint32_t retries = 0;
+		for (int sleeps = 0;;) {
+			if (!retries) {
+				assert_true(sleeps < 10);
+				test_msleep(1);
+				sleeps++;
+				retries = per_ms;
+			} else {
+				retries--;
+			}
 			key = ove_irq_lock();
 			uint32_t load = OVE_SYST_RVR;
 			uint32_t before = OVE_SYST_CVR;
@@ -164,7 +174,6 @@ static void test_time_systick_progress_irq_locked(void **state)
 			    !(OVE_SCB_ICSR & OVE_SCB_ICSR_PENDSTSET))
 				break;
 			ove_irq_unlock(key);
-			assert_true(attempt < 10);
 		}
 		uint64_t last = t0;
 		bool monotonic = sample_ns_monotonic(&last, 25u * per_ms);
