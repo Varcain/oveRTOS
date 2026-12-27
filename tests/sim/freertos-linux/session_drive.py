@@ -35,7 +35,9 @@ import struct
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 from websockets.exceptions import WebSocketException
@@ -43,10 +45,14 @@ from websockets.sync.client import connect
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "config", "scripts"))
+sys.path.insert(0, os.path.join(REPO, "config", "ove-cli"))
+from ove.utils import signal_guard, terminate_process_group  # noqa: E402
 from ove_dashboard.protocol import (  # noqa: E402
     FRAME_CMD, FRAME_FB, FRAME_INPUT, FRAME_SERIAL, FRAME_SERIAL_TAIL, FRAME_THREAD,
 )
 
+SHM_DIR = Path("/dev/shm")
+TUN = Path("/dev/net/tun")
 W, H = 480, 272
 SERIAL_HDRS = tuple(struct.pack("<I", k) for k in (FRAME_SERIAL, FRAME_SERIAL_TAIL))
 FB_HDR = struct.pack("<IHHHH", FRAME_FB, 0, 0, W - 1, H - 1)
@@ -194,10 +200,30 @@ class Session:
             raise ValueError(f"unknown step {step!r}")
 
 
+def unlink_owned(path, file):
+    # Keep the descriptor open through the comparison to prevent inode reuse.
+    with suppress(FileNotFoundError):
+        if os.path.samestat(path.lstat(), os.fstat(file.fileno())):
+            path.unlink()
+
+
+def reserve_shm(cleanup):
+    network = TUN.exists()
+    for name in ("fb", "sim", "audio", "input", "net"):
+        path = SHM_DIR / f"ove-{name}"
+        if name == "net" and not network:
+            if os.path.lexists(path):
+                raise RuntimeError(f"{path} exists; stop the running dashboard first")
+            continue
+        try:
+            file = cleanup.enter_context(path.open("xb"))
+        except FileExistsError as exc:
+            raise RuntimeError(f"{path} exists; stop the running dashboard first") from exc
+        cleanup.callback(unlink_owned, path, file)
+    return network
+
+
 def main(elf, outdir, steps):
-    for name in ("fb", "sim", "audio", "input"):
-        if os.path.lexists(f"/dev/shm/ove-{name}"):
-            raise RuntimeError(f"/dev/shm/ove-{name} exists; stop the running dashboard first")
     os.makedirs(outdir, exist_ok=True)
     if not os.environ.get("OVE_QEMU_SYSTEM_ARM"):
         from ove.download import native_qemu
@@ -207,13 +233,19 @@ def main(elf, outdir, steps):
         b.bind(("127.0.0.1", 0))
         port, gdb_port = a.getsockname()[1], b.getsockname()[1]
     print(f"dashboard port {port}, gdb port {gdb_port}", flush=True)
-    with open(os.path.join(outdir, "qemu.log"), "wb") as qemu_log:
+    with signal_guard(handle_sigterm=True) as arm, ExitStack() as cleanup:
+        network = reserve_shm(cleanup)
+        runtime = cleanup.enter_context(TemporaryDirectory())
+        qemu_log = cleanup.enter_context(open(os.path.join(outdir, "qemu.log"), "wb"))
         proc = subprocess.Popen(
             [os.path.join(REPO, "boards", "qemu-mps2-an500", "qemu-run.sh"), elf,
-             "--gdb-port", str(gdb_port), "--timeout", os.environ.get("QEMU_TIMEOUT", "600")],
+             "--gdb-port", str(gdb_port), "--timeout", os.environ.get("QEMU_TIMEOUT", "600")]
+            + ([] if network else ["--no-net"]),
             cwd=REPO, stdin=subprocess.DEVNULL, stdout=qemu_log, stderr=subprocess.STDOUT,
-            env=dict(os.environ, OVE_DASHBOARD_PORT=str(port)), start_new_session=True)
-    try:
+            env=dict(os.environ, OVE_DASHBOARD_PORT=str(port), OVE_SESSION_OWNS_SHM="1",
+                     TMPDIR=runtime, XDG_RUNTIME_DIR=runtime), start_new_session=True)
+        cleanup.callback(terminate_process_group, proc, timeout=0.5)
+        arm()
         deadline = time.monotonic() + 20
         while True:
             try:
@@ -233,12 +265,6 @@ def main(elf, outdir, steps):
                     sys.stdout.flush()
             finally:
                 session.serial_log.close()
-    finally:
-        with suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
-            time.sleep(0.5)
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
 
 
 if __name__ == "__main__":

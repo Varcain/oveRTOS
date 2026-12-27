@@ -143,7 +143,13 @@ if [ -f "${PERSONALITY_CFG}" ] && grep -q '^CONFIG_OVE_LINUX=y' "${PERSONALITY_C
     fi
 fi
 
+# session_drive reserves dashboard files and removes them after the group exits.
+SESSION_OWNS_SHM="${OVE_SESSION_OWNS_SHM:-0}"
 if [ "${PERS_MODE}" = headless ]; then
+    if [ "${SESSION_OWNS_SHM}" = 1 ]; then
+        echo "[qemu-run] ERROR: session_drive needs a dashboard build" >&2
+        exit 1
+    fi
     # Keep semihosting for SYS_EXIT and UART1 on pollable stdio (e.g. top's 'q').
     PERS_ARGS+=( -semihosting-config enable=on,chardev=c0 -serial stdio )
     # GDB server (enabled by default; --no-gdb turns it off): just opens the port, the firmware
@@ -186,12 +192,14 @@ if [ "${PERS_MODE}" = headless ]; then
     exit $?
 fi
 
-# Kill any stale QEMU instance writing to the same shm files.
-STALE_QEMU=$(pgrep -f "qemu-system-arm.*ove-fb" 2>/dev/null || true)
-if [ -n "${STALE_QEMU}" ]; then
-    echo "[qemu-run] Killing stale QEMU process(es): ${STALE_QEMU}"
-    kill ${STALE_QEMU} 2>/dev/null || true
-    sleep 0.3
+if [ "${SESSION_OWNS_SHM}" != 1 ]; then
+    # Kill any stale QEMU instance writing to the same shm files.
+    STALE_QEMU=$(pgrep -f "qemu-system-arm.*ove-fb" 2>/dev/null || true)
+    if [ -n "${STALE_QEMU}" ]; then
+        echo "[qemu-run] Killing stale QEMU process(es): ${STALE_QEMU}"
+        kill ${STALE_QEMU} 2>/dev/null || true
+        sleep 0.3
+    fi
 fi
 
 if [ "${PERS_MODE}" = dashboard ]; then
@@ -232,8 +240,12 @@ cleanup() {
     if [ -n "${SAVED_TTY:-}" ]; then
         stty "${SAVED_TTY}" 2>/dev/null || true
     fi
-    rm -f "${AUDIO_PATH}" "${NET_PATH}" "${SIM_PATH}" "${INPUT_PATH}" \
-          "${LOG_FIFO:-}" "${SERIAL_FIFO:-}" "${FB_PATH:-}"
+    if [ "${SESSION_OWNS_SHM}" = 1 ]; then
+        rm -f "${LOG_FIFO:-}" "${SERIAL_FIFO:-}"
+    else
+        rm -f "${AUDIO_PATH}" "${NET_PATH}" "${SIM_PATH}" "${INPUT_PATH}" \
+              "${LOG_FIFO:-}" "${SERIAL_FIFO:-}" "${FB_PATH:-}"
+    fi
     if [ -n "${UART_PIPE:-}" ]; then
         rm -f "${UART_PIPE}.in" "${UART_PIPE}.out"
     fi
