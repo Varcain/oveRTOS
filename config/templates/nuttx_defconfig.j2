@@ -172,7 +172,7 @@ CONFIG_AUDIO=y
 
 {% if config.get("CONFIG_OVE_PROFILER") == True %}
 # On-target unwinder for the oveRTOS sampling profiler
-# (backends/nuttx/nuttx_profiler.c invokes up_backtrace(tcb,…)).
+# (backends/nuttx/nuttx_profiler.c invokes sched_backtrace by PID).
 #
 # Costs we accept here that the kernel build inflicts on EVERY object:
 #   - SCHED_BACKTRACE → arch/arm/Kconfig:1517-1549 enables an UNWINDER_*

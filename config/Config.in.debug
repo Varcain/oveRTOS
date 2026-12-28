@@ -116,7 +116,7 @@ config OVE_PROFILER
       Zephyr's expiry lands on a tick, so when the mean period is only
       one or two ticks (e.g. a 100 Hz tick) the jitter rounds away.
       NuttX walks up to 32 registered threads that are running, ready or
-      blocked. A watchdog-timed high-priority work item calls up_backtrace(tcb)
+      blocked. A watchdog-timed high-priority work item calls sched_backtrace()
       (CONFIG_SCHED_BACKTRACE is set in the generated NuttX defconfig).
 
       Needs OVE_THREAD_STATE_STATS, which provides the sample time

@@ -1193,6 +1193,23 @@ def test_qemu_zephyr_zeroheap(ove_dir, output_dir):
                            extra_cmake=["-DOVE_ZERO_HEAP=ON"])
 
 
+def _check_nuttx_profiler(build):
+    """Require the scheduler to protect task lookup through stack unwind."""
+    from elftools.elf.elffile import ELFFile
+
+    objects = list(build.rglob("nuttx_profiler.c.obj"))
+    if len(objects) != 1:
+        raise ValueError(f"expected one NuttX profiler object, found {len(objects)}")
+    with objects[0].open("rb") as stream:
+        symbols = ELFFile(stream).get_section_by_name(".symtab")
+        if symbols is None:
+            raise ValueError("missing NuttX profiler symbol table")
+        refs = {s.name for s in symbols.iter_symbols() if s["st_shndx"] == "SHN_UNDEF"}
+    refs &= {"sched_backtrace", "nxsched_get_tcb", "up_backtrace"}
+    if refs != {"sched_backtrace"}:
+        raise ValueError(f"expected scheduler-protected backtrace, found references {sorted(refs)}")
+
+
 def _test_kconfig_matrix(ove_dir, output_dir, *, rtos):
     board, app = "qemu-mps2-an500", "example_c_heap"
     workspace = Path(output_dir) / board / rtos / f"{app}-matrix"
@@ -1229,7 +1246,9 @@ def _test_kconfig_matrix(ove_dir, output_dir, *, rtos):
             subprocess.run([ove, "configure"], cwd=ove_dir, env=env, check=True)
             shutil.rmtree(workspace / "build")
             subprocess.run([ove, "build"], cwd=ove_dir, env=env, check=True)
-        except (OSError, subprocess.CalledProcessError) as error:
+            if rtos == "nuttx" and combination[-1] == "1":
+                _check_nuttx_profiler(workspace / "build" / "nuttx-cmake")
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             logger.error("%s %s failed: %s", result.suite, combination, error)
             result.failed += 1
             result.failed_names.append(combination)

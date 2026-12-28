@@ -9,16 +9,9 @@
 /*
  * NuttX sampling profiler backend.
  *
- * Unlike FreeRTOS and Zephyr (ISR-driven PSP read + saved-{r7,lr} stack
- * scan), NuttX ships a portable on-target unwinder: up_backtrace(tcb,
- * buf, size, skip). It is enabled by CONFIG_SCHED_BACKTRACE=y and works
- * on any architecture with .eh_frame or a frame-pointer convention
- * (ARMv7-M is supported).
- *
- * up_backtrace(tcb, ...) walks the SAVED register context of @tcb, so it's
- * safe to call for any TCB that isn't currently running — the scheduler's
- * stack-saved {r7, lr} / PSP state is authoritative after the last context
- * switch.
+ * With CONFIG_SCHED_BACKTRACE=y, sched_backtrace() keeps each foreign
+ * task's TCB and stack alive from PID lookup through the unwind. A task
+ * can exit even while HPWORK runs if it has higher priority.
  *
  * Sampling is timed by a NuttX watchdog (ISR context, re-armed on an
  * absolute tick schedule, so the rate is exact) that queues one work item
@@ -37,13 +30,12 @@
 
 #ifdef CONFIG_OVE_PROFILER
 
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 
 #include <nuttx/config.h>
-#include <nuttx/sched.h>
-#include <nuttx/arch.h>
 #include <nuttx/clock.h>
 #include <nuttx/wdog.h>
 #include <nuttx/wqueue.h>
@@ -62,10 +54,10 @@
 #endif
 
 /* The thread registry (ove_thread_registry.h), populated by nuttx_thread.c;
- * trace descriptors use nxsched_foreach instead. The worker snapshots PIDs
+ * trace descriptors use nxsched_foreach instead. The worker snapshots IDs
  * under the list lock (taken with trylock: a high-priority worker must not
  * wait behind a lower-priority thread holding it), then releases it before
- * calling up_backtrace. */
+ * calling sched_backtrace. */
 extern bool ove_nuttx_thread_registry_trylock(void);
 
 #define PROFILER_MAX_THREADS 32
@@ -82,7 +74,7 @@ static clock_t next_tick;
 static atomic_bool walk_busy;
 
 struct snap_entry {
-	struct ove_thread *t;
+	uint32_t tid;
 	pid_t pid;
 	int state;
 };
@@ -99,7 +91,7 @@ static size_t snapshot_threads(struct snap_entry *out, size_t max)
 		if (s != OVE_THREAD_STATE_RUNNING && s != OVE_THREAD_STATE_READY &&
 		    s != OVE_THREAD_STATE_BLOCKED)
 			continue;
-		out[n].t = t;
+		out[n].tid = (uint32_t)(uintptr_t)t;
 		out[n].pid = __atomic_load_n(&t->pid, __ATOMIC_RELAXED);
 		out[n].state = s;
 		n++;
@@ -124,12 +116,8 @@ static void sample_walk(void)
 	uint64_t now = ove_state_stats_now_us();
 
 	for (size_t i = 0; i < n; i++) {
-		struct tcb_s *tcb = nxsched_get_tcb(snap[i].pid);
-		if (!tcb)
-			continue; /* pid reaped between snapshot and walk */
-
 		void *pcs[CONFIG_OVE_PROFILER_MAX_DEPTH];
-		int depth = up_backtrace(tcb, pcs, CONFIG_OVE_PROFILER_MAX_DEPTH, 0);
+		int depth = sched_backtrace(snap[i].pid, pcs, CONFIG_OVE_PROFILER_MAX_DEPTH, 0);
 		if (depth <= 0)
 			continue;
 		if (depth > CONFIG_OVE_PROFILER_MAX_DEPTH)
@@ -138,7 +126,7 @@ static void sample_walk(void)
 		struct ove_profiler_sample s;
 		memset(&s, 0, sizeof(s));
 		s.ts_us = now;
-		s.tid = (uint32_t)(uintptr_t)snap[i].t;
+		s.tid = snap[i].tid;
 		s.state = (uint8_t)snap[i].state;
 		s.depth = (uint8_t)depth;
 		for (int k = 0; k < depth; k++)

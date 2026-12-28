@@ -236,9 +236,8 @@ macro(ove_setup_project)
 
     # Sampling profiler: FreeRTOS walks saved-{r7, lr} pairs out of the
     # task stack, which needs the compiler to emit frame pointers. NuttX
-    # uses up_backtrace(tcb), which internally relies on the same ARMv7-M
-    # convention — keeping -fno-omit-frame-pointer here is insurance for
-    # the Cortex-M path.
+    # uses sched_backtrace() with the kernel's ARM unwinder. Keep frame
+    # pointers consistent with the kernel build.
     if(OVE_PROFILER AND (OVE_RTOS STREQUAL "freertos"
                         OR OVE_RTOS STREQUAL "nuttx"))
         add_compile_options(-fno-omit-frame-pointer)
