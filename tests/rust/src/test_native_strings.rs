@@ -143,7 +143,24 @@ fn test_audio_counted_spans_and_c_layout() {
     );
     let mut graph: ffi::ove_audio_graph = unsafe { std::mem::zeroed() };
     audio::graph_init(&mut graph, 16).unwrap();
-    static OPS: ffi::ove_audio_node_ops = unsafe { std::mem::zeroed() };
+    use std::ffi::{c_int, c_void};
+    unsafe extern "C" fn configure(
+        _: *mut c_void, _: *const ffi::ove_audio_fmt, _: *mut ffi::ove_audio_fmt,
+    ) -> c_int {
+        ffi::OVE_ERR_NOT_SUPPORTED
+    }
+    unsafe extern "C" fn process(
+        _: *mut c_void, _: *const ffi::ove_audio_buf, _: *mut ffi::ove_audio_buf,
+    ) -> c_int {
+        ffi::OVE_ERR_NOT_SUPPORTED
+    }
+    static OPS: ffi::ove_audio_node_ops = ffi::ove_audio_node_ops {
+        configure: Some(configure),
+        process: Some(process),
+        start: None,
+        stop: None,
+        destroy: None,
+    };
     static NAME: &str = concat!(
         "long-static-",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -152,53 +169,31 @@ fn test_audio_counted_spans_and_c_layout() {
         "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     );
     let prefix = &NAME[..9];
-    audio::graph_add_node(
-        &mut graph,
-        &OPS,
-        std::ptr::null_mut(),
-        prefix,
-        ffi::OVE_AUDIO_NODE_SOURCE,
-    )
-    .unwrap();
-    audio::graph_add_node(
-        &mut graph,
-        &OPS,
-        std::ptr::null_mut(),
-        NAME,
-        ffi::OVE_AUDIO_NODE_SOURCE,
-    )
-    .unwrap();
-    let mut moved = graph;
-    assert_eq!(moved.nodes[0].name_span.len, prefix.len());
-    assert_eq!(moved.nodes[1].name_span.len, NAME.len());
-    let view = unsafe {
-        std::slice::from_raw_parts(
-            moved.nodes[1].name_span.data.cast::<u8>(),
-            moved.nodes[1].name_span.len,
-        )
-    };
+    let g = &raw mut graph;
+    let ctx = std::ptr::null_mut();
+    let source = ffi::OVE_AUDIO_NODE_SOURCE;
+    // SAFETY: This idle graph stays local. Static callbacks ignore ctx.
+    unsafe {
+        audio::graph_add_node(g, &OPS, ctx, prefix, source).unwrap();
+        audio::graph_add_node(g, &OPS, ctx, NAME, source).unwrap();
+    }
+    assert_eq!(graph.nodes[0].name_span.len, prefix.len());
+    let span = graph.nodes[1].name_span;
+    assert_eq!(span.len, NAME.len());
+    // SAFETY: The second node retains the static NAME bytes.
+    let view = unsafe { std::slice::from_raw_parts(span.data.cast::<u8>(), span.len) };
     assert_eq!(view, NAME.as_bytes());
-    assert_eq!(
-        audio::graph_add_node(
-            &mut moved,
-            &OPS,
-            std::ptr::null_mut(),
-            "nul\0suffix",
-            ffi::OVE_AUDIO_NODE_SOURCE
-        ),
-        Err(Error::InvalidParam)
-    );
-    assert_eq!(moved.node_count, 2);
-    audio::graph_add_node_cstr(
-        &mut moved,
-        &OPS,
-        std::ptr::null_mut(),
-        c"legacy",
-        ffi::OVE_AUDIO_NODE_SOURCE,
-    )
-    .unwrap();
-    assert_eq!(moved.nodes[2].name_span.len, 6);
-    audio::graph_deinit(&mut moved);
+    // SAFETY: Same exclusive graph and static operations through teardown.
+    unsafe {
+        assert_eq!(
+            audio::graph_add_node(g, &OPS, ctx, "nul\0suffix", source),
+            Err(Error::InvalidParam)
+        );
+        assert_eq!(graph.node_count, 2);
+        audio::graph_add_node_cstr(g, &OPS, ctx, c"legacy", source).unwrap();
+        assert_eq!(graph.nodes[2].name_span.len, 6);
+        audio::graph_deinit(g);
+    }
     let mut graph = core::pin::pin!(audio::Graph::new(16).unwrap());
     let cfg = audio::device_cfg_i2s(16000, 1, 1);
     assert_eq!(graph.as_mut().device_source(&cfg, "source"), Ok(0));

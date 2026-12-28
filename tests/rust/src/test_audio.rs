@@ -10,8 +10,8 @@ use core::ffi::{c_int, c_void};
 use ove::Error;
 use ove::audio::{
     AudioBuf, AudioProcessor, Graph, SampleFmt, StaticProcessor, device_cfg_i2s,
-    graph_add_processor, graph_build, graph_connect, graph_deinit, graph_init, graph_process,
-    graph_start, graph_stop,
+    graph_add_node, graph_add_processor, graph_build, graph_connect, graph_deinit, graph_init,
+    graph_process, graph_start, graph_stop,
 };
 use ove::ffi;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 fn test_graph_init_deinit() {
     let mut graph: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut graph, 256).unwrap();
-    graph_deinit(&mut graph);
+    // SAFETY: Exclusive, freshly initialized graph with no nodes.
+    unsafe { graph_deinit(&raw mut graph) };
 }
 
 fn test_graph_init_zero_frames() {
@@ -32,22 +33,34 @@ fn test_graph_init_zero_frames() {
 fn test_graph_build_empty() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 256).unwrap();
-    graph_build(&mut g).unwrap();
-    graph_deinit(&mut g);
+    let g = &raw mut g;
+    // SAFETY: This empty graph stays local and has no callbacks.
+    unsafe {
+        graph_build(g).unwrap();
+        graph_deinit(g);
+    }
 }
 
 fn test_graph_connect_no_nodes() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 256).unwrap();
-    assert!(graph_connect(&mut g, 0, 0).is_err());
-    graph_deinit(&mut g);
+    let g = &raw mut g;
+    // SAFETY: This empty graph stays local and has no callbacks.
+    unsafe {
+        assert!(graph_connect(g, 0, 0).is_err());
+        graph_deinit(g);
+    }
 }
 
 fn test_graph_start_not_ready() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 256).unwrap();
-    assert!(graph_start(&mut g).is_err());
-    graph_deinit(&mut g);
+    let g = &raw mut g;
+    // SAFETY: This empty graph stays local and has no callbacks.
+    unsafe {
+        assert!(graph_start(g).is_err());
+        graph_deinit(g);
+    }
 }
 
 /* ── SampleFmt ──────────────────────────────────────────────────── */
@@ -233,32 +246,24 @@ static SINK_OPS: ffi::ove_audio_node_ops = ffi::ove_audio_node_ops {
     destroy: None,
 };
 
-fn build_pipeline(g: &mut ffi::ove_audio_graph, processor: &'static mut Passthrough) {
+fn build_pipeline(
+    g: &mut ffi::ove_audio_graph,
+    processor: &'static mut Passthrough,
+) -> *mut ffi::ove_audio_graph {
     graph_init(g, 64).unwrap();
-    let src = unsafe {
-        ffi::ove_audio_graph_add_node(
-            g,
-            &SRC_OPS,
-            core::ptr::null_mut(),
-            c"src".as_ptr() as *const _,
-            ffi::OVE_AUDIO_NODE_SOURCE,
-        )
-    };
-    assert!(src >= 0, "add source failed: {src}");
-    let prc = graph_add_processor(g, processor, "prc").unwrap();
-    let snk = unsafe {
-        ffi::ove_audio_graph_add_node(
-            g,
-            &SINK_OPS,
-            core::ptr::null_mut(),
-            c"snk".as_ptr() as *const _,
-            ffi::OVE_AUDIO_NODE_SINK,
-        )
-    };
-    assert!(snk >= 0, "add sink failed: {snk}");
-    graph_connect(g, src as u32, prc as u32).unwrap();
-    graph_connect(g, prc as u32, snk as u32).unwrap();
-    graph_build(g).unwrap();
+    let g = core::ptr::from_mut(g);
+    let ctx = core::ptr::null_mut();
+    // SAFETY: Static synchronous callbacks ignore ctx. The source and processor
+    // use mono S16. Return the original pointer for all access after build.
+    unsafe {
+        let src = graph_add_node(g, &SRC_OPS, ctx, "src", ffi::OVE_AUDIO_NODE_SOURCE).unwrap();
+        let prc = graph_add_processor(g, processor, "prc").unwrap();
+        let snk = graph_add_node(g, &SINK_OPS, ctx, "snk", ffi::OVE_AUDIO_NODE_SINK).unwrap();
+        graph_connect(g, src as u32, prc as u32).unwrap();
+        graph_connect(g, prc as u32, snk as u32).unwrap();
+        graph_build(g).unwrap();
+    }
+    g
 }
 
 fn test_processor_rejects_float_input_at_build() {
@@ -281,18 +286,18 @@ fn test_processor_rejects_float_input_at_build() {
     static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 64).unwrap();
-    let src = ove::audio::graph_add_node(
-        &mut g,
-        &FLOAT_OPS,
-        core::ptr::null_mut(),
-        "float",
-        ffi::OVE_AUDIO_NODE_SOURCE,
-    )
-    .unwrap();
-    let prc = graph_add_processor(&mut g, PROC.take().unwrap(), "prc").unwrap();
-    graph_connect(&mut g, src as u32, prc as u32).unwrap();
-    let result = graph_build(&mut g);
-    graph_deinit(&mut g);
+    let g = &raw mut g;
+    // SAFETY: Static callbacks ignore ctx. Only negotiate formats on this
+    // local graph, never run the S16 process callback on float samples.
+    let result = unsafe {
+        let ctx = core::ptr::null_mut();
+        let src = graph_add_node(g, &FLOAT_OPS, ctx, "float", ffi::OVE_AUDIO_NODE_SOURCE).unwrap();
+        let prc = graph_add_processor(g, PROC.take().unwrap(), "prc").unwrap();
+        graph_connect(g, src as u32, prc as u32).unwrap();
+        let result = graph_build(g);
+        graph_deinit(g);
+        result
+    };
     assert!(matches!(result, Err(Error::NotSupported)), "got {result:?}");
 }
 
@@ -305,9 +310,13 @@ fn test_full_pipeline_process_runs_processor() {
 
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
-    build_pipeline(&mut g, PROC.take().unwrap());
-    graph_process(&mut g).unwrap();
-    graph_process(&mut g).unwrap();
+    let g = build_pipeline(&mut g, PROC.take().unwrap());
+    // SAFETY: The local pipeline has a single synchronous driver.
+    unsafe {
+        graph_process(g).unwrap();
+        graph_process(g).unwrap();
+        graph_deinit(g);
+    }
 
     assert_eq!(PROC_CALLS.load(Ordering::SeqCst), 2);
     assert_eq!(SINK_PROCESS_CALLS.load(Ordering::SeqCst), 2);
@@ -315,8 +324,6 @@ fn test_full_pipeline_process_runs_processor() {
     assert_eq!(OBSERVED_CHANNELS.load(Ordering::SeqCst), 1);
     // Source writes sample[0] = 42, processor observes it.
     assert_eq!(OBSERVED_FIRST_SAMPLE.load(Ordering::SeqCst), 42);
-
-    graph_deinit(&mut g);
 }
 
 fn test_full_pipeline_start_stop_calls_node_ops() {
@@ -325,26 +332,27 @@ fn test_full_pipeline_start_stop_calls_node_ops() {
 
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
-    build_pipeline(&mut g, PROC.take().unwrap());
-    graph_start(&mut g).unwrap();
-    assert_eq!(SRC_START_CALLS.load(Ordering::SeqCst), 1);
-
-    // Process while running — exercises the RUNNING state in process().
-    graph_process(&mut g).unwrap();
-
-    graph_stop(&mut g).unwrap();
-    assert_eq!(SRC_STOP_CALLS.load(Ordering::SeqCst), 1);
-
-    graph_deinit(&mut g);
+    let g = build_pipeline(&mut g, PROC.take().unwrap());
+    // SAFETY: The start callback only counts calls. This thread drives all cycles.
+    unsafe {
+        graph_start(g).unwrap();
+        assert_eq!(SRC_START_CALLS.load(Ordering::SeqCst), 1);
+        graph_process(g).unwrap();
+        graph_stop(g).unwrap();
+        assert_eq!(SRC_STOP_CALLS.load(Ordering::SeqCst), 1);
+        graph_deinit(g);
+    }
 }
 
 fn test_full_pipeline_stop_before_start_fails() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
-    build_pipeline(&mut g, PROC.take().unwrap());
-    // READY but not RUNNING — stop must fail.
-    assert!(matches!(graph_stop(&mut g), Err(Error::NotSupported)));
-    graph_deinit(&mut g);
+    let g = build_pipeline(&mut g, PROC.take().unwrap());
+    // SAFETY: The local pipeline is exclusively owned and still READY.
+    unsafe {
+        assert!(matches!(graph_stop(g), Err(Error::NotSupported)));
+        graph_deinit(g);
+    }
 }
 
 /* ── graph_add_node free function ───────────────────────────────── */
@@ -352,44 +360,42 @@ fn test_full_pipeline_stop_before_start_fails() {
 fn test_graph_add_node_free_fn_ok() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 128).unwrap();
-    let name = "free_src";
-    let idx = ove::audio::graph_add_node(
-        &mut g,
-        &SRC_OPS,
-        core::ptr::null_mut(),
-        name,
-        ffi::OVE_AUDIO_NODE_SOURCE,
-    )
-    .unwrap();
-    assert!(idx >= 0);
-    graph_deinit(&mut g);
+    let g = &raw mut g;
+    let ctx = core::ptr::null_mut();
+    // SAFETY: The graph stays local and the static source ignores ctx.
+    unsafe {
+        let idx = graph_add_node(g, &SRC_OPS, ctx, "free_src", ffi::OVE_AUDIO_NODE_SOURCE);
+        assert!(idx.unwrap() >= 0);
+        graph_deinit(g);
+    }
 }
 
 fn test_graph_add_node_free_fn_error_after_build() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 128).unwrap();
-    graph_build(&mut g).unwrap(); // graph leaves IDLE → READY
-    let name = "too_late";
-    let result = ove::audio::graph_add_node(
-        &mut g,
-        &SRC_OPS,
-        core::ptr::null_mut(),
-        name,
-        ffi::OVE_AUDIO_NODE_SOURCE,
-    );
-    assert!(result.is_err());
-    graph_deinit(&mut g);
+    let g = &raw mut g;
+    let ctx = core::ptr::null_mut();
+    // SAFETY: The graph stays local and the static source ignores ctx.
+    unsafe {
+        graph_build(g).unwrap();
+        let result = graph_add_node(g, &SRC_OPS, ctx, "too_late", ffi::OVE_AUDIO_NODE_SOURCE);
+        assert!(result.is_err());
+        graph_deinit(g);
+    }
 }
 
 fn test_graph_add_processor_error_after_build() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
     graph_init(&mut g, 128).unwrap();
-    graph_build(&mut g).unwrap();
-    // After build() the graph is READY; add_processor requires IDLE → error branch.
+    let g = &raw mut g;
     static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
-    let result = graph_add_processor(&mut g, PROC.take().unwrap(), "late");
-    assert!(result.is_err());
-    graph_deinit(&mut g);
+    // SAFETY: This local graph has no driver and receives a unique processor.
+    unsafe {
+        graph_build(g).unwrap();
+        let result = graph_add_processor(g, PROC.take().unwrap(), "late");
+        assert!(result.is_err());
+        graph_deinit(g);
+    }
 }
 
 /* ── Graph::device_source / device_sink ───────────────────────────

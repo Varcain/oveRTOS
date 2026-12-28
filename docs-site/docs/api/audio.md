@@ -39,6 +39,15 @@ use `Pin::static_mut` on exclusive static storage as in `example_keyword_live`.
 Manual `process()` returns `Error::NotSupported` while a device sink drives
 the graph.
 
+Only `graph_init` remains safe among the raw `graph_*` functions. For
+synchronous operation, initialize the graph and pass one pointer from
+`let g = &raw mut graph;` through `graph_deinit(g)`. Build stores pointers
+into the graph, so keep its address and backing storage fixed and avoid
+fresh mutable references. Never copy or edit the live graph. Serialize all
+access and avoid callback reentry. Keep operation tables and contexts valid
+through teardown and provide both `configure` and `process`. Use pinned
+`Graph` for asynchronous devices.
+
 In zero-heap builds each `ove::audio_graph!` expansion supplies one static
 buffer. Calling the same expansion again returns `Error::Busy` until the
 previous graph finishes dropping. Stopping the graph keeps its buffer.

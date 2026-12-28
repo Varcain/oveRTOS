@@ -6,9 +6,22 @@
 
 //! Audio graph engine for oveRTOS.
 //!
-//! Provides safe wrappers around the C graph API: build a DAG of audio nodes
-//! (sources, processors, sinks), validate formats, and execute in topological
-//! order.
+//! Use a pinned [`Graph`] for safe registration, processing and teardown,
+//! including asynchronous device callbacks.
+//!
+//! # Raw graph safety
+//!
+//! After [`graph_init`], use one non-null, aligned pointer to the live,
+//! exclusively owned graph. Preserve the initialized state and all invariants.
+//! Keep it and its backing storage fixed through [`graph_deinit`]. Build stores
+//! pointers into the graph itself. Do not copy, reborrow as `&mut`, reinitialize
+//! or edit its fields. Serialize all access, including processing and teardown.
+//! Never reenter from callbacks or use these helpers with asynchronous drivers.
+//!
+//! Keep registered operation tables immutable and contexts valid for their
+//! callbacks through teardown. Supply correctly aligned, initialized, disjoint
+//! buffers with representable sample and byte counts. Callbacks may only read
+//! input and must have exclusive access to output for the duration of the call.
 //!
 //! Node names use ordinary `&'static str`, retained as native counted spans
 //! until graph deinit. No terminator, name allocation or length cap is needed;
@@ -62,7 +75,7 @@ pub struct AudioFmt {
     pub sample_fmt: SampleFmt,
 }
 
-/// Initialize the audio graph.
+/// Initialize fresh or deinitialized storage, overwriting all fields.
 ///
 /// # Errors
 /// Returns an error if `frames_per_period` is zero.
@@ -72,7 +85,17 @@ pub fn graph_init(graph: &mut bindings::ove_audio_graph, frames_per_period: u32)
 }
 
 /// Tear down the graph and release all resources.
-pub fn graph_deinit(graph: &mut bindings::ove_audio_graph) {
+///
+/// ```compile_fail,E0133
+/// fn release(graph: *mut ove::ffi::ove_audio_graph) {
+///     ove::audio::graph_deinit(graph);
+/// }
+/// ```
+///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+/// Deinitialize each graph exactly once.
+pub unsafe fn graph_deinit(graph: *mut bindings::ove_audio_graph) {
     unsafe { bindings::ove_audio_graph_deinit(graph) };
 }
 
@@ -80,10 +103,23 @@ pub fn graph_deinit(graph: &mut bindings::ove_audio_graph) {
 ///
 /// The graph keeps `name` as a counted span (no copy), hence `'static`.
 ///
+/// ```compile_fail,E0133
+/// use ove::{audio, ffi};
+/// fn register(g: *mut ffi::ove_audio_graph, ops: &ffi::ove_audio_node_ops) {
+///     let _ = audio::graph_add_node(g, ops, core::ptr::null_mut(), "src", ffi::OVE_AUDIO_NODE_SOURCE);
+/// }
+/// ```
+///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+/// `ops` must provide `configure` and `process` for `node_type`. C retains
+/// `ops` and `ctx` through teardown. Keep both at stable addresses and
+/// ensure all callbacks obey the C node contract and accept this context.
+///
 /// # Errors
 /// Returns an error if the graph is full or not in IDLE state.
-pub fn graph_add_node(
-    graph: &mut bindings::ove_audio_graph,
+pub unsafe fn graph_add_node(
+    graph: *mut bindings::ove_audio_graph,
     ops: &bindings::ove_audio_node_ops,
     ctx: *mut c_void,
     name: &'static str,
@@ -110,8 +146,11 @@ pub fn graph_add_node(
 /// Native C-string name compatibility for low-level graph registration.
 /// The native adapter measures the static bytes once and retains their span
 /// until graph deinit, with no copy or allocation.
-pub fn graph_add_node_cstr(
-    graph: &mut bindings::ove_audio_graph,
+///
+/// # Safety
+/// The graph, retained `ops` and `ctx` must satisfy [`graph_add_node`].
+pub unsafe fn graph_add_node_cstr(
+    graph: *mut bindings::ove_audio_graph,
     ops: &bindings::ove_audio_node_ops,
     ctx: *mut c_void,
     name: &'static core::ffi::CStr,
@@ -128,47 +167,66 @@ pub fn graph_add_node_cstr(
 
 /// Connect two nodes. `from` feeds into `to`.
 ///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+///
 /// # Errors
 /// Returns an error on invalid indices or type violations.
-pub fn graph_connect(graph: &mut bindings::ove_audio_graph, from: u32, to: u32) -> Result<()> {
+pub unsafe fn graph_connect(
+    graph: *mut bindings::ove_audio_graph,
+    from: u32,
+    to: u32,
+) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_connect(graph, from, to) };
     Error::from_code(rc)
 }
 
 /// Validate formats, resolve execution order, allocate buffers.
 ///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+///
 /// # Errors
 /// Reaching a processor or sink without an input connection returns
 /// [`Error::InvalidParam`] before configuring that node. Also reports
 /// callback errors, format mismatches, cycles, or OOM.
-pub fn graph_build(graph: &mut bindings::ove_audio_graph) -> Result<()> {
+pub unsafe fn graph_build(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_build(graph) };
     Error::from_code(rc)
 }
 
-/// Start the graph (sink-driven mode).
+/// Start the graph with synchronous node callbacks.
+///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
 ///
 /// # Errors
 /// Returns an error if graph is not in READY state.
-pub fn graph_start(graph: &mut bindings::ove_audio_graph) -> Result<()> {
+pub unsafe fn graph_start(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_start(graph) };
     Error::from_code(rc)
 }
 
 /// Stop the graph.
 ///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+///
 /// # Errors
 /// Returns an error if graph is not in RUNNING state.
-pub fn graph_stop(graph: &mut bindings::ove_audio_graph) -> Result<()> {
+pub unsafe fn graph_stop(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_stop(graph) };
     Error::from_code(rc)
 }
 
 /// Process one cycle (app-driven mode).
 ///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+///
 /// # Errors
 /// Returns an error if graph is not built.
-pub fn graph_process(graph: &mut bindings::ove_audio_graph) -> Result<()> {
+pub unsafe fn graph_process(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_process(graph) };
     Error::from_code(rc)
 }
@@ -634,9 +692,7 @@ pub trait AudioProcessor {
 
 /// Register a custom processor node on the graph.
 ///
-/// All FFI trampolines are generated internally — no `unsafe` or
-/// `extern "C"` needed in application code. The processor must be `Send`
-/// because the device thread or a manual processing caller may invoke it.
+/// Use [`Graph::add_processor`] for safe registration of a `Send` processor.
 ///
 /// ```compile_fail,E0277
 /// use ove::audio::{AudioBuf, AudioProcessor, graph_add_processor};
@@ -644,8 +700,8 @@ pub trait AudioProcessor {
 /// impl AudioProcessor for Local {
 ///     fn process(&mut self, _: &AudioBuf<'_>, _: &mut AudioBuf<'_>) {}
 /// }
-/// fn register(graph: &mut ove::ffi::ove_audio_graph, processor: &'static mut Local) {
-///     let _ = graph_add_processor(graph, processor, "local");
+/// unsafe fn register(graph: *mut ove::ffi::ove_audio_graph, processor: &'static mut Local) {
+///     let _ = unsafe { graph_add_processor(graph, processor, "local") };
 /// }
 /// ```
 ///
@@ -701,12 +757,17 @@ pub trait AudioProcessor {
 /// until the [`Graph`] has been dropped.  Multiple `&` shared borrows
 /// across threads are also UB — `process` takes `&mut self`.
 ///
+/// # Safety
+/// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
+/// Keep the processor exclusively available to the graph through teardown.
+/// Processing requires separate interleaved S16 input and output buffers.
+///
 /// # Errors
 ///
 /// Returns an error if the graph is full or not in `IDLE` state
 /// (i.e. [`Graph::build`] has already been called).
-pub fn graph_add_processor<T: AudioProcessor + Send>(
-    graph: &mut bindings::ove_audio_graph,
+pub unsafe fn graph_add_processor<T: AudioProcessor + Send>(
+    graph: *mut bindings::ove_audio_graph,
     processor: &'static mut T,
     name: &'static str,
 ) -> core::result::Result<i32, Error> {
@@ -775,11 +836,12 @@ unsafe fn add_processor<T: AudioProcessor + Send>(
     }
 
     crate::cstring::validate(name.as_bytes())?;
+    let ops: &'static bindings::ove_audio_node_ops = &OpsHolder::<T>::OPS;
     let ctx = processor as *mut T as *mut c_void;
     let rc = unsafe {
         bindings::ove_audio_graph_add_node_n(
             graph,
-            &OpsHolder::<T>::OPS,
+            ops,
             ctx,
             name.as_ptr().cast(),
             name.len(),
