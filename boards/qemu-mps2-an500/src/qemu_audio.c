@@ -205,9 +205,8 @@ static int qemu_sink_start(void *ctx)
 	struct qemu_sink_ctx *sc = (struct qemu_sink_ctx *)ctx;
 
 #ifdef CONFIG_OVE_ZERO_HEAP
-	if (ove_thread_init(&sc->thread, &g_audio_thread_storage, "qemu_audio", audio_engine_loop,
-			    sc, OVE_PRIO_NORMAL, sizeof(g_audio_thread_storage_stack),
-			    g_audio_thread_storage_stack) != OVE_OK) {
+	if (OVE_THREAD_INIT_DEFINED(sc->thread, g_audio_thread_storage, "qemu_audio",
+				    audio_engine_loop, sc, OVE_PRIO_NORMAL) != OVE_OK) {
 #else
 	if (ove_thread_create(&sc->thread, "qemu_audio", audio_engine_loop, sc, OVE_PRIO_NORMAL,
 			      4096) != OVE_OK) {

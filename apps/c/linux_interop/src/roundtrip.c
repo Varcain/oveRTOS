@@ -113,8 +113,8 @@ int linux_interop_roundtrip_complete(int guest_status)
 	ove_thread_request_stop(g_worker);
 	while (ove_thread_get_state(g_worker) != OVE_THREAD_STATE_TERMINATED)
 		ove_thread_sleep_ms(1);
-	linux_interop_qualification_observe_thread("worker", g_worker,
-						   sizeof(g_worker_storage_stack));
+	linux_interop_qualification_observe_thread(
+		"worker", g_worker, OVE_THREAD_STACK_SIZEOF_(g_worker_storage_stack));
 	(void)ove_thread_deinit(g_worker);
 
 	int received = __atomic_load_n(&g_round_trip_n, __ATOMIC_ACQUIRE);

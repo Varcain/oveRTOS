@@ -291,7 +291,7 @@ static void test_freertos_large_finite_prompt_release(void **state)
 		ove_thread_t worker = NULL;
 		assert_int_equal(ove_test_thread_run(&worker, &s_th_storage, "range-wake",
 						     range_wake_entry, &c, s_th_stack,
-						     sizeof(s_th_stack)),
+						     OVE_THREAD_STACK_SIZEOF_(s_th_stack)),
 				 OVE_OK);
 		if (c.kind < 2)
 			assert_int_equal(ove_sem_take(c.ready, OVE_SEC(1)), OVE_OK);
@@ -382,7 +382,7 @@ static void test_freertos_large_finite_queue_send(void **state)
 	ove_thread_t worker = NULL;
 	assert_int_equal(ove_test_thread_run(&worker, &s_th_storage, "range-drain",
 					     queue_drain_entry, &ctx, s_th_stack,
-					     sizeof(s_th_stack)),
+					     OVE_THREAD_STACK_SIZEOF_(s_th_stack)),
 			 OVE_OK);
 	int result = ove_queue_send(queue, &value, UINT64_MAX - 1);
 	assert_int_equal(ove_test_thread_join_destroy(worker, 2000), OVE_OK);

@@ -1322,7 +1322,8 @@ static int storage_run_begin(unsigned int client)
 	 * otherwise starve a normal-priority worker indefinitely.
 	 */
 	rc = ove_thread_init(&g_worker, &g_worker_storage, "lxp-fs", fs_worker, NULL,
-			     LXP_OVE_FS_WORKER_PRIORITY, sizeof(g_worker_stack), g_worker_stack);
+			     LXP_OVE_FS_WORKER_PRIORITY, OVE_THREAD_STACK_SIZEOF_(g_worker_stack),
+			     g_worker_stack);
 	if (rc != OVE_OK)
 		goto fail_thread;
 	g_active = 1;

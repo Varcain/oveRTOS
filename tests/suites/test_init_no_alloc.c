@@ -230,8 +230,9 @@ static void test_workqueue_init_no_alloc(void **state)
 	OVE_TEST_STORAGE(ove_workqueue_storage_t, storage);
 	ove_workqueue_t h = NULL;
 	int rc;
-	TRACE_INIT_KNOWN_GAP(rc, ove_workqueue_init(&h, &storage, "wq_noalloc", OVE_PRIO_NORMAL,
-						    sizeof(s_wq_stack), s_wq_stack));
+	TRACE_INIT_KNOWN_GAP(rc,
+			     ove_workqueue_init(&h, &storage, "wq_noalloc", OVE_PRIO_NORMAL,
+						OVE_THREAD_STACK_SIZEOF_(s_wq_stack), s_wq_stack));
 	assert_non_null(h);
 	ove_workqueue_deinit(h);
 }
@@ -255,6 +256,10 @@ static void test_work_init_static_no_alloc(void **state)
 /* ── Thread ─────────────────────────────────────────────────────────── */
 
 OVE_TEST_STACK(s_th_stack, 2048);
+#ifdef CONFIG_OVE_RTOS_ZEPHYR
+_Static_assert(K_KERNEL_STACK_LEN(OVE_THREAD_STACK_SIZEOF_(s_th_stack)) == sizeof(s_th_stack),
+	       "native stack length must include the guard exactly once");
+#endif
 
 static volatile int s_th_ran;
 static volatile uintptr_t s_th_local_addr;
@@ -275,9 +280,9 @@ static void test_thread_init_no_alloc(void **state)
 	int rc;
 	s_th_ran = 0;
 	s_th_local_addr = 0;
-	TRACE_INIT_KNOWN_GAP(rc,
-			     ove_thread_init(&h, &storage, "th_noalloc", quick_thread_entry, NULL,
-					     OVE_PRIO_NORMAL, sizeof(s_th_stack), s_th_stack));
+	TRACE_INIT_KNOWN_GAP(rc, ove_thread_init(&h, &storage, "th_noalloc", quick_thread_entry,
+						 NULL, OVE_PRIO_NORMAL,
+						 OVE_THREAD_STACK_SIZEOF_(s_th_stack), s_th_stack));
 	assert_non_null(h);
 #if defined(CONFIG_OVE_RTOS_NUTTX) && !defined(CONFIG_ARCH_SIM)
 	/* NuttX used to silently ignore this buffer and allocate another stack.

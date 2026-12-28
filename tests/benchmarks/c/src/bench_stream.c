@@ -84,7 +84,8 @@ static void stream_throughput_setup(void *ctx)
 				    STREAM_BUF_SIZE, 1));
 	bench_check(ove_thread_init(&stream_producer_th, &stream_producer_th_storage, "strm_prod",
 				    stream_producer, NULL, OVE_PRIO_NORMAL,
-				    sizeof(stream_producer_th_stack), stream_producer_th_stack));
+				    OVE_THREAD_STACK_SIZEOF_(stream_producer_th_stack),
+				    stream_producer_th_stack));
 }
 
 static void stream_throughput_run(void *ctx)

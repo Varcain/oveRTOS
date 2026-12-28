@@ -403,6 +403,11 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 #define OVE_THREAD_STACK_DEFINE_(name, size) static uint8_t __attribute__((aligned(8))) name[(size)]
 #endif
 
+/* Usable bytes in an OVE stack object, excluding any backend reservation. */
+#ifndef OVE_THREAD_STACK_SIZEOF_
+#define OVE_THREAD_STACK_SIZEOF_(stack) sizeof(stack)
+#endif
+
 /* File-static variant of the above — for stacks that need internal linkage
  * (e.g. test framework stacks reused under the same symbol name across
  * multiple TUs).  Includes aligned(8) explicitly since the generic
@@ -492,7 +497,7 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
  */
 #define OVE_THREAD_INIT_DEFINED(handle, storage_name, name, entry, arg, priority)       \
 	ove_thread_init(&(handle), &(storage_name), (name), (entry), (arg), (priority), \
-			sizeof(storage_name##_stack), storage_name##_stack)
+			OVE_THREAD_STACK_SIZEOF_(storage_name##_stack), storage_name##_stack)
 
 /**
  * @brief Declare a static queue storage variable and its backing buffer.

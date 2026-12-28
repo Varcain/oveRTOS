@@ -191,6 +191,8 @@ typedef struct ove_dir ove_dir_storage_t;
  * is enabled. */
 #define OVE_THREAD_STACK_DEFINE_(name, size) K_KERNEL_STACK_DEFINE(name, size)
 
+#define OVE_THREAD_STACK_SIZEOF_(stack) K_KERNEL_STACK_SIZEOF(stack)
+
 /* K_KERNEL_STACK_DEFINE explicitly permits a leading 'static'. */
 #define OVE_THREAD_STACK_DEFINE_STATIC_(name, size) static K_KERNEL_STACK_DEFINE(name, size)
 

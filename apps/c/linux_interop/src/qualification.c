@@ -378,7 +378,7 @@ void linux_interop_qualification_measurement_stop(void)
 	while (ove_thread_get_state(g_mon) != OVE_THREAD_STATE_TERMINATED)
 		ove_thread_sleep_ms(1);
 	linux_interop_qualification_observe_thread("lat-monitor", g_mon,
-						   sizeof(g_mon_storage_stack));
+						   OVE_THREAD_STACK_SIZEOF_(g_mon_storage_stack));
 	(void)ove_thread_deinit(g_mon);
 	g_mon_started = 0;
 #endif
@@ -398,7 +398,7 @@ void linux_interop_qualification_report(const ove_lxp_host_observation_t *observ
 				 g_thread_audits[i].used, g_thread_audits[i].size);
 #if defined(CONFIG_OVE_WATCHDOG)
 	if (g_wd_started)
-		audit_thread("wd-monitor", g_wd, sizeof(g_wd_storage_stack));
+		audit_thread("wd-monitor", g_wd, OVE_THREAD_STACK_SIZEOF_(g_wd_storage_stack));
 #endif
 	if (observation->guest_stack.available)
 		audit_stack_line("guest-slot(tramp)", 1, observation->guest_stack.used,

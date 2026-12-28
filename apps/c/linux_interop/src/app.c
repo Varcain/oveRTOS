@@ -114,7 +114,8 @@ static void demo_body(void *arg)
 		ove_lxp_console_write("[demo] FAIL: post-run LXP observation unavailable\n");
 		demo_exit(1);
 	}
-	linux_interop_qualification_report(&observation, g_demo, sizeof(g_demo_storage_stack));
+	linux_interop_qualification_report(&observation, g_demo,
+					   OVE_THREAD_STACK_SIZEOF_(g_demo_storage_stack));
 	demo_exit(rc2 == 0 ? 0 : 1);
 }
 
