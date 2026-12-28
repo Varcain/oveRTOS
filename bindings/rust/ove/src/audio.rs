@@ -380,12 +380,24 @@ impl Graph {
     }
 
     /// Register a custom processor node.  Returns the node index.
+    /// The processor must be `Send` because another thread may drive the graph.
     ///
     /// Thin sugar over [`graph_add_processor`] — see that function's
     /// rustdoc for the full lifetime / aliasing / drop-semantics
     /// contract.  The `&'static mut T` bound is load-bearing and must
     /// not be satisfied by lifetime-laundering through `unsafe`.
-    pub fn add_processor<T: AudioProcessor>(
+    ///
+    /// ```compile_fail,E0277
+    /// use ove::audio::{AudioBuf, AudioProcessor, Graph};
+    /// struct Local(std::rc::Rc<()>);
+    /// impl AudioProcessor for Local {
+    ///     fn process(&mut self, _: &AudioBuf, _: &AudioBuf) {}
+    /// }
+    /// fn register(graph: core::pin::Pin<&mut Graph>, processor: &'static mut Local) {
+    ///     let _ = graph.add_processor(processor, "local");
+    /// }
+    /// ```
+    pub fn add_processor<T: AudioProcessor + Send>(
         self: Pin<&mut Self>,
         processor: &'static mut T,
         name: &'static str,
@@ -440,10 +452,15 @@ impl Drop for Graph {
     }
 }
 
-// SAFETY: Only a pinned exclusive handle can control the graph and access
-// has_sink. Transferring that handle leaves native storage in place.
-// Stop and drop wait for the device thread before releasing its resources.
+// SAFETY: A movable graph is empty apart from optional exclusive static
+// byte storage. Registration and build require pinning, so transferring
+// the handle preserves all retained graph pointers. Registered processors
+// are Send, and stop and drop wait for the device thread.
+#[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for Graph {}
+
+// SAFETY: A shared reference exposes neither the native graph nor has_sink.
+// All public control operations require a pinned exclusive borrow.
 unsafe impl Sync for Graph {}
 
 // ---------------------------------------------------------------------------
@@ -502,6 +519,8 @@ impl AudioBuf {
 ///
 /// All FFI bridging is handled by the binding layer — implement this
 /// trait on a plain Rust struct with no `unsafe` or `extern "C"`.
+/// Registration requires `Send` because the device thread or the caller
+/// of [`Graph::process`] can run the callback on another thread.
 ///
 /// # Example
 /// ```ignore
@@ -515,22 +534,33 @@ impl AudioBuf {
 /// }
 /// ```
 pub trait AudioProcessor {
-    /// Process one audio period. Called from the audio thread.
+    /// Process one audio period on the thread driving the graph.
     fn process(&mut self, input: &AudioBuf, output: &AudioBuf);
 }
 
 /// Register a custom processor node on the graph.
 ///
 /// All FFI trampolines are generated internally — no `unsafe` or
-/// `extern "C"` needed in application code.  The processor's `process`
-/// method is called from the audio thread for every period.
+/// `extern "C"` needed in application code. The processor must be `Send`
+/// because the device thread or a manual processing caller may invoke it.
+///
+/// ```compile_fail,E0277
+/// use ove::audio::{AudioBuf, AudioProcessor, graph_add_processor};
+/// struct Local(std::rc::Rc<()>);
+/// impl AudioProcessor for Local {
+///     fn process(&mut self, _: &AudioBuf, _: &AudioBuf) {}
+/// }
+/// fn register(graph: &mut ove::ffi::ove_audio_graph, processor: &'static mut Local) {
+///     let _ = graph_add_processor(graph, processor, "local");
+/// }
+/// ```
 ///
 /// # Lifetime contract — `&'static mut T`
 ///
 /// The bound on `processor` is `&'static mut T`, *not* `&mut T` with an
 /// inferred shorter lifetime.  This is load-bearing:
 ///
-/// - The audio thread holds a raw pointer to `T` (the registered
+/// - The graph holds a raw pointer to `T` (the registered
 ///   context) and dereferences it as `&mut T` on every period.  That
 ///   pointer must remain valid until the [`Graph`] is dropped.
 /// - [`Graph::drop`] does **not** call into `T::drop` or release the
@@ -585,7 +615,7 @@ pub trait AudioProcessor {
 ///
 /// ## Aliasing rule
 ///
-/// While the processor is registered, the audio thread effectively
+/// While the processor is registered, the thread driving the graph
 /// holds an exclusive `&mut T` borrow for every period.  The caller
 /// MUST NOT construct a second `&mut T` to the same processor (via
 /// `unsafe { &mut *STATIC.as_ptr() }`, transmute, or any other route)
@@ -596,7 +626,7 @@ pub trait AudioProcessor {
 ///
 /// Returns an error if the graph is full or not in `IDLE` state
 /// (i.e. [`Graph::build`] has already been called).
-pub fn graph_add_processor<T: AudioProcessor>(
+pub fn graph_add_processor<T: AudioProcessor + Send>(
     graph: &mut bindings::ove_audio_graph,
     processor: &'static mut T,
     name: &'static str,
@@ -606,7 +636,7 @@ pub fn graph_add_processor<T: AudioProcessor>(
 }
 
 // SAFETY: graph must point to a live graph with serialized control operations.
-unsafe fn add_processor<T: AudioProcessor>(
+unsafe fn add_processor<T: AudioProcessor + Send>(
     graph: *mut bindings::ove_audio_graph,
     processor: &'static mut T,
     name: &'static str,

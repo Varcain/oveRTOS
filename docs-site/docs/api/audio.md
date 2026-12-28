@@ -23,6 +23,12 @@ use `Pin::static_mut` on exclusive static storage as in `example_keyword_live`.
 Manual `process()` returns `Error::NotSupported` while a device sink drives
 the graph.
 
+Both `Graph::add_processor` and `graph_add_processor` now require
+`T: AudioProcessor + Send` and still take `&'static mut T`. The callback runs
+on the device thread or the thread calling `process()`, which may differ
+from the registration thread. Add `Send` to generic registration helpers
+and replace `Rc` fields with processor-owned state
+where possible. Registration does not require `Sync`.
 
 ## Architecture
 
