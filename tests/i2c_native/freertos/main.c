@@ -9,6 +9,7 @@
 #include <string.h>
 
 extern unsigned i2c_hal_calls;
+extern bool i2c_pending_tx;
 extern uint16_t i2c_hal_address, i2c_hal_sizes[2];
 extern uint32_t i2c_hal_frames[2];
 static unsigned locks, callbacks, failures;
@@ -45,11 +46,58 @@ static void reset(void)
 {
 	i2c_hal_calls = locks = callbacks = 0;
 }
+static TickType_t captured_ticks;
+BaseType_t __real_xTaskCheckForTimeOut(TimeOut_t *start, TickType_t *ticks);
+BaseType_t __wrap_xTaskCheckForTimeOut(TimeOut_t *start, TickType_t *ticks)
+{
+	if (!i2c_pending_tx || storage.hal_handle.State != HAL_I2C_STATE_BUSY_TX)
+		return __real_xTaskCheckForTimeOut(start, ticks);
+
+	/* Complete the pending transfer and make the notification take a poll. */
+	captured_ticks = *ticks;
+	i2c_pending_tx = false;
+	storage.hal_handle.State = HAL_I2C_STATE_READY;
+	*ticks = 0;
+	return pdFALSE;
+}
+static void check_budget(uint64_t ns, TickType_t expected, const char *name)
+{
+	reset();
+	i2c_pending_tx = true;
+	int result = ove_i2c_write_read(&storage, 0x50, tx, 3, rx, 1, ns);
+	check(result == OVE_OK && i2c_hal_calls == 2 && !i2c_pending_tx &&
+		      captured_ticks == expected,
+	      name);
+	i2c_pending_tx = false;
+}
+static void check_budgets(void)
+{
+	static const struct {
+		unsigned hz;
+		TickType_t one_ms, finite_a, finite_b;
+	} cases[] = {
+		{100, 1, 286331153, 214748365},	     {750, 1, 2147483648U, 1610612736},
+		{1000, 1, 2863311530U, 2147483648U}, {1500, 2, 0xfffffffeU, 3221225472U},
+		{2000, 2, 0xfffffffeU, 0xfffffffeU},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		if (cases[i].hz != configTICK_RATE_HZ)
+			continue;
+		check_budget(0, 0, "zero timeout");
+		check_budget(999999, 0, "submillisecond timeout");
+		check_budget(1000000, cases[i].one_ms, "1 ms rounds up to whole ticks");
+		check_budget(1999999, cases[i].one_ms, "truncate to 1 ms before converting");
+		check_budget(2863311530000000ULL, cases[i].finite_a, "finite sentinel collision");
+		check_budget(2147483648000000ULL, cases[i].finite_b, "finite tick overflow");
+		check_budget(OVE_WAIT_FOREVER, portMAX_DELAY, "forever sentinel");
+		return;
+	}
+	check(0, "missing tick rate expectations");
+}
 static void run(void *argument)
 {
 	(void)argument;
-	/* Only physical HAL I/O is substituted. Production frontend/provider,
-     * vendor types and actual kernel locking/count conversion run here. */
+	/* Exercise the production frontend and provider with the real kernel mutex. */
 	storage.hal_handle.State = HAL_I2C_STATE_READY;
 	assert(ove_mutex_init(&storage.bus_mtx, &storage.bus_mtx_storage) == OVE_OK);
 	reset();
@@ -118,6 +166,7 @@ static void run(void *argument)
 	check(result == OVE_ERR_INVALID_PARAM && !i2c_hal_calls &&
 		      memcmp(&storage, &snapshot, sizeof(storage)) == 0,
 	      "direct HAL async rejects invalid address before phase publication");
+	check_budgets();
 	ove_mutex_deinit(storage.bus_mtx);
 	printf("ARM I2C native counts: failures=%u\n", failures);
 	semihosting_exit(failures != 0);

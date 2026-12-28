@@ -19,7 +19,7 @@
 #define xPortPendSVHandler PendSV_Handler
 #define xPortSysTickHandler SysTick_Handler
 #define configCHECK_FOR_STACK_OVERFLOW 2
-#define configTICK_RATE_HZ 1000
+#define configTICK_RATE_HZ OVE_TEST_TICK_HZ
 #define configMAX_PRIORITIES 5
 #define configMAX_TASK_NAME_LEN 16
 #define configUSE_16_BIT_TICKS 0

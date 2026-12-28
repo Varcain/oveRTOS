@@ -20,6 +20,7 @@ bool ove_is_in_isr(void)
 }
 
 unsigned i2c_hal_calls;
+bool i2c_pending_tx;
 uint16_t i2c_hal_address, i2c_hal_sizes[2];
 uint32_t i2c_hal_frames[2];
 static HAL_StatusTypeDef record(I2C_HandleTypeDef *handle, uint16_t address, uint16_t size,
@@ -32,6 +33,8 @@ static HAL_StatusTypeDef record(I2C_HandleTypeDef *handle, uint16_t address, uin
 	}
 	i2c_hal_address = address;
 	handle->State = HAL_I2C_STATE_READY;
+	if (i2c_pending_tx && frame == I2C_FIRST_FRAME)
+		handle->State = HAL_I2C_STATE_BUSY_TX;
 	handle->ErrorCode = HAL_I2C_ERROR_NONE;
 	return HAL_OK;
 }

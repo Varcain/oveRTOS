@@ -24,6 +24,7 @@
 
 #include "ove/hal/hal_i2c.h"
 #include "ove_backend_common.h"
+#include "ove_ns_to_ticks.h"
 #include "stm32f7_init.h"
 #include "stm32f7xx_hal.h"
 #include "FreeRTOS.h"
@@ -297,9 +298,12 @@ static int i2c_write_then_read(struct ove_i2c *i2c, uint16_t addr, const void *t
 {
 	I2C_HandleTypeDef *h = &i2c->hal_handle;
 	TimeOut_t start;
-	TickType_t ticks = ove_timeout_is_forever(timeout_ns)
-				   ? portMAX_DELAY
-				   : pdMS_TO_TICKS(stm32f7_ns_to_hal_ms(timeout_ns));
+	TickType_t ticks = portMAX_DELAY;
+	if (!ove_timeout_is_forever(timeout_ns)) {
+		/* Preserve HAL whole milliseconds before rounding up to ticks. */
+		uint64_t ms = stm32f7_ns_to_hal_ms(timeout_ns);
+		ticks = ove_ns_to_ticks(ms * 1000000u);
+	}
 
 	if (!scheduler_running())
 		return OVE_ERR_NOT_SUPPORTED; /* its interrupts are masked until then */

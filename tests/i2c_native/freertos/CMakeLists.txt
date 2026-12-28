@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.14)
 project(ove_i2c_stm32_counts C ASM)
+set(OVE_TEST_TICK_HZ 1000 CACHE STRING "FreeRTOS tick rate in Hz")
 get_filename_component(OVE_ROOT "../../.." ABSOLUTE)
 set(port "${FREERTOS_PATH}/portable/GCC/ARM_CM7/r0p1")
 set(hal "${STM32_CUBE_PATH}/Drivers/STM32F7xx_HAL_Driver")
@@ -25,8 +26,10 @@ foreach(target ove_test_i2c_stm32 i2c_front)
         ${OVE_ROOT}/drivers/freertos/stm32f7 ${hal}/Inc
         ${STM32_CUBE_PATH}/Drivers/CMSIS/Device/ST/STM32F7xx/Include
         ${STM32_CUBE_PATH}/Drivers/CMSIS/Include ${OVE_ROOT}/tests)
-    target_compile_definitions(${target} PRIVATE STM32F746xx=1 OVE_ARM=1)
+    target_compile_definitions(${target} PRIVATE STM32F746xx=1 OVE_ARM=1
+        OVE_TEST_TICK_HZ=${OVE_TEST_TICK_HZ})
     target_compile_options(${target} PRIVATE -Os -ffunction-sections -fdata-sections)
 endforeach()
 target_link_options(ove_test_i2c_stm32 PRIVATE -Wl,--gc-sections
+    -Wl,--wrap=xTaskCheckForTimeOut
     -T${OVE_ROOT}/boards/qemu-mps2-an500/freertos/mps2_an500.ld)
