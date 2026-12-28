@@ -31,6 +31,7 @@ pub const Config = struct {
     client_id: [:0]const u8,
     username: ?[:0]const u8 = null,
     password: ?[:0]const u8 = null,
+    /// Keep-alive in seconds. Zero selects 60.
     keep_alive_s: u16 = 30,
     use_tls: bool = false,
 };
@@ -173,7 +174,14 @@ const HeapClient = struct {
         try err.fromCode(c.ove_mqtt_unsubscribe(self.handle, topic.ptr));
     }
 
-    /// Call periodically. Drain complete buffered packets or read once and drain
+    /// Call regularly. Each completed send restarts the keep-alive interval.
+    /// The client sends PINGREQ when due, even during ACK waits. A failed
+    /// ping closes the transport and returns the send error. The client
+    /// does not check for missing PINGRESP. Idle polls succeed. Receive
+    /// waits end by the next ping, subject to socket timing resolution.
+    /// Pings do not extend ACK budgets. Sends and callbacks can take longer.
+    ///
+    /// Drain complete buffered packets or read once and drain
     /// the resulting batch. Partial packets survive timeouts. ACK waits retain
     /// bytes after the reply. During either operation a malformed Remaining
     /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
@@ -286,7 +294,14 @@ const ZeroHeapClient = struct {
         try err.fromCode(c.ove_mqtt_unsubscribe(self.handle, topic.ptr));
     }
 
-    /// Call periodically. Drain complete buffered packets or read once and drain
+    /// Call regularly. Each completed send restarts the keep-alive interval.
+    /// The client sends PINGREQ when due, even during ACK waits. A failed
+    /// ping closes the transport and returns the send error. The client
+    /// does not check for missing PINGRESP. Idle polls succeed. Receive
+    /// waits end by the next ping, subject to socket timing resolution.
+    /// Pings do not extend ACK budgets. Sends and callbacks can take longer.
+    ///
+    /// Drain complete buffered packets or read once and drain
     /// the resulting batch. Partial packets survive timeouts. ACK waits retain
     /// bytes after the reply. During either operation a malformed Remaining
     /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the

@@ -90,7 +90,7 @@ pub struct Config<'a> {
     pub username: Option<&'a core::ffi::CStr>,
     /// Password for authentication (or `None`).
     pub password: Option<&'a core::ffi::CStr>,
-    /// Keep-alive interval in seconds.
+    /// Keep-alive in seconds. Zero selects 60.
     pub keep_alive_s: u16,
     /// Whether to use TLS for the connection.
     pub use_tls: bool,
@@ -428,7 +428,14 @@ impl ClientImpl<'_> {
 
     /// Process incoming packets and send keep-alive pings.
     ///
-    /// Call periodically. Drain complete buffered packets or read once and drain
+    /// Call regularly. Each completed send restarts the keep-alive interval.
+    /// The client sends PINGREQ when due, even during ACK waits. A failed
+    /// ping closes the transport and returns the send error. The client
+    /// does not check for missing PINGRESP. Idle polls succeed. Receive
+    /// waits end by the next ping, subject to socket timing resolution.
+    /// Pings do not extend ACK budgets. Sends and callbacks can take longer.
+    ///
+    /// Drain complete buffered packets or read once and drain
     /// the resulting batch. Partial packets survive timeouts. ACK waits retain
     /// bytes after the reply. During either operation a malformed Remaining
     /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the

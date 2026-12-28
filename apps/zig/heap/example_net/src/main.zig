@@ -458,10 +458,10 @@ fn testMqtt() void {
     };
     passCase("mqtt_unsubscribe");
 
-    // Keepalive ping
-    testCase("mqtt_loop keepalive ping");
-    mqtt.pollOnce(100) catch {}; // best-effort keepalive
-    passCase("mqtt_loop keepalive");
+    // Short poll
+    testCase("mqtt_loop short poll");
+    mqtt.pollOnce(100) catch {};
+    passCase("mqtt_loop short poll");
 
     // Disconnect
     testCase("mqtt_disconnect");

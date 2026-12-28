@@ -460,6 +460,15 @@ PUBLISH matching one or more filters triggers at most one callback. A packet
 that starts after SUBSCRIBE can also match the pending filter before SUBACK.
 A later refusal cannot undo callbacks already delivered.
 
+Set `keep_alive_s` in seconds. Zero selects 60 seconds. Each completed
+send restarts the interval. The client sends PINGREQ when due, even during
+ACK waits. If the ping fails, the client closes the transport and returns
+the send error. It does not check for missing PINGRESP.
+
+Idle polls succeed. Even an indefinite receive wait ends by the next ping,
+subject to socket timing resolution. Pings do not extend ACK budgets.
+The timeout covers receiving only. Sends and callbacks can take longer.
+
 Call `ove_mqtt_loop` periodically. It drains complete buffered packets or
 reads once and drains the resulting batch. One call can invoke several
 callbacks. Partial packets survive timeouts. ACK waits keep bytes after

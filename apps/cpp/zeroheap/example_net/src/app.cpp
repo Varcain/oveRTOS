@@ -425,9 +425,9 @@ static void test_mqtt()
 		FAIL("mqtt_unsubscribe", static_cast<int>(r.error()));
 	}
 
-	TEST("mqtt_loop keepalive ping");
+	TEST("mqtt_loop short poll");
 	(void)mqtt_client.loop(100ms);
-	PASS("mqtt_loop keepalive");
+	PASS("mqtt_loop short poll");
 
 	TEST("mqtt_disconnect");
 	mqtt_client.disconnect();

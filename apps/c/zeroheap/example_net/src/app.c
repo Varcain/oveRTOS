@@ -453,15 +453,15 @@ static void test_mqtt(void)
 		FAIL("mqtt_unsubscribe", ret);
 	}
 
-	TEST("mqtt_loop keepalive ping");
+	TEST("mqtt_loop short poll");
 	ret = ove_mqtt_loop(g_mqtt, OVE_MS(100));
 	if (ret == OVE_OK) {
-		PASS("mqtt_loop keepalive");
+		PASS("mqtt_loop short poll");
 	} else if (ret == OVE_ERR_NET_CLOSED || ret == OVE_ERR_NET_RESET) {
 		OVE_LOG_WRN("  connection closed by broker (%d)", ret);
-		PASS("mqtt_loop keepalive (connection closed, acceptable)");
+		PASS("mqtt_loop short poll (connection closed, acceptable)");
 	} else {
-		FAIL("mqtt_loop keepalive", ret);
+		FAIL("mqtt_loop short poll", ret);
 	}
 
 	TEST("mqtt_disconnect");

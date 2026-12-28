@@ -3878,7 +3878,7 @@ pub struct ove_mqtt_config_t {
     pub username: *const core::ffi::c_char,
     #[doc = "< Password (may be NULL)."]
     pub password: *const core::ffi::c_char,
-    #[doc = "< Keep-alive interval in seconds."]
+    #[doc = "< Keep-alive in seconds. Zero selects 60."]
     pub keep_alive_s: u16,
     #[doc = "< Non-zero to use TLS."]
     pub use_tls: core::ffi::c_int,
@@ -3970,7 +3970,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Process incoming packets and send keep-alive pings.\n\n Call periodically. Drain complete buffered packets or read once and drain\n the resulting batch. Partial packets survive timeouts. ACK waits retain\n bytes after the reply. During either operation a malformed Remaining\n Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the\n transport and returns OVE_ERR_NOT_SUPPORTED.\n A truncated or empty topic, missing or zero QoS 1 packet ID or QoS\n above 1 has the same effect. The client sends PUBACK for inbound QoS 1\n before delivery, even without a callback or matching filter. A failed\n PUBACK closes the transport and returns the send error without delivery.\n\n @param[in] client     MQTT client handle.\n @param[in] timeout_ns Maximum time to wait for incoming data.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Process incoming packets and send keep-alive pings.\n\n Call regularly. Each completed send restarts the keep-alive interval.\n The client sends PINGREQ when due, even during ACK waits. A failed\n ping closes the transport and returns the send error. The client\n does not check for missing PINGRESP. Idle polls succeed. Receive\n waits end by the next ping, subject to socket timing resolution.\n Pings do not extend ACK budgets. Sends and callbacks can take longer.\n\n Drain complete buffered packets or read once and drain\n the resulting batch. Partial packets survive timeouts. ACK waits retain\n bytes after the reply. During either operation a malformed Remaining\n Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the\n transport and returns OVE_ERR_NOT_SUPPORTED.\n A truncated or empty topic, missing or zero QoS 1 packet ID or QoS\n above 1 has the same effect. The client sends PUBACK for inbound QoS 1\n before delivery, even without a callback or matching filter. A failed\n PUBACK closes the transport and returns the send error without delivery.\n\n @param[in] client     MQTT client handle.\n @param[in] timeout_ns Maximum time to wait for incoming data.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_loop(client: ove_mqtt_client_t, timeout_ns: u64) -> core::ffi::c_int;
 }
 unsafe extern "C" {

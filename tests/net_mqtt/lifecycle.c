@@ -27,7 +27,8 @@ enum failure_stage {
 	FAIL_REFUSED,
 	FAIL_ZERO_SEND,
 	FAIL_PARTIAL_SEND,
-	FAIL_PUBACK_TIMEOUT
+	FAIL_PUBACK_TIMEOUT,
+	FAIL_PING_TIMEOUT
 };
 
 struct allocation {
@@ -55,6 +56,9 @@ static struct {
 	uint64_t now;
 	uint64_t read_cost;
 	uint64_t waits[16];
+	unsigned int timeout_mask;
+	unsigned int early_mask;
+	uint64_t early_shortfall;
 	unsigned int live_sockets;
 	unsigned int live_sessions;
 	unsigned int bad_cleanup;
@@ -205,6 +209,8 @@ static int scripted_send(const void *data, size_t size, size_t *sent)
 	++probe.io_calls;
 	++probe.send_calls;
 	*sent = 0;
+	if (probe.failure == FAIL_PING_TIMEOUT && size && *(const uint8_t *)data == 0xc0)
+		return OVE_ERR_TIMEOUT;
 	if (probe.failure == FAIL_PUBACK_TIMEOUT && size && *(const uint8_t *)data == 0x40)
 		return OVE_ERR_TIMEOUT;
 	if (probe.failure == FAIL_SEND ||
@@ -235,6 +241,11 @@ static int scripted_recv(void *data, size_t size, size_t *received)
 	++probe.io_calls;
 	++probe.recv_calls;
 	*received = 0;
+	if (probe.timeout_mask & 1u) {
+		probe.timeout_mask >>= 1;
+		return OVE_ERR_TIMEOUT;
+	}
+	probe.timeout_mask >>= 1;
 	if (probe.failure == FAIL_RECV)
 		return OVE_ERR_NET_RESET;
 	assert_true(size > 0);
@@ -264,10 +275,19 @@ int ove_socket_recv(ove_socket_t sock, void *data, size_t size, size_t *received
 {
 	if (probe.recv_calls < sizeof(probe.waits) / sizeof(probe.waits[0]))
 		probe.waits[probe.recv_calls] = timeout;
-	probe.now += probe.read_cost;
 	if (!sock || sock->fd < 0)
 		++probe.bad_cleanup;
-	return scripted_recv(data, size, received);
+	int ret = scripted_recv(data, size, received);
+	if (ret == OVE_ERR_TIMEOUT) {
+		uint64_t step = timeout;
+		if ((probe.early_mask & 1u) && step > probe.early_shortfall)
+			step -= probe.early_shortfall;
+		probe.early_mask >>= 1;
+		probe.now += step;
+	} else {
+		probe.now += probe.read_cost;
+	}
+	return ret;
 }
 
 #ifdef CONFIG_OVE_NET_TLS
@@ -785,6 +805,222 @@ static ove_mqtt_client_t plain_client(ove_mqtt_client_storage_t *storage)
 	cfg.use_tls = 0;
 	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
 	return c;
+}
+
+static void test_keepalive_idle(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	uint64_t base = (1ULL << 32) - OVE_SEC(1);
+	probe.now = base;
+	probe.read_cost = OVE_SEC(1);
+	ove_mqtt_client_t c = connected_client(&storage);
+	assert_int_equal(c->last_tx_ns_hi, 0);
+	assert_int_equal(c->last_tx_ns_lo, (uint32_t)base);
+	probe.sent_size = 0;
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, 0));
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(50)));
+	assert_int_equal(probe.sent_size, 0);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_WAIT_FOREVER));
+	assert_int_equal(probe.waits[3], OVE_MS(58950));
+	assert_int_equal(probe.now, base + OVE_SEC(60));
+	assert_int_equal(c->last_tx_ns_hi, (uint32_t)((base + OVE_SEC(60)) >> 32));
+	assert_int_equal(c->last_tx_ns_lo, (uint32_t)(base + OVE_SEC(60)));
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_SEC(90)));
+	assert_int_equal(probe.waits[4], OVE_SEC(60));
+	assert_int_equal(probe.now, base + OVE_SEC(120));
+	assert_int_equal(probe.sent_size, 4);
+	assert_memory_equal(probe.sent, ((uint8_t[]){0xc0, 0, 0xc0, 0}), 4);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_keepalive_traffic(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	probe.now = OVE_SEC(30);
+	OVE_TEST_ASSERT_OK(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS0));
+	reply((uint8_t[]){0x30, 3, 0, 1, 't', 0x30, 3, 0, 1, 't'}, 10);
+	probe.read_limit = 5;
+	probe.read_cost = OVE_SEC(30);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_WAIT_FOREVER));
+	assert_int_equal(probe.waits[1], OVE_SEC(60));
+	assert_int_equal(probe.sent_size, 0);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_WAIT_FOREVER));
+	assert_int_equal(probe.waits[2], OVE_SEC(30));
+	assert_int_equal(probe.sent_size, 2);
+	assert_memory_equal(probe.sent, ((uint8_t[]){0xc0, 0}), 2);
+	probe.read_limit = 0;
+	reply((uint8_t[]){0x32, 5, 0, 1, 't', 0, 1}, 7);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_WAIT_FOREVER));
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_WAIT_FOREVER));
+	assert_int_equal(probe.waits[4], OVE_SEC(60));
+	assert_memory_equal(probe.sent, ((uint8_t[]){0x40, 2, 0, 1, 0xc0, 0}), 6);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_keepalive_failure(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	probe.now = OVE_SEC(60);
+	probe.failure = FAIL_PING_TIMEOUT;
+	assert_int_equal(ove_mqtt_loop(c, 0), OVE_ERR_TIMEOUT);
+	assert_true(!c->connected && !c->sock && !c->tls);
+	probe.recv_calls = 0;
+	probe.failure = FAIL_NONE;
+	ove_mqtt_config_t cfg = config();
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	probe.failure = FAIL_SEND;
+	assert_int_equal(ove_mqtt_loop(c, OVE_SEC(90)), OVE_ERR_NET_RESET);
+	assert_int_equal(probe.waits[1], OVE_SEC(60));
+	assert_true(!c->connected && !c->sock && !c->tls);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_keepalive_suback(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = NULL;
+	OVE_TEST_ASSERT_OK(ove_mqtt_client_init(&c, &storage));
+	ove_mqtt_config_t cfg = config();
+	cfg.keep_alive_s = 2;
+	int calls = 0;
+	cfg.on_message = original_callback;
+	cfg.user_data = &calls;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	reply((uint8_t[]){0xd0, 0, 0xd0, 0, 0x30, 4, 0, 1, 't', 'v', 0x90, 3, 0, 1, 0}, 15);
+	probe.timeout_mask = 5; /* First and third receives time out before PINGRESP. */
+	probe.read_limit = 2;
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0));
+	assert_int_equal(probe.waits[1], OVE_SEC(2));
+	assert_int_equal(probe.waits[3], OVE_SEC(2));
+	assert_int_equal(probe.waits[5], OVE_SEC(1));
+	assert_int_equal(probe.sent_size, 12);
+	assert_memory_equal(probe.sent + 8, ((uint8_t[]){0xc0, 0, 0xc0, 0}), 4);
+	assert_int_equal(calls, 1);
+	assert_string_equal(c->sub_filters[0], "t");
+	unsigned int before = probe.recv_calls;
+	assert_int_equal(ove_mqtt_subscribe(c, "s", OVE_MQTT_QOS0), OVE_ERR_TIMEOUT);
+	assert_int_equal(probe.recv_calls, before + 3);
+	assert_int_equal(probe.waits[before + 2], OVE_SEC(1));
+	assert_int_equal(probe.sent_size, 24);
+	assert_memory_equal(probe.sent + 20, ((uint8_t[]){0xc0, 0, 0xc0, 0}), 4);
+	assert_int_equal(probe.now, OVE_SEC(9));
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void disconnected_callback(const char *topic, size_t tlen, const void *payload, size_t plen,
+				  void *data);
+
+static void test_keepalive_edges(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = NULL;
+	OVE_TEST_ASSERT_OK(ove_mqtt_client_init(&c, &storage));
+	ove_mqtt_config_t cfg = config();
+	cfg.keep_alive_s = 2;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	probe.sent_size = 0;
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_SEC(2)));
+	assert_int_equal(probe.recv_calls, 2);
+	assert_int_equal(probe.waits[1], OVE_SEC(2));
+	assert_int_equal(probe.now, OVE_SEC(2));
+	assert_int_equal(probe.sent_size, 2);
+	assert_memory_equal(probe.sent, ((uint8_t[]){0xc0, 0}), 2);
+	probe.sent_size = 0;
+	assert_int_equal(ove_mqtt_unsubscribe(c, "t"), OVE_ERR_TIMEOUT);
+	assert_int_equal(probe.recv_calls, 3);
+	assert_int_equal(probe.waits[2], OVE_SEC(2));
+	assert_int_equal(probe.now, OVE_SEC(4));
+	assert_int_equal(probe.sent_size, 9);
+	assert_memory_equal(probe.sent + 7, ((uint8_t[]){0xc0, 0}), 2);
+	int calls = 0;
+	c->on_message = original_callback;
+	c->user_data = &calls;
+	reply((uint8_t[]){0x40, 2, 0, 2, 0x30, 4, 0, 1, 't', 'v'}, 10);
+	OVE_TEST_ASSERT_OK(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1));
+	probe.now += OVE_SEC(2);
+	probe.sent_size = 0;
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_SEC(10)));
+	assert_int_equal(calls, 1);
+	assert_int_equal(probe.recv_calls, 4);
+	assert_int_equal(probe.sent_size, 2);
+	assert_memory_equal(probe.sent, ((uint8_t[]){0xc0, 0}), 2);
+	c->on_message = disconnected_callback;
+	c->user_data = c;
+	probe.callback_count = 0;
+	probe.read_cost = OVE_SEC(2);
+	reply((uint8_t[]){0x30, 4, 0, 1, 't', 'v'}, 6);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_WAIT_FOREVER));
+	assert_int_equal(probe.callback_count, 1);
+	assert_int_equal(probe.recv_calls, 5);
+	assert_int_equal(probe.sent_size, 2);
+	assert_memory_equal(probe.sent, ((uint8_t[]){0xe0, 0}), 2);
+	assert_true(!c->connected && !c->sock && !c->tls);
+	probe.recv_calls = 0;
+	probe.read_cost = 0;
+	cfg.on_message = disconnected_callback;
+	cfg.user_data = c;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	probe.callback_count = 0;
+	probe.read_cost = OVE_SEC(2);
+	reply((uint8_t[]){0x30, 4, 0, 1, 't', 'v', 0x90, 3, 0, 1, 0}, 11);
+	assert_int_equal(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0), OVE_ERR_NET_CLOSED);
+	assert_int_equal(probe.callback_count, 1);
+	assert_int_equal(probe.recv_calls, 2);
+	assert_int_equal(probe.sent_size, 10);
+	assert_memory_equal(probe.sent + 8, ((uint8_t[]){0xe0, 0}), 2);
+	assert_true(!c->connected && !c->sock && !c->tls && !c->sub_count);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_keepalive_early_wake(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = NULL;
+	OVE_TEST_ASSERT_OK(ove_mqtt_client_init(&c, &storage));
+	ove_mqtt_config_t cfg = config();
+	cfg.keep_alive_s = 2;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	reply((uint8_t[]){0x90, 3, 0, 1, 0}, 5);
+	probe.timeout_mask = 3;
+	probe.early_mask = 1;
+	probe.early_shortfall = OVE_US(500);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0));
+	assert_int_equal(probe.recv_calls, 4);
+	assert_int_equal(probe.waits[1], OVE_SEC(2));
+	assert_int_equal(probe.waits[2], OVE_US(500));
+	assert_int_equal(probe.waits[3], OVE_SEC(2));
+	assert_int_equal(probe.now, OVE_SEC(2));
+	assert_int_equal(probe.sent_size, 10);
+	assert_memory_equal(probe.sent + 8, ((uint8_t[]){0xc0, 0}), 2);
+	assert_string_equal(c->sub_filters[0], "t");
+	probe.sent_size = 0;
+	probe.early_mask = 1;
+	probe.early_shortfall = OVE_US(500);
+	assert_int_equal(ove_mqtt_subscribe(c, "s", OVE_MQTT_QOS0), OVE_ERR_TIMEOUT);
+	assert_int_equal(probe.recv_calls, 8);
+	assert_int_equal(probe.waits[4], OVE_SEC(2));
+	assert_int_equal(probe.waits[5], OVE_US(500));
+	assert_int_equal(probe.waits[6], OVE_SEC(2));
+	assert_int_equal(probe.waits[7], OVE_SEC(1));
+	assert_int_equal(probe.now, OVE_SEC(7));
+	assert_int_equal(probe.sent_size, 12);
+	assert_memory_equal(probe.sent + 8, ((uint8_t[]){0xc0, 0, 0xc0, 0}), 4);
+	assert_int_equal(c->sub_count, 1);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
 }
 
 static void test_connack_budget(void **state)
@@ -1364,6 +1600,12 @@ int main(int argc, char **argv)
 		cmocka_unit_test_setup_teardown(test_partial_buffer_allocation, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_failure_stage_recovery, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_stale_acks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_keepalive_idle, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_keepalive_traffic, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_keepalive_failure, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_keepalive_suback, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_keepalive_edges, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_keepalive_early_wake, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_connack_budget, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_puback_budget, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_unsuback_budget_exhausted, setup, teardown),

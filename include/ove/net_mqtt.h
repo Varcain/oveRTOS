@@ -72,7 +72,7 @@ typedef struct {
 	const char *client_id; /**< Client identifier. */
 	const char *username;  /**< Username (may be NULL). */
 	const char *password;  /**< Password (may be NULL). */
-	uint16_t keep_alive_s; /**< Keep-alive interval in seconds. */
+	uint16_t keep_alive_s; /**< Keep-alive in seconds. Zero selects 60. */
 	int use_tls;	       /**< Non-zero to use TLS. */
 	const unsigned char
 		*tls_ca_cert;	/**< PEM/DER CA cert used when @c use_tls is set (may be NULL). */
@@ -203,7 +203,14 @@ OVE_NODISCARD int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *top
 /**
  * @brief Process incoming packets and send keep-alive pings.
  *
- * Call periodically. Drain complete buffered packets or read once and drain
+ * Call regularly. Each completed send restarts the keep-alive interval.
+ * The client sends PINGREQ when due, even during ACK waits. A failed
+ * ping closes the transport and returns the send error. The client
+ * does not check for missing PINGRESP. Idle polls succeed. Receive
+ * waits end by the next ping, subject to socket timing resolution.
+ * Pings do not extend ACK budgets. Sends and callbacks can take longer.
+ *
+ * Drain complete buffered packets or read once and drain
  * the resulting batch. Partial packets survive timeouts. ACK waits retain
  * bytes after the reply. During either operation a malformed Remaining
  * Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the

@@ -324,6 +324,9 @@ struct ove_mqtt_client {
 	uint8_t _rx_buf[CONFIG_OVE_NET_MQTT_RX_BUF];
 	uint8_t _tx_buf[CONFIG_OVE_NET_MQTT_TX_BUF];
 #endif
+	/* Split 64-bit steady timestamp to keep 4-byte alignment on 32-bit allocators. */
+	uint32_t last_tx_ns_lo;
+	uint32_t last_tx_ns_hi;
 	uint16_t keep_alive_s;
 	uint16_t pkt_id;
 	int connected;

@@ -446,10 +446,10 @@ static void test_mqtt()
 		FAIL("mqtt_unsubscribe", static_cast<int>(r.error()));
 	}
 
-	/* Keepalive ping */
-	TEST("mqtt_loop keepalive ping");
+	/* Short poll */
+	TEST("mqtt_loop short poll");
 	(void)mqtt.loop(100ms);
-	PASS("mqtt_loop keepalive");
+	PASS("mqtt_loop short poll");
 
 	/* Disconnect */
 	TEST("mqtt_disconnect");

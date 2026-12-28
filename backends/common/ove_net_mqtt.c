@@ -41,6 +41,17 @@
 
 /* ---------- I/O helpers ---------- */
 
+static uint64_t mqtt_last_tx_ns(const struct ove_mqtt_client *c)
+{
+	return ((uint64_t)c->last_tx_ns_hi << 32) | c->last_tx_ns_lo;
+}
+
+static void mqtt_set_last_tx_ns(struct ove_mqtt_client *c, uint64_t ns)
+{
+	c->last_tx_ns_lo = (uint32_t)ns;
+	c->last_tx_ns_hi = (uint32_t)(ns >> 32);
+}
+
 /* Sends the whole packet: a TLS record (4 KB, see ove_mbedtls_config.h) or
  * a socket can take less than asked. */
 static int mqtt_send(struct ove_mqtt_client *c, const void *data, size_t len)
@@ -62,18 +73,36 @@ static int mqtt_send(struct ove_mqtt_client *c, const void *data, size_t len)
 		p += sent;
 		len -= sent;
 	}
+	mqtt_set_last_tx_ns(c, ove_time_now_steady_ns());
 	return OVE_OK;
 }
 
-static int mqtt_recv(struct ove_mqtt_client *c, void *buf, size_t len, size_t *received,
-		     uint64_t timeout_ns, const uint64_t *ack_start)
+static uint64_t mqtt_until_ping(struct ove_mqtt_client *c, uint64_t now)
 {
-	/* All reads for one ACK share its budget. Loop polls pass their timeout through. */
+	uint64_t interval = OVE_SEC(c->keep_alive_s);
+	uint64_t elapsed = now - mqtt_last_tx_ns(c);
+	return elapsed < interval ? interval - elapsed : 0;
+}
+
+static int mqtt_recv(struct ove_mqtt_client *c, void *buf, size_t len, size_t *received,
+		     uint64_t timeout_ns, const uint64_t *ack_start, int *capped)
+{
+	if (capped)
+		*capped = 0;
+	uint64_t now = ove_time_now_steady_ns();
 	if (ack_start) {
-		uint64_t elapsed = ove_time_now_steady_ns() - *ack_start;
+		uint64_t elapsed = now - *ack_start;
 		if (elapsed >= timeout_ns)
 			return OVE_ERR_TIMEOUT;
 		timeout_ns -= elapsed;
+	}
+	if (c->connected) {
+		uint64_t until_ping = mqtt_until_ping(c, now);
+		if (until_ping < timeout_ns) {
+			timeout_ns = until_ping;
+			if (capped)
+				*capped = 1;
+		}
 	}
 #ifdef CONFIG_OVE_NET_TLS
 	if (c->tls)
@@ -218,6 +247,15 @@ static int dispatch_publish(struct ove_mqtt_client *c, const uint8_t *pkt, size_
 
 static void mqtt_release_transport(struct ove_mqtt_client *c);
 
+static int mqtt_ping(struct ove_mqtt_client *c)
+{
+	const uint8_t ping[] = {MQTT_PINGREQ, 0};
+	int ret = mqtt_send(c, ping, sizeof(ping));
+	if (ret != OVE_OK)
+		mqtt_release_transport(c);
+	return ret;
+}
+
 static int mqtt_consume(struct ove_mqtt_client *c, size_t count, int result)
 {
 	c->rx_used -= count;
@@ -262,9 +300,12 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 					return mqtt_consume(c, offset, OVE_ERR_NOT_SUPPORTED);
 				if (get_u16(pkt + 2) == id) {
 					int refused = pkt_type == MQTT_SUBACK && pkt[4] > qos;
-					return mqtt_consume(c, offset,
-							    refused ? OVE_ERR_NOT_SUPPORTED
-								    : OVE_OK);
+					mqtt_consume(c, offset, OVE_OK);
+					if (refused)
+						return OVE_ERR_NOT_SUPPORTED;
+					if (!mqtt_until_ping(c, ove_time_now_steady_ns()))
+						return mqtt_ping(c);
+					return OVE_OK;
 				}
 			}
 
@@ -282,14 +323,39 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 
 		mqtt_consume(c, offset, OVE_OK);
 		stale = stale > offset ? stale - offset : 0;
+		if (!mqtt_until_ping(c, ove_time_now_steady_ns())) {
+			int ret = mqtt_ping(c);
+			if (ret != OVE_OK)
+				return ret;
+			if (!expected_type)
+				timeout_ns = 0;
+		}
 		if (!expected_type && (offset || received))
 			return OVE_OK;
 		size_t got = 0;
+		int capped = 0;
 		int ret = mqtt_recv(c, c->rx_buf + c->rx_used, c->rx_size - c->rx_used, &got,
-				    timeout_ns, expected_type ? &start : NULL);
+				    timeout_ns, expected_type ? &start : NULL, &capped);
+		if (ret == OVE_ERR_TIMEOUT) {
+			uint64_t now = ove_time_now_steady_ns();
+			if (!mqtt_until_ping(c, now)) {
+				ret = mqtt_ping(c);
+				if (ret != OVE_OK || !expected_type)
+					return ret;
+				if (ove_time_now_steady_ns() - start >= timeout_ns)
+					return OVE_ERR_TIMEOUT;
+				/* Resume the ACK wait with its original start time. */
+				continue;
+			}
+			if (!expected_type)
+				return OVE_OK;
+			if (capped && now - start < timeout_ns)
+				continue;
+			return OVE_ERR_TIMEOUT;
+		}
 #ifdef CONFIG_OVE_NET_TLS
 		/* Only a receive timeout leaves the TLS read resumable after an error. */
-		if (c->tls && ret != OVE_OK && ret != OVE_ERR_TIMEOUT)
+		if (c->tls && ret != OVE_OK)
 			mqtt_release_transport(c);
 #endif
 		if (ret != OVE_OK)
@@ -513,7 +579,7 @@ int ove_mqtt_connect(ove_mqtt_client_t client, const ove_mqtt_config_t *cfg)
 	for (size_t used = 0; used < sizeof(accepted);) {
 		size_t got = 0;
 		ret = mqtt_recv(c, c->rx_buf + used, sizeof(accepted) - used, &got, OVE_MS(10000),
-				&start);
+				&start, NULL);
 		if (used && ret == OVE_ERR_TIMEOUT)
 			ret = OVE_ERR_NOT_SUPPORTED;
 		if (ret != OVE_OK)
@@ -738,13 +804,5 @@ int ove_mqtt_loop(ove_mqtt_client_t client, uint64_t timeout_ns)
 {
 	if (!client || !client->connected)
 		return OVE_ERR_INVALID_PARAM;
-	struct ove_mqtt_client *c = client;
-
-	int ret = mqtt_wait_for(c, 0, 0, OVE_MQTT_QOS0, timeout_ns, NULL);
-	if (ret == OVE_ERR_TIMEOUT && c->connected) {
-		/* Send PINGREQ on timeout (keepalive) */
-		uint8_t ping[2] = {MQTT_PINGREQ, 0x00};
-		return mqtt_send(c, ping, 2);
-	}
-	return ret;
+	return mqtt_wait_for(client, 0, 0, OVE_MQTT_QOS0, timeout_ns, NULL);
 }

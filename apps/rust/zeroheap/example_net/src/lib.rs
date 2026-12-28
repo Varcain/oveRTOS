@@ -517,9 +517,9 @@ fn test_mqtt() {
         Err(e) => fail("mqtt_unsubscribe", err_code(e)),
     }
 
-    test("mqtt_loop keepalive ping");
+    test("mqtt_loop short poll");
     let _ = mqtt.poll(core::time::Duration::from_millis(100));
-    pass("mqtt_loop keepalive");
+    pass("mqtt_loop short poll");
 
     test("mqtt_disconnect");
     mqtt.disconnect();

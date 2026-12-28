@@ -557,10 +557,10 @@ fn test_mqtt() {
         Err(e) => fail("mqtt_unsubscribe", err_code(e)),
     }
 
-    // Keepalive ping
-    test("mqtt_loop keepalive ping");
+    // Short poll
+    test("mqtt_loop short poll");
     let _ = mqtt.poll(core::time::Duration::from_millis(100));
-    pass("mqtt_loop keepalive");
+    pass("mqtt_loop short poll");
 
     // Disconnect
     test("mqtt_disconnect");

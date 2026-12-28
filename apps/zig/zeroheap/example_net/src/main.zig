@@ -448,9 +448,9 @@ fn testMqtt() void {
     };
     passCase("mqtt_unsubscribe");
 
-    testCase("mqtt_loop keepalive ping");
+    testCase("mqtt_loop short poll");
     mqtt.pollOnce(100) catch {};
-    passCase("mqtt_loop keepalive");
+    passCase("mqtt_loop short poll");
 
     testCase("mqtt_disconnect");
     mqtt.disconnect();
