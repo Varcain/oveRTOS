@@ -14,11 +14,18 @@ struct k_msgq {
 	uintptr_t opaque;
 	uint32_t max_msgs;
 };
+struct k_obj_core {
+	struct k_obj_core *next;
+	bool linked;
+};
 struct k_timer {
-	uintptr_t opaque;
+	void (*expiry)(struct k_timer *);
+#ifdef CONFIG_OBJ_CORE_TIMER
+	struct k_obj_core obj_core;
+#endif
 };
 struct k_work {
-	uintptr_t opaque;
+	void (*handler)(struct k_work *);
 };
 struct k_spinlock {
 	uintptr_t opaque;
@@ -35,10 +42,6 @@ struct k_work_q {
 	uintptr_t opaque;
 };
 typedef uint8_t k_thread_stack_t;
-struct k_obj_core {
-	struct k_obj_core *next;
-	bool linked;
-};
 struct k_mutex {
 	struct k_thread *owner;
 	unsigned lock_count;
@@ -60,6 +63,9 @@ struct k_condvar {
 	struct k_obj_core obj_core;
 #endif
 };
+struct k_work_sync {
+	struct k_sem sem;
+};
 typedef struct {
 	int64_t ticks;
 } k_timeout_t;
@@ -77,6 +83,7 @@ int k_condvar_wait(struct k_condvar *, struct k_mutex *, k_timeout_t);
 int k_condvar_signal(struct k_condvar *);
 int k_condvar_broadcast(struct k_condvar *);
 void k_obj_core_unlink(struct k_obj_core *);
+bool k_work_cancel_sync(struct k_work *, struct k_work_sync *);
 void *k_malloc(size_t);
 void k_free(void *);
 bool k_is_in_isr(void);

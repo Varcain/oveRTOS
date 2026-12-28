@@ -145,9 +145,10 @@ bool ove_is_in_isr(void);
  * only PRODUCER while the scheduler is suspended.
  *
  * Returns zero in an ISR, in unprivileged code and outside the supported
- * domains (privileged Cortex-M3/M4/M7, Zephyr native_sim, single-core NuttX
- * flat sim and the host test backend), so also on FreeRTOS multicore, NuttX SMP
- * and FreeRTOS unless both INCLUDE_xTaskGetSchedulerState and
+ * domains (privileged ARMv7-M/ARMv7E-M/ARMv8-M Mainline, e.g.
+ * Cortex-M3/M4/M7/M33, Zephyr native_sim, single-core NuttX flat sim and the
+ * host test backend), so also on FreeRTOS multicore, NuttX SMP and FreeRTOS
+ * unless both INCLUDE_xTaskGetSchedulerState and
  * INCLUDE_xTaskGetIdleTaskHandle are 1. Inside a critical section on the host
  * test backend, only PRODUCER is set.
  *

@@ -158,6 +158,9 @@ znative = [
 ]
 add("z-arm-up", "zephyr", za, zarm)
 add("z-arm-up-timer", "zephyr", timer_only(za), zarm)
+za8m = {"CONFIG_OVE_SYNC": 1, "CONFIG_MULTITHREADING": 1, "__ARM_ARCH_8M_MAIN__": 1}
+add("z-arm8m-up", "zephyr", za8m, zarm)
+add("z-arm8m-up-timer", "zephyr", timer_only(za8m), zarm)
 zb = {
     "CONFIG_OVE_SYNC": 1,
     "CONFIG_OVE_ASYNC": 1,

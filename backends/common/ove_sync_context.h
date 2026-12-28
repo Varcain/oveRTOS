@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 /* These are the Cortex-M architectures used by the supported ARM ports. */
-#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__)
+#if defined(__ARM_ARCH_7M__) || defined(__ARM_ARCH_7EM__) || defined(__ARM_ARCH_8M_MAIN__)
 #define OVE_SYNC_CORTEX_M 1
 
 static inline bool ove_sync_privileged(void)

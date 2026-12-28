@@ -494,10 +494,12 @@ native contracts.
   and destroys the underlying timer. `reset()` restarts the period from now.
 - Dropping or deinitialising the handle waits for a callback that is running,
   so none of the three may do it from the timer's own callback.
-- On FreeRTOS and host POSIX, C++ destruction and move replacement, Rust
-  `Drop` and Zig `deinit` require a thread allowed to block, outside the
-  FreeRTOS timer service task and all host timer callbacks. Refusal or
-  unrecoverable cleanup failure traps even in release builds.
+- On FreeRTOS, Zephyr and host POSIX, C++ destruction and move replacement,
+  Rust `Drop` and Zig `deinit` require a thread allowed to block, outside the
+  FreeRTOS timer service task, all host timer callbacks and the timer's own
+  running Zephyr system work-queue callback (retiring an unrelated timer from
+  Zephyr's system worker or draining from an external thread remains allowed).
+  Refusal or unrecoverable cleanup failure traps even in release builds.
 - Rust's `Timer::create` ignores `TimerStorage` in heap mode. In zero-heap
   mode, a second claim returns `Error::Busy` until deinitialisation completes,
   even after stop or one-shot expiry. Forgetting the timer keeps the claim
