@@ -46,6 +46,10 @@
 #if defined(CONFIG_OVE_RTOS_NUTTX) && defined(CONFIG_OVE_ZERO_HEAP)
 
 #include <nuttx/mm/mm.h>
+#include <nuttx/mutex.h>
+
+#include <assert.h>
+#include <errno.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -60,21 +64,24 @@
 static uint8_t g_zh_reserved_buf[CONFIG_OVE_NUTTX_ZH_RESERVED_HEAP] __attribute__((aligned(8)));
 static struct mm_heap_s *g_zh_reserved_heap;
 
-/* Force the linker to pull this .obj from libapps_ove_app.a even though
- * the weak fallbacks in backends/common/ove_heap_lock.c.obj already
- * satisfy the post_*_ references when that obj is linked first (for
- * __wrap_malloc). Referenced from nuttx_heap_lock.c, which is pulled
- * in unconditionally via --wrap=kmm_malloc. Without the anchor the
- * archive scanner sees no undefined symbol pointing here and skips us,
- * leaving the weak NULL stubs active. */
-const char ove_zh_reserved_heap_link_anchor_;
+void ove_zh_reserved_heap_prepare_(void);
 
-static void zh_reserved_heap_init(void)
+/* Serialize lock callers before the atomic lock flag publishes the heap.
+ * Test unlocks leave it live because outstanding blocks still belong here. */
+void ove_zh_reserved_heap_prepare_(void)
 {
+	static mutex_t lock = NXMUTEX_INITIALIZER;
+	int ret;
+	do {
+		ret = nxmutex_lock(&lock);
+	} while (ret == -EINTR);
+	VERIFY(ret);
+
 	if (g_zh_reserved_heap == NULL) {
 		g_zh_reserved_heap = mm_initialize("ove_zh_reserved", g_zh_reserved_buf,
 						   sizeof(g_zh_reserved_buf));
 	}
+	VERIFY(nxmutex_unlock(&lock));
 }
 
 static int in_reserved(const void *p)
@@ -92,26 +99,21 @@ int ove_heap_lock_post_owns_(const void *p)
 
 void *ove_heap_lock_post_alloc_(size_t n)
 {
-	zh_reserved_heap_init();
 	return mm_malloc(g_zh_reserved_heap, n);
 }
 
 void *ove_heap_lock_post_zalloc_(size_t n)
 {
-	zh_reserved_heap_init();
 	return mm_zalloc(g_zh_reserved_heap, n);
 }
 
 void *ove_heap_lock_post_calloc_(size_t nmemb, size_t n)
 {
-	zh_reserved_heap_init();
 	return mm_calloc(g_zh_reserved_heap, nmemb, n);
 }
 
 void *ove_heap_lock_post_realloc_(void *p, size_t n)
 {
-	zh_reserved_heap_init();
-
 	/* realloc(NULL, n) == malloc(n); realloc within reserved is the
 	 * common path. A pointer allocated from the main heap before the
 	 * lock engaged moves into the reserved heap: copy the smaller of
@@ -132,7 +134,6 @@ void *ove_heap_lock_post_realloc_(void *p, size_t n)
 
 void *ove_heap_lock_post_memalign_(size_t alignment, size_t size)
 {
-	zh_reserved_heap_init();
 	return mm_memalign(g_zh_reserved_heap, alignment, size);
 }
 

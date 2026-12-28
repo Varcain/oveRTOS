@@ -96,6 +96,8 @@ static void wait_for(sem_t *semaphore)
 }
 
 #ifdef CONFIG_OVE_ZERO_HEAP
+extern void ove_heap_lock_test_begin(void);
+extern int ove_heap_lock_test_end(void);
 extern void *ove_heap_lock_post_alloc_(size_t size);
 extern int ove_heap_lock_post_free_(void *pointer);
 #include <nuttx/mm/mm.h>
@@ -182,7 +184,9 @@ int main(int argc, char **argv)
 	sem_init(&release_worker, 0, 0);
 	sem_init(&notified, 0, 0);
 #ifdef CONFIG_OVE_ZERO_HEAP
+	ove_heap_lock_test_begin();
 	observe_reserved_heap();
+	ove_heap_lock_test_end();
 #endif
 #if defined(CONFIG_OVE_ZERO_HEAP) && defined(CONFIG_DEBUG_ASSERTIONS)
 	ove_spi_storage_t storage;

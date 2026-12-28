@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <nuttx/config.h>
+#include <nuttx/mm/mm.h>
 #include <malloc.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -25,6 +26,21 @@ void *__wrap_realloc(void *p, size_t n);
 void *__wrap_kmm_realloc(void *p, size_t n);
 void __wrap_free(void *p);
 int ove_heap_lock_post_owns_(const void *p);
+
+int ove_heap_lock_trapped_(void);
+struct mm_heap_s *observe_reserve_init(const char *name, void *start, size_t size);
+
+static int initializations;
+
+struct mm_heap_s *observe_reserve_init(const char *name, void *start, size_t size)
+{
+	if (++initializations != 1 || ove_heap_lock_trapped_()) {
+		printf("FAIL: repeated or late reserve initialization\n");
+		fflush(stdout);
+		semihosting_exit(2);
+	}
+	return mm_initialize(name, start, size);
+}
 
 static unsigned char *require(void *p)
 {
@@ -63,7 +79,15 @@ int main(int argc, char **argv)
 {
 	(void)argc;
 	(void)argv;
-	int ok = 1;
+	ove_heap_lock();
+	if (initializations != 1) {
+		printf("FAIL: reserve unprepared at heap lock\n");
+		fflush(stdout);
+		semihosting_exit(2);
+	}
+	ove_heap_lock();
+	int ok = ove_heap_lock_trapped_();
+	ove_heap_lock_test_end();
 
 	unsigned char *p = require(malloc(16));
 	unsigned char *neighbour = require(malloc(64));

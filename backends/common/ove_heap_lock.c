@@ -30,6 +30,7 @@
 
 #ifdef CONFIG_OVE_RTOS_NUTTX
 #include <nuttx/sched.h>
+void ove_zh_reserved_heap_prepare_(void);
 #define OVE_HEAP_LOCK_TRAP_ABORT() DEBUGASSERT(0)
 #else
 /* Other backends return the fallback allocation result. */
@@ -49,6 +50,10 @@ static atomic_int g_ove_mm_trap_count;
 
 void ove_heap_lock(void)
 {
+#ifdef CONFIG_OVE_RTOS_NUTTX
+	/* This strong reference also pulls the reserve hooks from the archive. */
+	ove_zh_reserved_heap_prepare_();
+#endif
 	atomic_store(&g_ove_mm_locked, 1);
 }
 
@@ -62,7 +67,7 @@ void ove_heap_lock_test_begin(void)
 {
 	atomic_store(&g_ove_mm_trap_count, 0);
 	atomic_store(&g_ove_mm_test_mode, 1);
-	atomic_store(&g_ove_mm_locked, 1);
+	ove_heap_lock();
 }
 
 int ove_heap_lock_test_end(void)
@@ -144,22 +149,6 @@ __attribute__((weak)) int ove_heap_lock_post_owns_(const void *p)
 	(void)p;
 	return 0;
 }
-
-#ifdef CONFIG_OVE_RTOS_NUTTX
-/* Pull nuttx_zh_reserved_heap.c.obj out of libapps_ove_app.a so its
- * strong overrides for ove_heap_lock_post_*_ beat the weak NULL stubs
- * above. The archive scanner only pulls .obj's that satisfy an
- * undefined external; once it linked this file in for __wrap_malloc
- * the post_*_ symbols look "satisfied" by the weak defs and the
- * reserved-heap obj never gets pulled. This anchor reference forces
- * it. (NuttX flat-build doesn't reference any kmm_* symbol — kmm_-
- * malloc is a macro for malloc — so --wrap=kmm_malloc does not pull
- * nuttx_heap_lock.c.obj either; the anchor has to live here, in the
- * file that IS already linked.) */
-extern const char ove_zh_reserved_heap_link_anchor_;
-__attribute__((used)) static const void *const ove_zh_reserved_heap_link_ref_ =
-	&ove_zh_reserved_heap_link_anchor_;
-#endif
 
 /* ── Libc malloc-family wrappers ─────────────────────────────────────
  *
