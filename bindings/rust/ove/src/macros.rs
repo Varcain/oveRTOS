@@ -231,13 +231,13 @@ macro_rules! eventgroup {
 
 /// Create a [`crate::audio::Graph`] that works in both heap and zero-heap modes.
 ///
-/// In zero-heap mode it does what C does with `OVE_AUDIO_GRAPH_DEFINE`,
-/// `ove_audio_graph_init` and `ove_audio_graph_set_buf_storage`: emits a
-/// per-call-site `static` backing array sized by
-/// `nodes * frames * channels * sample_bytes` bytes and attaches it to the
-/// graph; in heap mode it just calls [`crate::audio::Graph::new`], and
-/// `build()` allocates the buffers.  Yields a [`crate::Result`] wrapping a
-/// [`crate::audio::Graph`].
+/// In zero-heap mode each expansion owns a static buffer of
+/// `nodes * frames * channels * sample_bytes` bytes. Reuse returns
+/// [`crate::Error::Busy`] until the graph finishes dropping. Forgetting
+/// the graph reserves the buffer permanently.
+///
+/// In heap mode each call creates an independent graph with
+/// [`crate::audio::Graph::new`], and `build()` allocates the buffers.
 ///
 /// All arguments must be constant expressions.
 ///
@@ -258,16 +258,9 @@ macro_rules! audio_graph {
         {
             const _STORAGE_BYTES: usize =
                 ($nodes) * ($frames) as usize * ($channels) * ($sample_bytes);
-            #[repr(C, align(4))]
-            struct _AudioBufStorage([u8; _STORAGE_BYTES]);
-            static mut _AUDIO_BUF: _AudioBufStorage = _AudioBufStorage([0; _STORAGE_BYTES]);
-            let slice: &'static mut [u8] = unsafe {
-                core::slice::from_raw_parts_mut(
-                    core::ptr::addr_of_mut!(_AUDIO_BUF) as *mut u8,
-                    _STORAGE_BYTES,
-                )
-            };
-            $crate::audio::Graph::new_with_storage($frames, slice)
+            static _AUDIO_BUF: $crate::audio::GraphStorage<_STORAGE_BYTES> =
+                $crate::audio::GraphStorage::unclaimed();
+            _AUDIO_BUF.create($frames)
         }
     }};
 }

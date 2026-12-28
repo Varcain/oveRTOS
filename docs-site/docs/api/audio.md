@@ -39,6 +39,14 @@ use `Pin::static_mut` on exclusive static storage as in `example_keyword_live`.
 Manual `process()` returns `Error::NotSupported` while a device sink drives
 the graph.
 
+In zero-heap builds each `ove::audio_graph!` expansion supplies one static
+buffer. Calling the same expansion again returns `Error::Busy` until the
+previous graph finishes dropping. Stopping the graph keeps its buffer.
+Forgetting the graph reserves it permanently. Use separate expansions
+for simultaneous graphs. Heap builds allow repeated independent calls.
+In both modes `Graph::new_with_storage` rejects an empty slice or a base
+address that lacks four-byte alignment with `Error::InvalidParam`.
+
 Both `Graph::add_processor` and `graph_add_processor` now require
 `T: AudioProcessor + Send` and still take `&'static mut T`. The callback runs
 on the device thread or the thread calling `process()`, which may differ

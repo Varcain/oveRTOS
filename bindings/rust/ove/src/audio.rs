@@ -22,6 +22,8 @@ use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
 use core::marker::PhantomPinned;
 use core::pin::Pin;
+#[cfg(zero_heap)]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 // SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
 // calls below): any handle passed to the C API is non-null and refers to a
@@ -204,6 +206,52 @@ pub fn device_cfg_i2s(
 // Safe Graph wrapper
 // ---------------------------------------------------------------------------
 
+/// Static backing for one expansion of `audio_graph!`.
+#[cfg(zero_heap)]
+#[doc(hidden)]
+#[repr(C, align(4))]
+pub struct GraphStorage<const N: usize> {
+    // Keep the bytes at offset zero for four-byte alignment.
+    bytes: UnsafeCell<[u8; N]>,
+    claimed: AtomicBool,
+}
+
+// SAFETY: Only the graph holding the atomic claim can access the bytes.
+#[cfg(zero_heap)]
+unsafe impl<const N: usize> Sync for GraphStorage<N> {}
+
+#[cfg(zero_heap)]
+impl<const N: usize> GraphStorage<N> {
+    pub const fn unclaimed() -> Self {
+        Self {
+            bytes: UnsafeCell::new([0; N]),
+            claimed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn create(&'static self, frames_per_period: u32) -> Result<Graph> {
+        if self.claimed.swap(true, Ordering::Acquire) {
+            return Err(Error::Busy);
+        }
+        let claim = StorageClaim(&self.claimed);
+        let mut graph = Graph::new(frames_per_period)?;
+        graph.claim = Some(claim);
+        // SAFETY: The claim protects all N aligned static bytes through deinit.
+        unsafe { graph.attach_storage(self.bytes.get().cast(), N) }?;
+        Ok(graph)
+    }
+}
+
+#[cfg(zero_heap)]
+struct StorageClaim(&'static AtomicBool);
+
+#[cfg(zero_heap)]
+impl Drop for StorageClaim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Owned audio graph session.
 ///
 /// Pin the graph before registration. Device nodes may retain its address
@@ -241,6 +289,9 @@ pub struct Graph {
     // Never form a Rust reference to the native graph after registration.
     inner: UnsafeCell<bindings::ove_audio_graph>,
     has_sink: Cell<bool>,
+    // Fields drop after Graph::drop returns from native deinit.
+    #[cfg(zero_heap)]
+    claim: Option<StorageClaim>,
     _pin: PhantomPinned,
 }
 
@@ -253,6 +304,8 @@ impl Graph {
         Ok(Self {
             inner: UnsafeCell::new(inner),
             has_sink: Cell::new(false),
+            #[cfg(zero_heap)]
+            claim: None,
             _pin: PhantomPinned,
         })
     }
@@ -263,24 +316,26 @@ impl Graph {
     /// storage too instead of allocating.  Prefer the [`crate::audio_graph!`]
     /// macro, which emits the backing array in zero-heap builds only.
     ///
-    /// Same move policy as [`Graph::new`].
+    /// The slice must be nonempty and start at a four-byte aligned address
+    /// or construction returns [`Error::InvalidParam`]. Same move policy as
+    /// [`Graph::new`].
     pub fn new_with_storage(frames_per_period: u32, storage: &'static mut [u8]) -> Result<Self> {
-        let mut inner: bindings::ove_audio_graph = unsafe { core::mem::zeroed() };
-        let rc = unsafe { bindings::ove_audio_graph_init(&mut inner, frames_per_period) };
-        Error::from_code(rc)?;
-        let rc = unsafe {
-            bindings::ove_audio_graph_set_buf_storage(
-                &mut inner,
-                storage.as_mut_ptr() as *mut _,
-                storage.len(),
-            )
-        };
-        Error::from_code(rc)?;
-        Ok(Self {
-            inner: UnsafeCell::new(inner),
-            has_sink: Cell::new(false),
-            _pin: PhantomPinned,
-        })
+        if !storage.as_ptr().addr().is_multiple_of(4) {
+            return Err(Error::InvalidParam);
+        }
+        let mut graph = Self::new(frames_per_period)?;
+        let size = storage.len();
+        // SAFETY: The exclusive static borrow covers the graph's lifetime.
+        unsafe { graph.attach_storage(storage.as_mut_ptr().cast(), size) }?;
+        Ok(graph)
+    }
+
+    // Requires exclusive access to size writable, four-byte aligned bytes
+    // through native deinit, permanently if the graph is forgotten.
+    unsafe fn attach_storage(&mut self, storage: *mut c_void, size: usize) -> Result<()> {
+        let rc =
+            unsafe { bindings::ove_audio_graph_set_buf_storage(self.inner.get(), storage, size) };
+        Error::from_code(rc)
     }
 
     fn state(&self) -> bindings::ove_audio_graph_state {
@@ -736,5 +791,115 @@ impl<T> StaticProcessor<T> {
     #[allow(clippy::mut_from_ref)]
     pub fn get_mut(&self) -> &mut T {
         unsafe { &mut *self.inner.get() }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod storage_tests {
+    use super::*;
+
+    std::thread_local! {
+        static INITS: Cell<usize> = const { Cell::new(0) };
+        static SETS: Cell<usize> = const { Cell::new(0) };
+        static LAST: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        static FAIL_INIT: Cell<bool> = const { Cell::new(false) };
+        static FAIL_SET: Cell<bool> = const { Cell::new(false) };
+        static PROBE: Cell<bool> = const { Cell::new(false) };
+        static BUSY_IN_DROP: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_audio_graph_init(_: *mut bindings::ove_audio_graph, _: u32) -> i32 {
+        INITS.set(INITS.get() + 1);
+        if FAIL_INIT.replace(false) {
+            return Error::InvalidParam.to_code();
+        }
+        0
+    }
+
+    // Only observe the address. No graph retains or accesses the bytes.
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_audio_graph_set_buf_storage(
+        _: *mut bindings::ove_audio_graph,
+        storage: *mut c_void,
+        size: usize,
+    ) -> i32 {
+        SETS.set(SETS.get() + 1);
+        LAST.set((storage as usize, size));
+        if FAIL_SET.replace(false) || size == 0 {
+            return Error::InvalidParam.to_code();
+        }
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_audio_graph_deinit(_: *mut bindings::ove_audio_graph) {
+        if PROBE.replace(false) {
+            BUSY_IN_DROP.set(matches!(make(), Err(Error::Busy)));
+        }
+    }
+
+    fn make() -> Result<Graph> {
+        crate::audio_graph!(8, 2, 1, 2)
+    }
+
+    #[cfg(zero_heap)]
+    #[test]
+    fn exclusive_until_deinit_returns() {
+        INITS.set(0);
+        SETS.set(0);
+        FAIL_INIT.set(true);
+        assert!(matches!(make(), Err(Error::InvalidParam)));
+        assert_eq!(SETS.get(), 0);
+        FAIL_SET.set(true);
+        assert!(matches!(make(), Err(Error::InvalidParam)));
+        let owner = make().unwrap();
+        let (addr, size) = LAST.get();
+        assert_ne!(addr, 0);
+        assert_eq!(addr % 4, 0);
+        assert_eq!(size, 32);
+
+        let other = make();
+        assert_eq!((INITS.get(), SETS.get(), LAST.get()), (3, 2, (addr, size)));
+        assert!(matches!(other, Err(Error::Busy)));
+        let _independent = crate::audio_graph!(8, 2, 1, 2).unwrap();
+        assert_ne!(LAST.get().0, addr);
+
+        PROBE.set(true);
+        drop(owner);
+        assert!(BUSY_IN_DROP.get());
+        core::mem::forget(make().unwrap());
+        assert_eq!(LAST.get(), (addr, size));
+        assert!(matches!(make(), Err(Error::Busy)));
+    }
+
+    #[cfg(not(zero_heap))]
+    #[test]
+    fn heap_graphs_are_independent() {
+        SETS.set(0);
+        let _first = make().unwrap();
+        let _second = make().unwrap();
+        assert_eq!(SETS.get(), 0);
+    }
+
+    #[test]
+    fn direct_storage_requires_four_byte_alignment() {
+        #[repr(C, align(4))]
+        struct Aligned([u8; 10]);
+
+        SETS.set(0);
+        let aligned = &mut Box::leak(Box::new(Aligned([0; 10]))).0[..8];
+        let addr = aligned.as_ptr() as usize;
+        let _owner = Graph::new_with_storage(8, aligned).unwrap();
+        assert_eq!(LAST.get(), (addr, 8));
+
+        for offset in [1, 2] {
+            let bytes = &mut Box::leak(Box::new(Aligned([0; 10]))).0[offset..offset + 8];
+            assert!(matches!(
+                Graph::new_with_storage(8, bytes),
+                Err(Error::InvalidParam)
+            ));
+        }
+        assert_eq!(SETS.get(), 1);
     }
 }
