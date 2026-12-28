@@ -138,7 +138,7 @@ static OBSERVED_CHANNELS: AtomicU32 = AtomicU32::new(0);
 static OBSERVED_FIRST_SAMPLE: AtomicU32 = AtomicU32::new(0);
 
 impl AudioProcessor for Passthrough {
-    fn process(&mut self, input: &AudioBuf, output: &AudioBuf) {
+    fn process(&mut self, input: &AudioBuf<'_>, output: &mut AudioBuf<'_>) {
         PROC_CALLS.fetch_add(1, Ordering::SeqCst);
         OBSERVED_FRAMES.store(input.frames(), Ordering::SeqCst);
         OBSERVED_CHANNELS.store(input.channels(), Ordering::SeqCst);
@@ -259,6 +259,41 @@ fn build_pipeline(g: &mut ffi::ove_audio_graph, processor: &'static mut Passthro
     graph_connect(g, src as u32, prc as u32).unwrap();
     graph_connect(g, prc as u32, snk as u32).unwrap();
     graph_build(g).unwrap();
+}
+
+fn test_processor_rejects_float_input_at_build() {
+    unsafe extern "C" fn configure_float(
+        ctx: *mut c_void,
+        input: *const ffi::ove_audio_fmt,
+        output: *mut ffi::ove_audio_fmt,
+    ) -> c_int {
+        unsafe {
+            src_configure(ctx, input, output);
+            (*output).sample_fmt = ffi::OVE_AUDIO_FMT_F32;
+        }
+        0
+    }
+
+    static FLOAT_OPS: ffi::ove_audio_node_ops = ffi::ove_audio_node_ops {
+        configure: Some(configure_float),
+        ..SRC_OPS
+    };
+    static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
+    let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
+    graph_init(&mut g, 64).unwrap();
+    let src = ove::audio::graph_add_node(
+        &mut g,
+        &FLOAT_OPS,
+        core::ptr::null_mut(),
+        "float",
+        ffi::OVE_AUDIO_NODE_SOURCE,
+    )
+    .unwrap();
+    let prc = graph_add_processor(&mut g, PROC.take().unwrap(), "prc").unwrap();
+    graph_connect(&mut g, src as u32, prc as u32).unwrap();
+    let result = graph_build(&mut g);
+    graph_deinit(&mut g);
+    assert!(matches!(result, Err(Error::NotSupported)), "got {result:?}");
 }
 
 fn test_full_pipeline_process_runs_processor() {
@@ -422,6 +457,7 @@ pub fn run() -> (usize, usize) {
             test_entry!(test_graph_wrapper_start_not_ready),
             test_entry!(test_graph_wrapper_build_empty_succeeds),
             test_entry!(test_static_processor_take_once),
+            test_entry!(test_processor_rejects_float_input_at_build),
             test_entry!(test_full_pipeline_process_runs_processor),
             test_entry!(test_full_pipeline_start_stop_calls_node_ops),
             test_entry!(test_full_pipeline_stop_before_start_fails),

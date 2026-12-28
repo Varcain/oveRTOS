@@ -447,7 +447,7 @@ impl Graph {
     /// use ove::audio::{AudioBuf, AudioProcessor, Graph};
     /// struct Local(std::rc::Rc<()>);
     /// impl AudioProcessor for Local {
-    ///     fn process(&mut self, _: &AudioBuf, _: &AudioBuf) {}
+    ///     fn process(&mut self, _: &AudioBuf<'_>, _: &mut AudioBuf<'_>) {}
     /// }
     /// fn register(graph: core::pin::Pin<&mut Graph>, processor: &'static mut Local) {
     ///     let _ = graph.add_processor(processor, "local");
@@ -524,51 +524,84 @@ unsafe impl Sync for Graph {}
 // Safe audio processor trait
 // ---------------------------------------------------------------------------
 
-/// Audio buffer descriptor (borrowed from the C layer).
-pub struct AudioBuf {
-    raw: *const bindings::ove_audio_buf,
+/// Interleaved S16 samples borrowed for one processing callback.
+///
+/// Inputs are read-only.
+///
+/// ```compile_fail,E0596
+/// use ove::audio::AudioBuf;
+/// fn overwrite(input: &AudioBuf<'_>) {
+///     input.data_s16_mut().fill(0);
+/// }
+/// ```
+///
+/// Finish using a slice before borrowing the output mutably again.
+///
+/// ```compile_fail,E0499
+/// use ove::audio::AudioBuf;
+/// fn overlap(output: &mut AudioBuf<'_>) {
+///     let first = output.data_s16_mut();
+///     let second = output.data_s16_mut();
+///     first.copy_from_slice(second);
+/// }
+/// ```
+///
+/// Output descriptors from separate callbacks cannot be exchanged.
+///
+/// ```compile_fail
+/// use ove::audio::AudioBuf;
+/// fn exchange(a: &mut AudioBuf<'_>, b: &mut AudioBuf<'_>) {
+///     core::mem::swap(a, b);
+/// }
+/// ```
+pub struct AudioBuf<'period> {
+    raw: &'period bindings::ove_audio_buf,
+    channels: u32,
+    count: usize,
 }
 
-impl AudioBuf {
-    /// Get a slice of interleaved S16 samples.
-    pub fn data_s16(&self) -> &[i16] {
-        // SAFETY: `self.raw` points to a live `ove_audio_buf` supplied by the
-        // graph for the duration of the processing callback; `data` is a
-        // `frames * channels`-element S16 buffer the C side keeps valid while
-        // the callback runs.
-        unsafe {
-            let buf = &*self.raw;
-            let count = buf.frames as usize * (*buf.fmt).channels as usize;
-            core::slice::from_raw_parts(buf.data as *const i16, count)
+impl<'period> AudioBuf<'period> {
+    // SAFETY: The graph keeps the format and initialized sample storage alive
+    // for the borrow. Only the disjoint output is exposed through &mut Self.
+    unsafe fn from_descriptor(raw: &'period bindings::ove_audio_buf) -> Option<Self> {
+        let fmt = unsafe { raw.fmt.as_ref()? };
+        let count = (raw.frames as usize).checked_mul(fmt.channels as usize)?;
+        if fmt.sample_fmt != bindings::OVE_AUDIO_FMT_S16
+            || count == 0
+            || count > isize::MAX as usize / size_of::<i16>()
+            || raw.data.is_null()
+            || !raw.data.cast::<i16>().is_aligned()
+        {
+            return None;
         }
+        Some(Self {
+            raw,
+            channels: fmt.channels,
+            count,
+        })
     }
 
-    /// Get a mutable slice of interleaved S16 samples.
-    ///
-    /// `&self` is intentional: the underlying buffer is C-owned and the
-    /// AudioProcessor trait passes the output buf as `&AudioBuf` (so a
-    /// processor can read in / write out through one reference each).
-    /// Aliasing safety is the C side's responsibility.
-    #[allow(clippy::mut_from_ref)]
-    pub fn data_s16_mut(&self) -> &mut [i16] {
-        // SAFETY: as `data_s16`, but mutable — the graph hands the output
-        // buffer to the processor as `&AudioBuf` and the C side owns aliasing
-        // (read-in / write-out through separate references each cycle).
-        unsafe {
-            let buf = &*self.raw;
-            let count = buf.frames as usize * (*buf.fmt).channels as usize;
-            core::slice::from_raw_parts_mut(buf.data as *mut i16, count)
-        }
+    /// Get a slice of interleaved S16 samples.
+    pub fn data_s16(&self) -> &[i16] {
+        // SAFETY: The checked buffer remains readable throughout this borrow.
+        unsafe { core::slice::from_raw_parts(self.raw.data.cast(), self.count) }
+    }
+
+    /// Borrow the output samples exclusively.
+    pub fn data_s16_mut(&mut self) -> &mut [i16] {
+        // SAFETY: Only the output is borrowed mutably. Its exclusive borrow
+        // prevents any other sample access for the lifetime of the slice.
+        unsafe { core::slice::from_raw_parts_mut(self.raw.data.cast(), self.count) }
     }
 
     /// Number of frames in this buffer.
     pub fn frames(&self) -> u32 {
-        unsafe { (*self.raw).frames }
+        self.raw.frames
     }
 
     /// Number of interleaved channels in this buffer.
     pub fn channels(&self) -> u32 {
-        unsafe { (*(*self.raw).fmt).channels }
+        self.channels
     }
 }
 
@@ -579,11 +612,15 @@ impl AudioBuf {
 /// Registration requires `Send` because the device thread or the caller
 /// of [`Graph::process`] can run the callback on another thread.
 ///
+/// The processor preserves the input format. Graph build returns
+/// [`Error::NotSupported`] for input other than interleaved S16.
+///
 /// # Example
-/// ```ignore
-/// struct MyProcessor { ... }
-/// impl ove::audio::AudioProcessor for MyProcessor {
-///     fn process(&mut self, input: &AudioBuf, output: &AudioBuf) {
+/// ```
+/// use ove::audio::{AudioBuf, AudioProcessor};
+/// struct MyProcessor;
+/// impl AudioProcessor for MyProcessor {
+///     fn process(&mut self, input: &AudioBuf<'_>, output: &mut AudioBuf<'_>) {
 ///         let src = input.data_s16();
 ///         let dst = output.data_s16_mut();
 ///         dst.copy_from_slice(src); // passthrough
@@ -592,7 +629,7 @@ impl AudioBuf {
 /// ```
 pub trait AudioProcessor {
     /// Process one audio period on the thread driving the graph.
-    fn process(&mut self, input: &AudioBuf, output: &AudioBuf);
+    fn process(&mut self, input: &AudioBuf<'_>, output: &mut AudioBuf<'_>);
 }
 
 /// Register a custom processor node on the graph.
@@ -605,7 +642,7 @@ pub trait AudioProcessor {
 /// use ove::audio::{AudioBuf, AudioProcessor, graph_add_processor};
 /// struct Local(std::rc::Rc<()>);
 /// impl AudioProcessor for Local {
-///     fn process(&mut self, _: &AudioBuf, _: &AudioBuf) {}
+///     fn process(&mut self, _: &AudioBuf<'_>, _: &mut AudioBuf<'_>) {}
 /// }
 /// fn register(graph: &mut ove::ffi::ove_audio_graph, processor: &'static mut Local) {
 ///     let _ = graph_add_processor(graph, processor, "local");
@@ -688,9 +725,15 @@ unsafe fn add_processor<T: AudioProcessor + Send>(
         in_fmt: *const bindings::ove_audio_fmt,
         out_fmt: *mut bindings::ove_audio_fmt,
     ) -> core::ffi::c_int {
-        if !in_fmt.is_null() && !out_fmt.is_null() {
-            unsafe { *out_fmt = *in_fmt };
+        if in_fmt.is_null() || out_fmt.is_null() {
+            return bindings::OVE_ERR_INVALID_PARAM;
         }
+        // SAFETY: The graph supplies distinct input and output formats.
+        let input = unsafe { *in_fmt };
+        if input.sample_fmt != bindings::OVE_AUDIO_FMT_S16 {
+            return bindings::OVE_ERR_NOT_SUPPORTED;
+        }
+        unsafe { *out_fmt = input };
         0
     }
 
@@ -699,10 +742,19 @@ unsafe fn add_processor<T: AudioProcessor + Send>(
         in_buf: *const bindings::ove_audio_buf,
         out_buf: *mut bindings::ove_audio_buf,
     ) -> core::ffi::c_int {
+        // SAFETY: The graph lends distinct initialized buffers for this
+        // callback and gives this processor exclusive access to its output.
+        let (Some(input), Some(mut output)) = (unsafe {
+            (
+                in_buf.as_ref().and_then(|b| AudioBuf::from_descriptor(b)),
+                out_buf.as_ref().and_then(|b| AudioBuf::from_descriptor(b)),
+            )
+        }) else {
+            return bindings::OVE_ERR_INVALID_PARAM;
+        };
+        // SAFETY: Registration retains exclusive access to T across callbacks.
         let proc_: &mut T = unsafe { &mut *(ctx as *mut T) };
-        let input = AudioBuf { raw: in_buf };
-        let output = AudioBuf { raw: out_buf };
-        proc_.process(&input, &output);
+        proc_.process(&input, &mut output);
         0
     }
 

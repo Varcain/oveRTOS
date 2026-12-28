@@ -113,7 +113,7 @@ static SAMPLES_WRITTEN: AtomicU32 = AtomicU32::new(0);
 struct DmicProcessor;
 
 impl ove::audio::AudioProcessor for DmicProcessor {
-    fn process(&mut self, input: &ove::audio::AudioBuf, output: &ove::audio::AudioBuf) {
+    fn process(&mut self, input: &ove::audio::AudioBuf<'_>, output: &mut ove::audio::AudioBuf<'_>) {
         let src = input.data_s16();
         let dst = output.data_s16_mut();
         let frames = input.frames() as usize;

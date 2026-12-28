@@ -54,6 +54,13 @@ from the registration thread. Add `Send` to generic registration helpers
 and replace `Rc` fields with processor-owned state
 where possible. Registration does not require `Sync`.
 
+Update `AudioProcessor::process` to take `input: &AudioBuf<'_>` and
+`output: &mut AudioBuf<'_>`. Read input with `data_s16()` and borrow
+output with `data_s16_mut()`. Finish using the mutable slice before
+borrowing the output again. Both buffers are valid only for this callback.
+Rust processors preserve the input format and require interleaved S16.
+Graph build returns `Error::NotSupported` for other formats at these nodes.
+
 Replace `StaticProcessor::get_mut()` with `take()` and handle an already
 claimed processor, for example with `let p = PROC.take().ok_or(Error::Busy)?;`.
 Only the first call returns `Some(&mut T)`. The reference can outlive the
