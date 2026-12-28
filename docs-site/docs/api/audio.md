@@ -109,7 +109,7 @@ The application calls `ove_audio_graph_process()` directly to pump one cycle. No
 
 ## Format Negotiation
 
-Each node declares its output format during `build()` via the `configure()` callback:
+During `build()`, sources and processors declare their output formats and sinks validate their inputs via `configure()`.
 
 ```mermaid
 graph LR
@@ -119,7 +119,9 @@ graph LR
     A -->|"48kHz/1ch/S16"| B -->|"48kHz/1ch/F32"| C
 ```
 
-Format propagation happens in topological order during `build()`. If any node rejects its input format, `build()` returns `OVE_ERR_INVALID_PARAM`. Connected nodes must agree on sample rate (no built-in resampler).
+Formats propagate in topological order. If `build()` reaches a processor or sink without an input connection, it returns `OVE_ERR_INVALID_PARAM` before configuring that node. The graph stays idle. Connect the missing input and retry, keeping in mind that earlier callbacks may run again.
+
+`build()` returns any `configure()` error unchanged. Connected nodes must agree on sample rate (no built-in resampler).
 
 ## Built-in Nodes
 

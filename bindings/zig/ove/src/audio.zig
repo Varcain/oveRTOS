@@ -79,6 +79,8 @@ pub const Graph = struct {
         try err.fromCode(c.ove_audio_graph_connect(&self.raw, from, to));
     }
 
+    /// Reaching a processor or sink without an input connection returns
+    /// error.InvalidParam before configuring that node.
     pub fn build(self: *Graph) Error!void {
         try err.fromCode(c.ove_audio_graph_build(&self.raw));
     }

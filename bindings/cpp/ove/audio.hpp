@@ -146,6 +146,8 @@ class Graph
 	}
 
 	/// Finalize the graph topology.
+	/// Reaching a processor or sink without an input connection returns
+	/// Error::InvalidParam before configuring that node.
 	[[nodiscard]] Result<void> build() noexcept
 	{
 		return from_rc(ove_audio_graph_build(&g_));

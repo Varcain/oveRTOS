@@ -114,15 +114,15 @@ struct ove_audio_buf {
  * @brief Virtual function table (vtable) for an audio processing node.
  *
  * Each node kind implements a subset of these callbacks.  @c configure
- * and @c process are required (called unconditionally during build and
- * each cycle).  @c start, @c stop, and @c destroy may be NULL — the
- * graph engine treats a NULL pointer as a no-op.
+ * and @c process are required.  @c start, @c stop, and @c destroy may
+ * be NULL.  The graph engine treats a NULL pointer as a no-op.
  */
 struct ove_audio_node_ops {
 	/**
      * @brief Negotiate format during graph build (topological order).
      *
-     * Called once per node during ove_audio_graph_build().
+     * Called at most once per node per ove_audio_graph_build() attempt.
+     * Build rejects a processor or sink without input before calling it.
      * - Sources: @p in_fmt is NULL; the node must fill @p out_fmt from
      *   its internal configuration.
      * - Processors: receive upstream @p in_fmt; must fill @p out_fmt.

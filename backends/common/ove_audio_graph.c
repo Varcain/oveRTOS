@@ -226,8 +226,9 @@ int ove_audio_graph_build(struct ove_audio_graph *g)
 
 		if (node->type != OVE_AUDIO_NODE_SOURCE) {
 			int upstream = find_upstream(g, idx);
-			if (upstream >= 0)
-				in_fmt = &g->nodes[upstream].out_fmt;
+			if (upstream < 0)
+				return OVE_ERR_INVALID_PARAM;
+			in_fmt = &g->nodes[upstream].out_fmt;
 		}
 
 		struct ove_audio_fmt *out_ptr = NULL;

@@ -327,6 +327,11 @@ int ove_audio_graph_destroy(struct ove_audio_graph *g);
  * inter-node audio buffers, and transitions the graph to
  * @c OVE_AUDIO_GRAPH_READY.
  *
+ * If build reaches a processor or sink with no input connection, it
+ * returns @c OVE_ERR_INVALID_PARAM before configuring that node.
+ * Earlier callbacks may run again when you connect the input and retry.
+ * Callback errors propagate unchanged.
+ *
  * @param[in] g  Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @return 0 on success, negative error code on failure (e.g. cycle
  *         detected, format mismatch, or buffer allocation failure).

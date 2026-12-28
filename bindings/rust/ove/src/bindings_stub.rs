@@ -1485,11 +1485,11 @@ const _: () = {
         [core::mem::offset_of!(ove_audio_buf, frames) - 8usize];
     ["Offset of field: ove_audio_buf::fmt"][core::mem::offset_of!(ove_audio_buf, fmt) - 16usize];
 };
-#[doc = " @brief Virtual function table (vtable) for an audio processing node.\n\n Each node kind implements a subset of these callbacks.  @c configure\n and @c process are required (called unconditionally during build and\n each cycle).  @c start, @c stop, and @c destroy may be NULL — the\n graph engine treats a NULL pointer as a no-op."]
+#[doc = " @brief Virtual function table (vtable) for an audio processing node.\n\n Each node kind implements a subset of these callbacks.  @c configure\n and @c process are required.  @c start, @c stop, and @c destroy may\n be NULL.  The graph engine treats a NULL pointer as a no-op."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_audio_node_ops {
-    #[doc = " @brief Negotiate format during graph build (topological order).\n\n Called once per node during ove_audio_graph_build().\n - Sources: @p in_fmt is NULL; the node must fill @p out_fmt from\n   its internal configuration.\n - Processors: receive upstream @p in_fmt; must fill @p out_fmt.\n - Sinks: receive upstream @p in_fmt; @p out_fmt is NULL; validate\n   input and return an error if the format is unsupported.\n\n @param[in]  ctx      Node context pointer supplied at registration.\n @param[in]  in_fmt   Upstream output format, or NULL for sources.\n @param[out] out_fmt  Format this node will produce, or NULL for sinks.\n @return 0 on success, negative error code on failure."]
+    #[doc = " @brief Negotiate format during graph build (topological order).\n\n Called at most once per node per ove_audio_graph_build() attempt.\n Build rejects a processor or sink without input before calling it.\n - Sources: @p in_fmt is NULL; the node must fill @p out_fmt from\n   its internal configuration.\n - Processors: receive upstream @p in_fmt; must fill @p out_fmt.\n - Sinks: receive upstream @p in_fmt; @p out_fmt is NULL; validate\n   input and return an error if the format is unsupported.\n\n @param[in]  ctx      Node context pointer supplied at registration.\n @param[in]  in_fmt   Upstream output format, or NULL for sources.\n @param[out] out_fmt  Format this node will produce, or NULL for sinks.\n @return 0 on success, negative error code on failure."]
     pub configure: Option<
         unsafe extern "C" fn(
             ctx: *mut core::ffi::c_void,
@@ -1822,7 +1822,7 @@ unsafe extern "C" {
     pub fn ove_audio_graph_destroy(g: *mut ove_audio_graph) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Validate and compile the graph.\n\n Performs a topological sort, propagates audio formats from sources\n to sinks by calling each node's @c configure callback, allocates the\n inter-node audio buffers, and transitions the graph to\n @c OVE_AUDIO_GRAPH_READY.\n\n @param[in] g  Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.\n @return 0 on success, negative error code on failure (e.g. cycle\n         detected, format mismatch, or buffer allocation failure).\n\n @note Requires @c CONFIG_OVE_AUDIO.\n @see ove_audio_graph_start"]
+    #[doc = " @brief Validate and compile the graph.\n\n Performs a topological sort, propagates audio formats from sources\n to sinks by calling each node's @c configure callback, allocates the\n inter-node audio buffers, and transitions the graph to\n @c OVE_AUDIO_GRAPH_READY.\n\n If build reaches a processor or sink with no input connection, it\n returns @c OVE_ERR_INVALID_PARAM before configuring that node.\n Earlier callbacks may run again when you connect the input and retry.\n Callback errors propagate unchanged.\n\n @param[in] g  Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.\n @return 0 on success, negative error code on failure (e.g. cycle\n         detected, format mismatch, or buffer allocation failure).\n\n @note Requires @c CONFIG_OVE_AUDIO.\n @see ove_audio_graph_start"]
     pub fn ove_audio_graph_build(g: *mut ove_audio_graph) -> core::ffi::c_int;
 }
 unsafe extern "C" {

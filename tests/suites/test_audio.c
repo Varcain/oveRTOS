@@ -296,6 +296,52 @@ static void test_graph_build_simple(void **state)
 	ove_audio_graph_deinit(&g);
 }
 
+static int observe_configure(void *ctx, const struct ove_audio_fmt *in, struct ove_audio_fmt *out)
+{
+	(*(int *)ctx)++;
+	if (!in)
+		return OVE_ERR_INVALID_PARAM;
+	if (out)
+		*out = *in;
+	return OVE_OK;
+}
+
+static void check_missing_input(enum ove_audio_node_type type)
+{
+	static const struct ove_audio_node_ops ops = {
+		.configure = observe_configure,
+		.process = mock_process,
+	};
+	int calls = 0;
+	assert_int_equal(graph_init(&g, 256), OVE_OK);
+	int src =
+		ove_audio_graph_add_node(&g, &mock_source_ops, NULL, "src", OVE_AUDIO_NODE_SOURCE);
+	int dst = ove_audio_graph_add_node(&g, &ops, &calls, "dst", type);
+	assert_true(src >= 0 && dst >= 0);
+
+	assert_int_equal(ove_audio_graph_build(&g), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_IDLE);
+	assert_int_equal(calls, 0);
+
+	OVE_TEST_ASSERT_OK(ove_audio_graph_connect(&g, src, dst));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_build(&g));
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_READY);
+	assert_int_equal(calls, 1);
+	ove_audio_graph_deinit(&g);
+}
+
+static void test_graph_build_missing_sink_input(void **state)
+{
+	(void)state;
+	check_missing_input(OVE_AUDIO_NODE_SINK);
+}
+
+static void test_graph_build_missing_processor_input(void **state)
+{
+	(void)state;
+	check_missing_input(OVE_AUDIO_NODE_PROCESSOR);
+}
+
 /* src -> proc -> sink: the sink gets no buffer, so two mono S16 buffers. */
 #define CHAIN_FRAMES 256
 #define CHAIN_BYTES OVE_AUDIO_GRAPH_STORAGE_BYTES(2, CHAIN_FRAMES, 1, 2)
@@ -1704,6 +1750,8 @@ int test_audio_run(void)
 		cmocka_unit_test_setup(test_graph_connect_sink_output_rejected, audio_setup),
 		cmocka_unit_test_setup(test_graph_connect_source_input_rejected, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_simple, audio_setup),
+		cmocka_unit_test_setup(test_graph_build_missing_sink_input, audio_setup),
+		cmocka_unit_test_setup(test_graph_build_missing_processor_input, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_storage_too_small, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_without_storage, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_cycle_rejected, audio_setup),

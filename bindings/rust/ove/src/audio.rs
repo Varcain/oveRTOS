@@ -137,7 +137,9 @@ pub fn graph_connect(graph: &mut bindings::ove_audio_graph, from: u32, to: u32) 
 /// Validate formats, resolve execution order, allocate buffers.
 ///
 /// # Errors
-/// Returns an error on format mismatch, cycles, or OOM.
+/// Reaching a processor or sink without an input connection returns
+/// [`Error::InvalidParam`] before configuring that node. Also reports
+/// callback errors, format mismatches, cycles, or OOM.
 pub fn graph_build(graph: &mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_build(graph) };
     Error::from_code(rc)
@@ -412,6 +414,7 @@ impl Graph {
     }
 
     /// Validate formats, resolve execution order, allocate buffers.
+    /// See [`graph_build`] for input requirements and errors.
     ///
     /// ```compile_fail
     /// fn build(graph: &mut ove::audio::Graph) {
