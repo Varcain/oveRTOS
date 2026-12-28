@@ -583,7 +583,7 @@ impl Builder {
         self
     }
 
-    /// Set the stack size in bytes.
+    /// Set the heap stack size in bytes. Zero selects the backend default.
     #[inline]
     pub fn stack_size(mut self, stack_size: usize) -> Self {
         self.stack_size = stack_size;
@@ -690,7 +690,7 @@ impl Builder {
     /// returns [`Error::Busy`] until cleanup succeeds. Detaching, forgetting
     /// or failing to join permanently reserves the storage.
     /// Builder's `stack_size` field is ignored. The
-    /// type-level `N` is authoritative and must be greater than zero.
+    /// type-level `N` is authoritative and must be at least 512 bytes.
     ///
     /// ```ignore
     /// static GFX: ThreadStorage<4096> = ThreadStorage::new();
@@ -791,7 +791,7 @@ impl Builder {
 /// satisfy backend alignment (Zephyr MPU rounds up to the next power of
 /// two plus a 128-byte FPU guard region; other backends use 8-byte AAPCS
 /// alignment).
-/// `STACK_SIZE` must be greater than zero.
+/// `STACK_SIZE` must be at least 512 bytes. Size it for the worker's actual needs.
 ///
 /// ```ignore
 /// static GFX_STORAGE: ThreadStorage<4096> = ThreadStorage::new();

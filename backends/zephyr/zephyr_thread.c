@@ -7,6 +7,7 @@
  */
 
 #include "ove/thread.h"
+#include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove/thread_state_stats.h"
 #include "ove/trace.h"
@@ -100,16 +101,7 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	    (unsigned)priority > OVE_PRIO_MAX) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	/* AAPCS requires 8-byte alignment at public function boundaries; a
-	 * misaligned stack faults on first entry.  Sanctioned helpers in
-	 * include/ove/storage.h apply aligned(8); this backstops any hand-
-	 * rolled array that skips them.  Zephyr's K_KERNEL_STACK_DEFINE
-	 * already over-aligns, so caller-supplied stacks from that path
-	 * pass trivially. */
-	if (stack != NULL && ((uintptr_t)stack & 7u) != 0u) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	if (stack != NULL && stack_size == 0) {
+	if (!ove_stack_prepare(stack, &stack_size)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 
@@ -187,7 +179,8 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 	k_thread_stack_t *stack;
 	k_tid_t tid;
 
-	if (handle == NULL || entry == NULL || (unsigned)priority > OVE_PRIO_MAX) {
+	if (handle == NULL || entry == NULL || (unsigned)priority > OVE_PRIO_MAX ||
+	    !ove_stack_prepare(NULL, &stack_size)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 

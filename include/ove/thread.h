@@ -134,7 +134,7 @@ typedef enum {
  * @param[in]  arg         Opaque argument forwarded to @p entry.  May be NULL.
  * @param[in]  priority    Scheduling priority, at most @ref OVE_PRIO_MAX
  *                         (larger values return OVE_ERR_INVALID_PARAM).
- * @param[in]  stack_size  Stack size in bytes.  Must be > 0.
+ * @param[in]  stack_size  At least 512 bytes. Size for the actual workload.
  * @param[in]  stack       Pointer to caller-allocated stack buffer.  Must be
  *                         8-byte aligned (ARM AAPCS).  Use the
  *                         @c OVE_THREAD_STACK_DEFINE_ family of helpers in
@@ -190,7 +190,7 @@ int ove_thread_deinit(ove_thread_t handle);
  * @param[in]  arg         Opaque argument forwarded to @p entry.  May be NULL.
  * @param[in]  priority    Scheduling priority, at most @ref OVE_PRIO_MAX
  *                         (larger values return OVE_ERR_INVALID_PARAM).
- * @param[in]  stack_size  Stack size in bytes.  Must be > 0.
+ * @param[in]  stack_size  Bytes requested. Zero selects the backend default.
  * @return OVE_OK on success, or a negative error code on failure.
  * @note Returns OVE_ERR_WOULD_BLOCK from an ISR.
  *

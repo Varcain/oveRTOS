@@ -32,6 +32,7 @@ pub struct Workqueue {
 
 impl Workqueue {
     /// Create a workqueue via heap allocation (only in heap mode).
+    /// A zero stack size selects the backend default.
     ///
     /// `name` must be a `&'static CStr`; the easiest source is a
     /// `c"..."` literal (Rust 1.77+).  The compiler enforces null
@@ -52,12 +53,12 @@ impl Workqueue {
     }
 
     /// Create from caller-provided static storage and stack.
-    /// `stack_size` must be greater than zero.
+    /// `stack_size` must be at least 512 bytes. Size it for the worker.
     ///
     /// # Safety
     /// - `storage` must outlive the `Workqueue` and not be shared.
-    /// - `stack` must point to at least `stack_size` bytes and outlive
-    ///   the `Workqueue`.
+    /// - `stack` must be aligned to at least 8 bytes, provide at least
+    ///   `stack_size` bytes and outlive the `Workqueue`.
     #[cfg(zero_heap)]
     pub unsafe fn from_static(
         storage: *mut bindings::ove_workqueue_storage_t,

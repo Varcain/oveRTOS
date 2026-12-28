@@ -7,6 +7,7 @@
  */
 
 #include "ove/workqueue.h"
+#include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove_zephyr_priority.h"
 #include <zephyr/kernel.h>
@@ -37,7 +38,7 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 		       ove_prio_t priority, size_t stack_size, void *stack)
 {
 	if (wq == NULL || storage == NULL || (unsigned)priority > OVE_PRIO_MAX ||
-	    (stack != NULL && stack_size == 0)) {
+	    !ove_stack_prepare(stack, &stack_size)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 

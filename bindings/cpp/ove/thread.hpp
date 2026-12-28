@@ -352,15 +352,14 @@ template <typename F> inline void capturing_trampoline(void *ctx)
  * the underlying kernel resource is released on destruction.
  *
  * In zero-heap mode (`CONFIG_OVE_ZERO_HEAP`) the stack is stored as a
- * member array, so `StackSize` must be greater than zero and move operations
- * are disabled.  On heap-enabled builds a non-zero `StackSize` is still
- * required because it is passed to the kernel at construction time.
+ * member array and move operations are disabled.
  *
  * Every constructor's @c name is kept by pointer on NuttX, Zephyr and the
  * host test backend, so it must outlive the thread: pass a literal or a
  * static buffer, not a temporary such as @c std::string::c_str().
  *
- * @tparam StackSize Stack size in bytes for the thread (must be > 0).
+ * @tparam StackSize Stack size in bytes for the thread. Use at least 512
+ *                   bytes in zero-heap mode and size for the actual workload.
  *
  * @note Not copyable.  Move-only when heap allocation is enabled.
  */

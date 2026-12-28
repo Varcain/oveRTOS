@@ -7,6 +7,7 @@
  */
 
 #include "ove/ove.h"
+#include "ove_stack_validate.h"
 #include "ove_backend_common.h"
 #include "ove_thread_registry.h"
 #include "ove/thread_state_stats.h"
@@ -203,9 +204,7 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	if (!handle || !storage || !entry || (unsigned)priority > OVE_PRIO_MAX) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	/* Backstop the AAPCS 8-byte stack alignment promised by the
-	 * OVE_THREAD_STACK_* helpers in include/ove/storage.h. */
-	if (stack != NULL && ((uintptr_t)stack & 7u) != 0u) {
+	if (!ove_stack_prepare(stack, &stack_size)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	/* Phase 5 / storage hygiene audit: this is a host-mode (POSIX
@@ -216,7 +215,6 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	 * heap-allocated, since malloc is always available on the host.
 	 * For zero-heap deployments use FreeRTOS or Zephyr, which honor
 	 * the caller-supplied stack. */
-	(void)stack;
 
 	struct ove_thread *t = (struct ove_thread *)storage;
 	memset(t, 0, sizeof(*t));
@@ -304,7 +302,8 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 		      ove_prio_t priority, size_t stack_size)
 {
 	OVE_RETURN_IF_ISR(OVE_ERR_WOULD_BLOCK);
-	if (!handle || !entry || (unsigned)priority > OVE_PRIO_MAX) {
+	if (!handle || !entry || (unsigned)priority > OVE_PRIO_MAX ||
+	    !ove_stack_prepare(NULL, &stack_size)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 

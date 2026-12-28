@@ -108,17 +108,22 @@ static void test_wq_uses_supplied_stack_bounds(void **state)
 }
 #endif
 
-#ifndef CONFIG_OVE_RTOS_POSIX
-static void test_wq_rejects_zero_stack_size(void **state)
+static void test_wq_rejects_invalid_stack(void **state)
 {
 	(void)state;
-	ove_workqueue_t wq = NULL;
-	int rc = ove_workqueue_init(&wq, &s_wq_storage, "wqzero", OVE_PRIO_NORMAL, 0, s_wq_stack);
-	if (rc == OVE_OK)
-		ove_workqueue_deinit(wq);
-	assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+	const size_t sizes[] = {8, 0, 511, SIZE_MAX, 512};
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		ove_workqueue_t wq = NULL;
+		/* The only valid size is paired with an unaligned buffer. */
+		void *stack = (uint8_t *)s_wq_stack + (sizes[i] == 512);
+		int rc = ove_workqueue_init(&wq, &s_wq_storage, "wqbad", OVE_PRIO_NORMAL, sizes[i],
+					    stack);
+		if (rc == OVE_OK)
+			ove_workqueue_deinit(wq);
+		assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+		assert_null(wq);
+	}
 }
-#endif
 
 static void test_wq_init_free_work(void **state)
 {
@@ -632,9 +637,7 @@ int test_workqueue_run(void)
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 		cmocka_unit_test_setup(test_wq_uses_supplied_stack_bounds, wq_setup),
 #endif
-#ifndef CONFIG_OVE_RTOS_POSIX
-		cmocka_unit_test_setup(test_wq_rejects_zero_stack_size, wq_setup),
-#endif
+		cmocka_unit_test_setup(test_wq_rejects_invalid_stack, wq_setup),
 		cmocka_unit_test_setup(test_wq_init_free_work, wq_setup),
 		cmocka_unit_test_setup(test_wq_init_static_handle_is_storage, wq_setup),
 		cmocka_unit_test_setup(test_wq_submit_handler_called, wq_setup),

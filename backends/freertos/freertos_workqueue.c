@@ -7,6 +7,7 @@
  */
 
 #include "ove/workqueue.h"
+#include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove_freertos_priority.h"
 #include "ove_ns_to_ticks.h"
@@ -99,9 +100,11 @@ static TickType_t work_delay_ticks(uint32_t delay_ms)
 int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, const char *name,
 		       ove_prio_t priority, size_t stack_size, void *stack)
 {
+	configSTACK_DEPTH_TYPE stack_depth;
 	if (wq == NULL || storage == NULL || (unsigned)priority > OVE_PRIO_MAX ||
-	    (stack != NULL && stack_size < sizeof(StackType_t)))
+	    !ove_freertos_stack_depth(stack, stack_size, &stack_depth)) {
 		return OVE_ERR_INVALID_PARAM;
+	}
 #ifndef OVE_HEAP_WORKQUEUE
 	if (stack == NULL)
 		return OVE_ERR_INVALID_PARAM;
@@ -112,12 +115,8 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 	storage->done_sem = xSemaphoreCreateBinaryStatic(&storage->static_done_sem);
 	storage->running = 1;
 
-	uint32_t stack_depth = stack_size / sizeof(StackType_t);
-
 #ifdef OVE_HEAP_WORKQUEUE
 	if (stack == NULL) {
-		if (stack_depth < configMINIMAL_STACK_SIZE)
-			stack_depth = configMINIMAL_STACK_SIZE;
 		if (xTaskCreate(wq_thread, name ? name : "ove_wq", stack_depth, storage,
 				ove_freertos_map_priority(priority), &storage->task) != pdPASS)
 			return OVE_ERR_NO_MEMORY;

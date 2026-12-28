@@ -7,6 +7,7 @@
  */
 
 #include "ove/ove.h"
+#include "ove_stack_validate.h"
 #include "posix_sleep.h"
 #include <pthread.h>
 #include <string.h>
@@ -72,10 +73,9 @@ int ove_workqueue_init(ove_workqueue_t *wqh, ove_workqueue_storage_t *storage, c
 		       ove_prio_t priority, size_t stack_size, void *stack)
 {
 	(void)name;
-	(void)stack_size;
-	(void)stack;
 
-	if (!wqh || !storage || (unsigned)priority > OVE_PRIO_MAX)
+	if (!wqh || !storage || (unsigned)priority > OVE_PRIO_MAX ||
+	    !ove_stack_prepare(stack, &stack_size))
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_workqueue *wq = (struct ove_workqueue *)storage;
 	memset(wq, 0, sizeof(*wq));

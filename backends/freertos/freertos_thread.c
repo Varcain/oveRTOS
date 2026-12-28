@@ -7,6 +7,7 @@
  */
 
 #include "ove/thread.h"
+#include "ove_stack_validate.h"
 #include "ove_lxp_metrics.h"
 #include "ove/storage.h"
 #include "ove_backend_common.h"
@@ -88,17 +89,10 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 		    void *stack)
 {
 	OVE_RETURN_IF_ISR(OVE_ERR_WOULD_BLOCK);
+	configSTACK_DEPTH_TYPE stack_depth;
 	if (handle == NULL || storage == NULL || entry == NULL || stack == NULL ||
-	    stack_size < sizeof(StackType_t) || (unsigned)priority > OVE_PRIO_MAX) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	/* AAPCS requires the stack pointer to be 8-byte aligned at public
-	 * function boundaries; a misaligned stack faults immediately on the
-	 * first thread entry.  The sanctioned helper macros
-	 * (OVE_THREAD_STACK_DEFINE_, OVE_THREAD_STACK_MEMBER_,
-	 * OVE_THREAD_STACK_BLOCK_STATIC_) all apply aligned(8); this runtime
-	 * check backstops hand-rolled stack arrays that bypass those. */
-	if (((uintptr_t)stack & 7u) != 0u) {
+	    (unsigned)priority > OVE_PRIO_MAX ||
+	    !ove_freertos_stack_depth(stack, stack_size, &stack_depth)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 
@@ -110,8 +104,6 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	storage->generation = ove_thread_next_generation(&g_thread_generation);
 
 	ove_state_track_init(&storage->st, OVE_THREAD_STATE_READY);
-
-	uint32_t stack_depth = stack_size / sizeof(StackType_t);
 
 	/* xTaskCreateStatic returns the TCB buffer as the handle.  Store it first:
 	 * a child that outranks its creator runs inside the call and may already
@@ -183,9 +175,9 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 	if (handle == NULL || entry == NULL || (unsigned)priority > OVE_PRIO_MAX)
 		return OVE_ERR_INVALID_PARAM;
 
-	uint32_t stack_depth = stack_size / sizeof(StackType_t);
-	if (stack_depth < configMINIMAL_STACK_SIZE)
-		stack_depth = configMINIMAL_STACK_SIZE;
+	configSTACK_DEPTH_TYPE stack_depth;
+	if (!ove_freertos_stack_depth(NULL, stack_size, &stack_depth))
+		return OVE_ERR_INVALID_PARAM;
 
 	size_t stack_bytes = (size_t)stack_depth * sizeof(StackType_t);
 #if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
@@ -196,6 +188,8 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 #else
 	/* Single allocation for the wrapper struct and flexible-array task stack on ports where both
 	 * use the same memory attributes. */
+	if (stack_bytes > SIZE_MAX - sizeof(struct ove_thread))
+		return OVE_ERR_INVALID_PARAM;
 	struct ove_thread *wrapper = OVE_BACKEND_MALLOC(sizeof(*wrapper) + stack_bytes);
 #endif
 	if (wrapper == NULL)

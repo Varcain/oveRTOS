@@ -75,8 +75,8 @@ typedef void (*ove_work_fn)(ove_work_t work);
  * @param[in]  name        Human-readable name for the underlying thread.
  * @param[in]  priority    Thread priority for the work queue thread, at most
  *                         @ref OVE_PRIO_MAX (larger values return OVE_ERR_INVALID_PARAM).
- * @param[in]  stack_size  Size of the thread stack in bytes.  Must be > 0.
- * @param[in]  stack       Pointer to the pre-allocated stack buffer.
+ * @param[in]  stack_size  At least 512 bytes. Size for the actual workload.
+ * @param[in]  stack       Caller-provided stack, aligned to at least 8 bytes.
  * @return OVE_OK on success, negative error code on failure.
  * @note Requires @c CONFIG_OVE_WORKQUEUE.
  */
@@ -166,7 +166,7 @@ void ove_work_free(ove_work_t work);
  * @param[in]  name        Human-readable name for the underlying thread.
  * @param[in]  priority    Thread priority for the work queue thread, at most
  *                         @ref OVE_PRIO_MAX (larger values return OVE_ERR_INVALID_PARAM).
- * @param[in]  stack_size  Stack size in bytes for the work queue thread.
+ * @param[in]  stack_size  Bytes requested. Zero selects the backend default.
  * @return OVE_OK on success, negative error code on failure.
  * @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE.
  */

@@ -39,7 +39,8 @@ concept WorkHandler = std::convertible_to<F, ove_work_fn>;
  * A workqueue owns a worker thread that executes `Work` items submitted to
  * it.  Items are processed serially in FIFO order.
  *
- * @tparam StackSize Stack size in bytes for the worker thread (must be > 0).
+ * @tparam StackSize Stack size in bytes for the worker thread. Use at least 512
+ *                   bytes in zero-heap mode and size for the actual workload.
  *
  * @note Not copyable.  Move-only when heap allocation is enabled.
  */

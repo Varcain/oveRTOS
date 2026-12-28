@@ -7,6 +7,7 @@
  */
 
 #include "ove/workqueue.h"
+#include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove_nuttx_priority.h"
 #include <nuttx/irq.h>
@@ -195,10 +196,7 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 	if (wq == NULL || storage == NULL || (unsigned)priority > OVE_PRIO_MAX) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	if (stack != NULL && ((uintptr_t)stack & 7u) != 0u) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	if (stack != NULL && stack_size == 0) {
+	if (!ove_stack_prepare(stack, &stack_size)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 

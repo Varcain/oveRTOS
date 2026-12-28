@@ -255,19 +255,20 @@ static void test_thread_uses_supplied_stack_bounds(void **state)
 }
 #endif
 
-#ifndef CONFIG_OVE_RTOS_POSIX
-static void test_thread_rejects_zero_stack_size(void **state)
+static void test_thread_rejects_invalid_stack(void **state)
 {
 	(void)state;
-	ove_thread_t h = NULL;
-	int rc = ove_thread_init(&h, &s_th_storage, "tzero", entry_set_flag, NULL, OVE_PRIO_NORMAL,
-				 0, s_th_stack);
-	if (rc == OVE_OK)
-		OVE_TEST_ASSERT_OK(ove_thread_deinit(h));
-	assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
-	assert_null(h);
+	const size_t sizes[] = {8, 0, 511, SIZE_MAX};
+	for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+		ove_thread_t h = NULL;
+		int rc = ove_thread_init(&h, &s_th_storage, "tbad", entry_set_flag, NULL,
+					 OVE_PRIO_NORMAL, sizes[i], s_th_stack);
+		if (rc == OVE_OK)
+			OVE_TEST_ASSERT_OK(ove_thread_deinit(h));
+		assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+		assert_null(h);
+	}
 }
-#endif
 
 /* 2. entry receives correct arg */
 static void test_entry_arg(void **state)
@@ -1369,9 +1370,7 @@ int test_thread_run(void)
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 		cmocka_unit_test(test_thread_uses_supplied_stack_bounds),
 #endif
-#ifndef CONFIG_OVE_RTOS_POSIX
-		cmocka_unit_test(test_thread_rejects_zero_stack_size),
-#endif
+		cmocka_unit_test(test_thread_rejects_invalid_stack),
 		cmocka_unit_test(test_entry_arg),
 		cmocka_unit_test(test_sleep_duration),
 		cmocka_unit_test(test_yield),
