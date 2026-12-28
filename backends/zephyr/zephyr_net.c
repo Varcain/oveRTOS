@@ -522,12 +522,18 @@ int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, 
 {
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct zsock_timeval tv;
-		ove_ns_to_zsock_timeval(timeout_ns, &tv);
-		zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (timeout_ns != 0) {
+		/* A zero timeval clears the previous timeout and waits forever. */
+		struct zsock_timeval tv = {0};
+		if (!ove_timeout_is_forever(timeout_ns)) {
+			uint64_t us = (timeout_ns - 1) / 1000 + 1;
+			tv.tv_sec = (time_t)(us / 1000000);
+			tv.tv_usec = (suseconds_t)(us % 1000000);
+		}
+		if (zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
+			return zephyr_errno_to_ove(errno);
 	}
-	ssize_t n = zsock_recv(sock->fd, buf, len, 0);
+	ssize_t n = zsock_recv(sock->fd, buf, len, timeout_ns == 0 ? ZSOCK_MSG_DONTWAIT : 0);
 	if (n < 0) {
 		if (errno == EAGAIN)
 			return OVE_ERR_TIMEOUT;

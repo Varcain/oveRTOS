@@ -694,7 +694,7 @@ int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, 
 	if (rc != OVE_OK)
 		return rc;
 
-	ssize_t n = lwip_recv(sock->fd, buf, len, 0);
+	ssize_t n = lwip_recv(sock->fd, buf, len, timeout_ns == 0 ? MSG_DONTWAIT : 0);
 	if (n < 0) {
 		if (errno == EAGAIN || errno == EWOULDBLOCK)
 			return OVE_ERR_TIMEOUT;

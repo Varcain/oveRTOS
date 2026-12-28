@@ -8,6 +8,7 @@ static void (*check)(bool, const char *);
 static ove_socket_storage_t endpoint = {.fd = 3};
 static int64_t option_ms, observed_ms, select_ms;
 static int mode, fail_cmd, connects, selects, reads;
+static int recv_flags;
 static enum { WOULD_BLOCK, FAIL_OPTION, SUCCESS } outcome;
 
 #ifndef lwip_htons
@@ -53,6 +54,7 @@ int lwip_accept(int fd, struct sockaddr *addr, socklen_t *len)
 }
 ssize_t lwip_recv(int fd, void *data, size_t len, int flags)
 {
+	recv_flags = flags;
 	return receive(fd);
 }
 ssize_t lwip_recvfrom(int fd, void *data, size_t len, int flags, struct sockaddr *addr,
@@ -130,6 +132,7 @@ static void receive_case(enum operation op, uint64_t ns, int64_t ms)
 	char byte;
 	size_t count = 0;
 	reads = 0;
+	recv_flags = -1;
 	int rc;
 	if (op == ACCEPT)
 		rc = ove_socket_accept(&endpoint, &client, &storage, ns);
@@ -145,6 +148,9 @@ static void receive_case(enum operation op, uint64_t ns, int64_t ms)
 	check(reads == 1 && observed_ms == ms,
 	      ns == OVE_WAIT_FOREVER ? "FOREVER clears prior receive timeout"
 				     : "receive observes requested finite timeout");
+	if (op == RECV)
+		check(recv_flags == (ns == 0 ? MSG_DONTWAIT : 0),
+		      "recv uses MSG_DONTWAIT only for zero timeout");
 	if (outcome == SUCCESS)
 		check(rc == OVE_OK &&
 			      (op == ACCEPT ? client == &storage && client->fd == 1 : count == 1),
@@ -165,6 +171,8 @@ void socket_cases(void (*observer)(bool, const char *))
 		receive_case(op, OVE_WAIT_FOREVER, 0);
 		outcome = SUCCESS;
 		receive_case(op, OVE_MS(2), 2);
+		if (op == RECV)
+			receive_case(op, 0, 0);
 	}
 
 	ove_sockaddr_t addr = {.family = OVE_AF_INET};
