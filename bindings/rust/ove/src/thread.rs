@@ -51,6 +51,8 @@ use core::fmt;
 use core::marker::PhantomData;
 #[cfg(zero_heap)]
 use core::mem::MaybeUninit;
+#[cfg(zero_heap)]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bindings;
 use crate::error::{Error, Result};
@@ -683,10 +685,11 @@ impl Builder {
     /// into caller-provided static storage.  Zero-heap mode.
     ///
     /// `storage` carries both the kernel TCB and the stack, aligned per
-    /// the active backend's requirements.  Declare it as a `static` for
-    /// `'static`-lifetime workers or as a stack-local for scoped
-    /// workers — the borrow checker enforces "storage outlives handle"
-    /// either way.  Builder's `stack_size` field is ignored; the
+    /// the active backend's requirements. Declare it as a `static` since a
+    /// detached or forgotten worker can outlive its creator. A second spawn
+    /// returns [`Error::Busy`] until cleanup succeeds. Detaching, forgetting
+    /// or failing to join permanently reserves the storage.
+    /// Builder's `stack_size` field is ignored. The
     /// type-level `N` is authoritative and must be greater than zero.
     ///
     /// ```ignore
@@ -697,58 +700,78 @@ impl Builder {
     ///         while !tok.is_stopped() { /* work */ }
     ///     })?;
     /// ```
+    ///
+    /// ```compile_fail,E0597
+    /// # fn example() {
+    /// let local = ove::ThreadStorage::<4096>::new();
+    /// let h = ove::Thread::builder().spawn_static(&local, |_| {}).unwrap();
+    /// core::mem::forget(h);
+    /// # }
+    /// ```
     #[cfg(zero_heap)]
-    pub fn spawn_static<'storage, const N: usize>(
+    pub fn spawn_static<const N: usize>(
         self,
-        storage: &'storage ThreadStorage<N>,
+        storage: &'static ThreadStorage<N>,
         entry: fn(StopToken),
-    ) -> Result<JoinHandleBorrowed<'storage, ()>> {
-        let mut handle: bindings::ove_thread_t = core::ptr::null_mut();
-        // SAFETY: ThreadStorage owns aligned storage + stack via UnsafeCell.
-        // The kernel becomes the sole writer after ove_thread_init returns;
-        // the returned JoinHandleBorrowed carries `'storage`, so the borrow
-        // checker enforces that `storage` outlives the kernel's use of it.
-        let rc = unsafe {
-            bindings::ove_thread_init(
-                &mut handle,
-                UnsafeCell::raw_get(&storage.storage).cast(),
-                self.name.as_ptr() as *const _,
-                Some(fn_cooperative_trampoline),
-                entry as *mut core::ffi::c_void,
-                self.priority.raw(),
-                N,
-                UnsafeCell::raw_get(&storage.stack).cast(),
-            )
-        };
-        Error::from_code(rc)?;
-        Ok(JoinHandleBorrowed::new(handle))
+    ) -> Result<JoinHandle<()>> {
+        // SAFETY: this trampoline expects a fn(StopToken).
+        unsafe { self.init_static(storage, fn_cooperative_trampoline, entry as *mut _) }
     }
 
     /// Stateless `fn()` variant of [`Builder::spawn_static`] for legacy
     /// entries that don't accept a `StopToken`.  Same safety / lifetime
     /// rules as [`Builder::spawn_static`].
+    ///
+    /// ```compile_fail,E0597
+    /// # fn example() {
+    /// let local = ove::ThreadStorage::<4096>::new();
+    /// let h = ove::Thread::builder().spawn_static_simple(&local, || {}).unwrap();
+    /// h.detach();
+    /// # }
+    /// ```
     #[cfg(zero_heap)]
-    pub fn spawn_static_simple<'storage, const N: usize>(
+    pub fn spawn_static_simple<const N: usize>(
         self,
-        storage: &'storage ThreadStorage<N>,
+        storage: &'static ThreadStorage<N>,
         entry: fn(),
-    ) -> Result<JoinHandleBorrowed<'storage, ()>> {
-        let mut handle: bindings::ove_thread_t = core::ptr::null_mut();
-        // SAFETY: see spawn_static above.
+    ) -> Result<JoinHandle<()>> {
+        // SAFETY: this trampoline expects a fn().
+        unsafe { self.init_static(storage, fn_simple_trampoline, entry as *mut _) }
+    }
+
+    // The trampoline must accept the function pointer passed as its argument.
+    #[cfg(zero_heap)]
+    unsafe fn init_static<const N: usize>(
+        self,
+        storage: &'static ThreadStorage<N>,
+        trampoline: unsafe extern "C" fn(*mut core::ffi::c_void),
+        entry: *mut core::ffi::c_void,
+    ) -> Result<JoinHandle<()>> {
+        if storage.claimed.swap(true, Ordering::Acquire) {
+            return Err(Error::Busy);
+        }
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: the claim gives C exclusive access to both static buffers.
         let rc = unsafe {
             bindings::ove_thread_init(
                 &mut handle,
                 UnsafeCell::raw_get(&storage.storage).cast(),
                 self.name.as_ptr() as *const _,
-                Some(fn_simple_trampoline),
-                entry as *mut core::ffi::c_void,
+                Some(trampoline),
+                entry,
                 self.priority.raw(),
                 N,
                 UnsafeCell::raw_get(&storage.stack).cast(),
             )
         };
-        Error::from_code(rc)?;
-        Ok(JoinHandleBorrowed::new(handle))
+        if let Err(error) = Error::from_code(rc) {
+            // A failed init leaves the output unchanged and starts no worker.
+            if handle.is_null() {
+                storage.claimed.store(false, Ordering::Release);
+            }
+            return Err(error);
+        }
+        Ok(JoinHandle::new(handle, &storage.claimed))
     }
 }
 
@@ -778,6 +801,7 @@ impl Builder {
 /// ```
 #[cfg(zero_heap)]
 pub struct ThreadStorage<const STACK_SIZE: usize> {
+    claimed: AtomicBool,
     storage: UnsafeCell<MaybeUninit<bindings::ove_thread_storage_t>>,
     stack: UnsafeCell<AlignedStack<STACK_SIZE>>,
 }
@@ -789,6 +813,7 @@ impl<const STACK_SIZE: usize> ThreadStorage<STACK_SIZE> {
     #[inline]
     pub const fn new() -> Self {
         Self {
+            claimed: AtomicBool::new(false),
             storage: UnsafeCell::new(MaybeUninit::zeroed()),
             stack: UnsafeCell::new(AlignedStack::new()),
         }
@@ -802,11 +827,8 @@ impl<const STACK_SIZE: usize> Default for ThreadStorage<STACK_SIZE> {
     }
 }
 
-// SAFETY: ThreadStorage's interior is touched only by the kernel after
-// spawn_static returns.  The kernel synchronizes its own access; the
-// Rust side never reads or writes the storage/stack again.  The
-// 'storage lifetime on JoinHandleBorrowed prevents the Rust side from
-// dropping the storage before the kernel is done with it.
+// SAFETY: the atomic claim excludes concurrent initialization and reuse
+// through native teardown. Static lifetime covers lost or detached owners.
 #[cfg(zero_heap)]
 unsafe impl<const STACK_SIZE: usize> Sync for ThreadStorage<STACK_SIZE> {}
 
@@ -875,13 +897,10 @@ type JoinHandleVariance<'storage, T> = (fn() -> T, fn(&'storage ()) -> &'storage
 ///     thread keeps running and the handle is consumed without
 ///     destroying the kernel object.
 ///
-/// The `'storage` lifetime ties this handle to caller-provided storage
-/// in zero-heap mode.  Heap-mode spawns return [`JoinHandle<T>`] (the
-/// `'storage = 'static` alias) — kernel owns storage, no borrow.
-/// Zero-heap spawns return `JoinHandleBorrowed<'storage, T>` with the
-/// lifetime tied to the [`ThreadStorage`] reference passed to
-/// [`Builder::spawn_static`] / [`Builder::spawn_static_simple`], so the
-/// borrow checker prevents dropping the storage before the handle.
+/// Both modes return [`JoinHandle<T>`] with a static storage lifetime.
+/// Zero-heap spawns require static storage even when the owner is local.
+/// Failed cleanup (including a self-join) consumes the owner and leaks
+/// native resources. Use [`Self::join`] to check the result explicitly.
 ///
 /// The `T` type parameter is reserved for future use (substrate doesn't
 /// surface a worker's return value today); ignore it and use
@@ -889,14 +908,13 @@ type JoinHandleVariance<'storage, T> = (fn() -> T, fn(&'storage ()) -> &'storage
 #[must_use = "dropping a JoinHandle requests stop and blocks until the worker exits"]
 pub struct JoinHandleBorrowed<'storage, T = ()> {
     handle: bindings::ove_thread_t,
+    #[cfg(zero_heap)]
+    claimed: &'storage AtomicBool,
     detached: bool,
     _phantom: PhantomData<JoinHandleVariance<'storage, T>>,
 }
 
-/// Heap-mode `JoinHandle`.  Alias of [`JoinHandleBorrowed`] with
-/// `'storage = 'static` (kernel owns the storage, no caller borrow).
-/// Matches the shape of `std::thread::JoinHandle` for source-level
-/// compatibility with std-style code.
+/// Owning handle returned by both heap and zero-heap builders.
 pub type JoinHandle<T = ()> = JoinHandleBorrowed<'static, T>;
 
 // SAFETY: same as Thread — the handle is RTOS-managed.
@@ -904,9 +922,14 @@ unsafe impl<'storage, T> Send for JoinHandleBorrowed<'storage, T> {}
 unsafe impl<'storage, T> Sync for JoinHandleBorrowed<'storage, T> {}
 
 impl<'storage, T> JoinHandleBorrowed<'storage, T> {
-    fn new(handle: bindings::ove_thread_t) -> Self {
+    fn new(
+        handle: bindings::ove_thread_t,
+        #[cfg(zero_heap)] claimed: &'storage AtomicBool,
+    ) -> Self {
         Self {
             handle,
+            #[cfg(zero_heap)]
+            claimed,
             detached: false,
             _phantom: PhantomData,
         }
@@ -944,6 +967,24 @@ impl<'storage, T> JoinHandleBorrowed<'storage, T> {
         !self.handle.is_null() && unsafe { bindings::ove_thread_should_stop(self.handle) }
     }
 
+    fn cleanup(&mut self) -> Result<()> {
+        self.detached = true; // Never retry a failed join from Drop.
+        if self.handle.is_null() {
+            return Err(Error::InvalidParam);
+        }
+        if unsafe { bindings::ove_thread_get_self() } == self.handle {
+            return Err(Error::WouldBlock);
+        }
+        #[cfg(not(zero_heap))]
+        let rc = unsafe { bindings::ove_thread_destroy(self.handle) };
+        #[cfg(zero_heap)]
+        let rc = unsafe { bindings::ove_thread_deinit(self.handle) };
+        Error::from_code(rc)?;
+        #[cfg(zero_heap)]
+        self.claimed.store(false, Ordering::Release);
+        Ok(())
+    }
+
     /// Wait for the worker to finish without requesting a stop first.
     ///
     /// Returns once the worker's entry function returns and the
@@ -955,19 +996,12 @@ impl<'storage, T> JoinHandleBorrowed<'storage, T> {
     /// `T` is always `()` today; the substrate doesn't surface worker
     /// return values.  The method signature reserves the parameter for
     /// a future expansion (matches `std::thread::JoinHandle::join`).
+    ///
+    /// # Errors
+    /// Returns [`Error::WouldBlock`] on self-join or the native cleanup error.
+    /// On error the owner is consumed and any static storage remains claimed.
     pub fn join(mut self) -> Result<T> {
-        if self.handle.is_null() {
-            return Err(Error::InvalidParam);
-        }
-        let handle = self.handle;
-        self.handle = core::ptr::null_mut();
-        self.detached = true; // prevent Drop from double-destroying
-        unsafe {
-            #[cfg(not(zero_heap))]
-            bindings::ove_thread_destroy(handle);
-            #[cfg(zero_heap)]
-            bindings::ove_thread_deinit(handle);
-        }
+        self.cleanup()?;
         // SAFETY: T is required by the type system to be () for now —
         // we transmute a unit to T because PhantomData<fn() -> T>
         // doesn't constrain T at runtime.  Once the substrate surfaces
@@ -1064,15 +1098,8 @@ impl<'storage, T> Drop for JoinHandleBorrowed<'storage, T> {
     /// Suppressed entirely by [`JoinHandle::detach`].
     fn drop(&mut self) {
         if !self.detached && !self.handle.is_null() {
-            unsafe { bindings::ove_thread_request_stop(self.handle) };
-            #[cfg(not(zero_heap))]
-            unsafe {
-                bindings::ove_thread_destroy(self.handle)
-            };
-            #[cfg(zero_heap)]
-            unsafe {
-                bindings::ove_thread_deinit(self.handle)
-            };
+            self.request_stop();
+            let _ = self.cleanup();
         }
     }
 }
@@ -1276,4 +1303,146 @@ pub fn thread_list(buf: &mut [ThreadInfo]) -> Result<&[ThreadInfo]> {
     let rc = unsafe { bindings::ove_thread_list(buf.as_mut_ptr(), buf.len(), &mut actual) };
     Error::from_code(rc)?;
     Ok(&buf[..actual.min(buf.len())])
+}
+
+#[cfg(test)]
+mod ownership {
+    use super::*;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    // Inert native calls. No worker runs and no stack or TCB is touched.
+    static SELF: AtomicBool = AtomicBool::new(false);
+    static FAIL: AtomicBool = AtomicBool::new(false);
+    static CLEANUPS: AtomicUsize = AtomicUsize::new(0);
+    static STOPS: AtomicUsize = AtomicUsize::new(0);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_thread_get_self() -> bindings::ove_thread_t {
+        if SELF.load(Relaxed) {
+            core::ptr::dangling_mut()
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_thread_request_stop(_: bindings::ove_thread_t) {
+        STOPS.fetch_add(1, Relaxed);
+    }
+
+    #[cfg_attr(zero_heap, unsafe(export_name = "ove_thread_deinit"))]
+    #[cfg_attr(not(zero_heap), unsafe(export_name = "ove_thread_destroy"))]
+    extern "C" fn cleanup(_: bindings::ove_thread_t) -> i32 {
+        CLEANUPS.fetch_add(1, Relaxed);
+        #[cfg(zero_heap)]
+        if PROBE.swap(false, Relaxed) {
+            let result = Builder::new().spawn_static_simple(&SLOT, || {});
+            BUSY.store(matches!(result, Err(Error::Busy)), Relaxed);
+            core::mem::forget(result);
+        }
+        if FAIL.load(Relaxed) {
+            Error::WouldBlock.to_code()
+        } else {
+            0
+        }
+    }
+
+    #[cfg(zero_heap)]
+    static SLOT: ThreadStorage<4096> = ThreadStorage::new();
+    #[cfg(zero_heap)]
+    static PROBE: AtomicBool = AtomicBool::new(false);
+    #[cfg(zero_heap)]
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    #[cfg(zero_heap)]
+    static INITS: AtomicUsize = AtomicUsize::new(0);
+
+    #[cfg(zero_heap)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn ove_thread_init(
+        out: *mut bindings::ove_thread_t,
+        _: *mut bindings::ove_thread_storage_t,
+        _: *const core::ffi::c_char,
+        _: bindings::ove_thread_fn,
+        _: *mut core::ffi::c_void,
+        _: bindings::ove_prio_t,
+        _: usize,
+        _: *mut core::ffi::c_void,
+    ) -> i32 {
+        INITS.fetch_add(1, Relaxed);
+        if FAIL.load(Relaxed) {
+            return Error::WouldBlock.to_code();
+        }
+        // SAFETY: the builder supplies its writable output slot.
+        unsafe { out.write(core::ptr::dangling_mut()) };
+        0
+    }
+
+    #[test]
+    fn cleanup_and_reuse() {
+        #[cfg(not(zero_heap))]
+        let owner = || JoinHandle::<()>::new(core::ptr::dangling_mut());
+        #[cfg(zero_heap)]
+        let mut owner = {
+            static SLOTS: [ThreadStorage<4096>; 3] = [const { ThreadStorage::new() }; 3];
+            let mut slots = SLOTS.iter();
+            move || {
+                Builder::new()
+                    .spawn_static_simple(slots.next().unwrap(), || {})
+                    .unwrap()
+            }
+        };
+        #[cfg(zero_heap)]
+        exclusive_storage();
+        CLEANUPS.store(0, Relaxed);
+        STOPS.store(0, Relaxed);
+        let h = owner();
+        FAIL.store(true, Relaxed);
+        assert_eq!(h.join(), Err(Error::WouldBlock));
+        assert_eq!(CLEANUPS.load(Relaxed), 1);
+        assert_eq!(STOPS.load(Relaxed), 0);
+        FAIL.store(false, Relaxed);
+        SELF.store(true, Relaxed);
+        assert_eq!(owner().join(), Err(Error::WouldBlock));
+        drop(owner());
+        assert_eq!(CLEANUPS.load(Relaxed), 1);
+        assert_eq!(STOPS.load(Relaxed), 1);
+    }
+
+    #[cfg(zero_heap)]
+    fn exclusive_storage() {
+        let simple = || Builder::new().spawn_static_simple(&SLOT, || {});
+        let coop = || Builder::new().spawn_static(&SLOT, |_| {});
+        FAIL.store(true, Relaxed);
+        assert_eq!(simple().unwrap_err(), Error::WouldBlock);
+        FAIL.store(false, Relaxed);
+        let h = coop().unwrap();
+        assert_eq!(simple().unwrap_err(), Error::Busy);
+        assert_eq!(INITS.load(Relaxed), 2);
+        PROBE.store(true, Relaxed);
+        h.join().unwrap();
+        assert!(BUSY.load(Relaxed));
+        drop(simple().unwrap());
+        let h = coop().unwrap();
+        FAIL.store(true, Relaxed);
+        assert_eq!(h.join(), Err(Error::WouldBlock));
+        FAIL.store(false, Relaxed);
+        assert_eq!(coop().unwrap_err(), Error::Busy);
+        static SLOTS: [ThreadStorage<4096>; 3] = [const { ThreadStorage::new() }; 3];
+        for (i, slot) in SLOTS.iter().enumerate() {
+            let h = Builder::new().spawn_static_simple(slot, || {}).unwrap();
+            match i {
+                0 => h.detach(),
+                1 => core::mem::forget(h),
+                _ => {
+                    FAIL.store(true, Relaxed);
+                    drop(h);
+                    FAIL.store(false, Relaxed);
+                }
+            }
+            assert_eq!(
+                Builder::new().spawn_static(slot, |_| {}).unwrap_err(),
+                Error::Busy
+            );
+        }
+    }
 }

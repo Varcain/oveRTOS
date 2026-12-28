@@ -221,7 +221,7 @@ impl Parse for ThreadArgs {
 /// Attribute macro: declare a function as a thread entry-point with a
 /// statically-allocated stack. Calling the generated wrapper spawns
 /// the thread once; subsequent calls return `Err(Error::Inval)`
-/// (the underlying [`ove::ThreadStorage`] is single-use).
+/// because the wrapper reserves its slot on the first attempt.
 ///
 /// ```ignore
 /// #[ove::thread(stack_size = 4096, name = "blinker")]

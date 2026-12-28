@@ -225,8 +225,8 @@ int ove_thread_destroy(ove_thread_t handle);
  * ove_thread_create(), even when the new thread preempts its creator before
  * that call returns.
  *
- * Task context only, after the scheduler has started: the result is undefined
- * before ove_thread_start_scheduler() and NULL in an ISR.
+ * Returns NULL in an ISR and on FreeRTOS before the scheduler starts,
+ * even if the kernel has already selected a task to run.
  *
  * @return Handle of the calling thread, or NULL on a thread oveRTOS did not
  *         create (the startup or main thread, idle, RTOS service threads,

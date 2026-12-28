@@ -8,9 +8,15 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "ove/thread.h"
 #include "cpp/framework/ove_test.hpp"
 #include <cstdio>
 #include <cstdlib>
+
+static BaseType_t dormant_tag(void *)
+{
+	return pdFALSE;
+}
 
 static void run_mutex_suite(void *)
 {
@@ -31,6 +37,14 @@ int main()
 	if (xTaskCreateStatic(run_mutex_suite, "tests", configMINIMAL_STACK_SIZE, nullptr,
 			      tskIDLE_PRIORITY + 1, stack, &task) == nullptr)
 		return 1;
+	/* FreeRTOS selects a task before startup. Its tag is not the caller's. */
+	TaskHandle_t selected = xTaskGetCurrentTaskHandle();
+	vTaskSetApplicationTaskTag(selected, dormant_tag);
+	if (ove_thread_get_self() != nullptr) {
+		std::puts("startup inherited the dormant task's identity");
+		return 1;
+	}
+	vTaskSetApplicationTaskTag(selected, nullptr);
 	vTaskStartScheduler();
 	return 1;
 }

@@ -104,7 +104,7 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 | Entry — no token | `void(void*)` | `spawn_simple(fn())` | `fn()` |
 | Entry — cooperative | `void(stop_token)` | `FnOnce(StopToken)` / `fn(StopToken)` | first param `StopToken` |
 | Capturing closure | heap mode only | heap `spawn` (`FnOnce`) | via context pointer arg |
-| Zero-heap form | caller storage + stack | `spawn_static(&storage, …)` | embedded `Backing` (stack in handle) |
+| Zero-heap form | caller storage + stack | `spawn_static(&STORAGE, …)` or `spawn_static_simple(&STORAGE, …)` | embedded `Backing` (stack in handle) |
 | Drop / deinit | `~Thread` → request-stop + join | `Drop` → request-stop + destroy | `deinit()` → request-stop + deinit |
 | Opt out of join-on-drop | `detach()` (heap; deleted in zero-heap) | `detach()` | `detach()` |
 | Idempotent deinit | yes | yes | yes |
@@ -112,7 +112,7 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 | Request stop | `Thread::request_stop()` | `Thread::request_stop()` | `Thread.requestStop()` |
 | Suspend / resume | `suspend()` / `resume()` → `Result<void>` | `suspend()` / `resume()` → `Result<()>` on `Thread` and `JoinHandle` | `suspendThread()` / `resumeThread()` → `Error!void` |
 | Current thread | `this_thread::self()` / `get_id()` (null handle on a thread oveRTOS did not create, or from an ISR) | `Thread::current() -> Option<Thread>` (`None` there) | `getSelf()` (null there) |
-| From an ISR | `thread_list` → `Error::WouldBlock`; sleeps return at once | `spawn_cooperative` / `spawn_simple` / `spawn_static[_simple]` / `thread_list` → `Error::WouldBlock`; `sleep_ms` returns at once | `threadList` → `error.WouldBlock`; `sleepMs` returns at once |
+| From an ISR | `thread_list` → `Error::WouldBlock`; sleeps return at once | `spawn_cooperative` / `spawn_simple` / `spawn_static[_simple]` / `thread_list` → `Error::WouldBlock` (claimed static storage returns `Error::Busy` first); `sleep_ms` returns at once | `threadList` → `error.WouldBlock`; `sleepMs` returns at once |
 | Priority | `ove_prio_t` (C enum) + `ove::prio_above`/`prio_below` | `Priority` newtype (`u8` level, anchor consts, `above`/`below`) | `Priority` non-exhaustive `enum(c_uint)` (`above`/`below`) |
 | State | `ove_thread_state_t` (C enum) | `ThreadState` enum | `State` `enum(c_uint)` |
 
@@ -122,6 +122,14 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   cooperative stop, then joins/destroys. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
+- Rust zero-heap builders now require `&'static ThreadStorage<N>`. Move local
+  storage to a `static` and use one slot per concurrent worker. Both builders
+  return `Error::Busy` for a claimed slot. Successful join or drop permits
+  reuse. Detach, `mem::forget` and failed cleanup reserve the slot permanently.
+  The zero-heap `thread!` macro unwraps the result and panics on a busy slot.
+- Rust `join()` consumes the owner even on error. It returns `Error::WouldBlock`
+  for self-join and propagates native cleanup errors in both modes. Drop
+  cannot report failure. Neither path retries or releases resources on error.
 - Cooperative cancellation is the supported shutdown path: the entry loops
   `while (!stop_requested())` and the owner calls `request_stop()` (implicitly
   via drop, or explicitly).
@@ -134,8 +142,9 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   `OVE_ERR_WOULD_BLOCK`, `ove_thread_get_self` returns NULL and millisecond
   sleeps and delays return at once. The bindings' list, current-thread and
   sleep calls pass this through. Spawning and owner teardown are task-context
-  only: Rust heap `spawn` and Zig `spawn` allocate first, C++ construction
-  asserts on the error, and C++/Rust/Zig teardown ignores it.
+  only. Rust heap `spawn` and Zig `spawn` allocate first. C++ construction
+  asserts on the error. Rust `join()` returns `Error::WouldBlock`. Rust Drop
+  and C++ and Zig teardown discard the error.
 - Native pthread workers have no oveRTOS identity even when an oveRTOS task
   created them; they do not inherit its stop flag or state attribution.
 - `Priority` is a level on the 0..31 scale in every binding. The named values

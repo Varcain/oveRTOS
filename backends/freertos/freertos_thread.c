@@ -258,6 +258,9 @@ int ove_thread_destroy(ove_thread_t handle)
 ove_thread_t ove_thread_get_self(void)
 {
 	OVE_RETURN_IF_ISR(NULL);
+	/* The kernel can select a dormant task before the first context switch. */
+	if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
+		return NULL;
 	return (ove_thread_t)xTaskGetApplicationTaskTag(xTaskGetCurrentTaskHandle());
 }
 

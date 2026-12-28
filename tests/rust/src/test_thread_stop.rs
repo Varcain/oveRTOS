@@ -178,7 +178,7 @@ fn test_builder_defaults() {
 }
 
 /// 8. (zero-heap only) Builder::spawn_static with ThreadStorage<N>
-/// gives borrow-checked storage lifetime and cooperative-drop semantics.
+/// uses static storage and requests cooperative stop on drop.
 #[cfg(zero_heap)]
 fn test_spawn_static_borrowed() {
     use ove::ThreadStorage;
