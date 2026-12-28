@@ -171,10 +171,8 @@ impl OveTimeDriver {
         }
         #[cfg(zero_heap)]
         {
-            // Zero-heap: backend storage is a static slot in BSS,
-            // initialised by ove_timer_init_ns. Matches the pattern
-            // used by `ove::timer!` macro. ensure_alarm() is gated to
-            // run exactly once (InitMut::try_get + init pair).
+            // The driver serialises the first-use check and initialisation
+            // in a critical section and keeps this slot for its lifetime.
             static mut ALARM_STORAGE: bindings::ove_timer_storage_t =
                 unsafe { ::core::mem::zeroed() };
             let mut handle: bindings::ove_timer_t = ptr::null_mut();

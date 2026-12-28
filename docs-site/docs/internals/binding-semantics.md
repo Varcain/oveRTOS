@@ -480,7 +480,7 @@ native contracts.
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Create | `Timer(cb, user, period_ms, one_shot)` | `Timer::new(cb, period_ms, one_shot)` / `from_static` | `Timer.create(alloc, cfg, cb, args)` |
+| Create | `Timer(cb, user, period_ms, one_shot)` | `Timer::create(&STORAGE, cb, period_ms, one_shot)`, heap `Timer::new` or unsafe zero-heap `Timer::from_static` | `Timer.create(alloc, cfg, cb, args)` |
 | Mode | `one_shot` bool | `one_shot` bool | `cfg.mode = .periodic / .one_shot` |
 | Callback shape | `ove_timer_fn` | `fn()` | `fn()` / `fn(*Ctx)` |
 | start / stop / reset | `Result<void>` | `Result<()>` | `Error!void` |
@@ -494,6 +494,11 @@ native contracts.
   and destroys the underlying timer. `reset()` restarts the period from now.
 - Dropping or deinitialising the handle waits for a callback that is running,
   so none of the three may do it from the timer's own callback.
+- Rust's `Timer::create` ignores `TimerStorage` in heap mode. In zero-heap
+  mode, a second claim returns `Error::Busy` until deinitialisation completes,
+  even after stop or one-shot expiry. Forgetting the timer keeps the claim
+  forever. Each `timer!` expansion unwraps creation and panics on a collision.
+  Raw `from_static` callers must provide exclusive, stable backing themselves.
 
 ---
 

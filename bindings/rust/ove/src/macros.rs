@@ -296,6 +296,12 @@ macro_rules! queue {
 
 /// Create a [`crate::Timer`] that works in both heap and zero-heap modes.
 ///
+/// # Panics
+/// Panics on creation failure. Each zero-heap expansion has one storage
+/// slot, so repeating it before the previous timer finishes dropping or
+/// after forgetting that timer panics. Use [`crate::Timer::create`] to
+/// handle the error instead.
+///
 /// # Example
 /// ```ignore
 /// let t = ove::timer!(my_callback, 100, false);
@@ -310,16 +316,8 @@ macro_rules! timer {
         }
         #[cfg(zero_heap)]
         {
-            static mut _S: $crate::ffi::ove_timer_storage_t = unsafe { core::mem::zeroed() };
-            unsafe {
-                $crate::Timer::from_static(
-                    core::ptr::addr_of_mut!(_S),
-                    $callback,
-                    $period_ms,
-                    $one_shot,
-                )
-            }
-            .unwrap()
+            static _S: $crate::TimerStorage = $crate::TimerStorage::new();
+            $crate::Timer::create(&_S, $callback, $period_ms, $one_shot).unwrap()
         }
     }};
 }

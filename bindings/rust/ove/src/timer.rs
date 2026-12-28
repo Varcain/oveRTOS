@@ -15,6 +15,8 @@
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
+#[cfg(zero_heap)]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bindings;
 use crate::error::{Error, Result};
@@ -40,10 +42,12 @@ const _: () = assert!(
     "ove::timer: fn() and *mut c_void must be the same size for FFI round-trip"
 );
 
-/// Caller-owned storage for a [`Timer`] in zero-heap mode (see
-/// [`crate::MutexStorage`]).
+/// Caller-owned storage for one [`Timer`] at a time in zero-heap mode.
+/// Declare it in a `static` and pass a reference to [`Timer::create`].
 #[allow(dead_code)]
 pub struct TimerStorage {
+    #[cfg(zero_heap)]
+    claimed: AtomicBool,
     storage: UnsafeCell<MaybeUninit<bindings::ove_timer_storage_t>>,
 }
 
@@ -52,6 +56,8 @@ impl TimerStorage {
     #[inline]
     pub const fn new() -> Self {
         Self {
+            #[cfg(zero_heap)]
+            claimed: AtomicBool::new(false),
             storage: UnsafeCell::new(MaybeUninit::zeroed()),
         }
     }
@@ -63,8 +69,20 @@ impl Default for TimerStorage {
     }
 }
 
-// SAFETY: see crate::MutexStorage.
+// SAFETY: only the claim holder can access the cell. Heap timers ignore it.
 unsafe impl Sync for TimerStorage {}
+
+// Fields drop after Timer::drop runs native deinit. A failed init drops
+// the local claim immediately, while forgetting the timer keeps it held.
+#[cfg(zero_heap)]
+struct Claim(&'static AtomicBool);
+
+#[cfg(zero_heap)]
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// Software timer with a safe Rust callback.
 ///
@@ -78,6 +96,8 @@ unsafe impl Sync for TimerStorage {}
 /// so never drop it from its own callback.
 pub struct Timer {
     handle: bindings::ove_timer_t,
+    #[cfg(zero_heap)]
+    claim: Option<Claim>,
 }
 
 impl Timer {
@@ -110,7 +130,9 @@ impl Timer {
     /// Create from caller-provided static storage.
     ///
     /// # Safety
-    /// Caller must ensure `storage` outlives the `Timer`.
+    /// Provide a non-null, aligned, writable storage object at a stable
+    /// address. Give C exclusive access until initialisation fails or
+    /// deinitialisation completes, forever if the timer is forgotten.
     #[cfg(zero_heap)]
     pub unsafe fn from_static(
         storage: *mut bindings::ove_timer_storage_t,
@@ -131,11 +153,16 @@ impl Timer {
             )
         };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            claim: None,
+        })
     }
 
-    /// Mode-agnostic constructor (see [`crate::Mutex::create`]).  Heap mode
-    /// ignores `storage`; zero-heap mode backs the timer with it.
+    /// Heap mode ignores `storage`. In zero-heap mode, reuse returns
+    /// [`Error::Busy`] until the previous timer completes deinitialisation.
+    /// Stopping the timer or firing once keeps the storage claimed.
+    /// Forgetting the timer reserves it permanently.
     pub fn create(
         storage: &'static TimerStorage,
         callback: fn(),
@@ -149,8 +176,15 @@ impl Timer {
         }
         #[cfg(zero_heap)]
         {
+            if storage.claimed.swap(true, Ordering::Acquire) {
+                return Err(Error::Busy);
+            }
+            let claim = Claim(&storage.claimed);
             let ptr = UnsafeCell::raw_get(&storage.storage).cast();
-            unsafe { Self::from_static(ptr, callback, period_ms, one_shot) }
+            // SAFETY: the claim covers the static cell through native deinit.
+            let mut timer = unsafe { Self::from_static(ptr, callback, period_ms, one_shot) }?;
+            timer.claim = Some(claim);
+            Ok(timer)
         }
     }
 
@@ -217,3 +251,68 @@ impl Timer {
 }
 
 crate::ove_handle_impl!(Timer, ove_timer_destroy, ove_timer_deinit);
+
+#[cfg(all(test, zero_heap, feature = "std"))]
+mod ownership {
+    use super::*;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    static SLOT: TimerStorage = TimerStorage::new();
+    static INITS: AtomicUsize = AtomicUsize::new(0);
+    static BUSY_DURING_DROP: AtomicBool = AtomicBool::new(false);
+
+    // Inert native calls never touch the backing or schedule callbacks.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn ove_timer_init(
+        out: *mut bindings::ove_timer_t,
+        storage: *mut bindings::ove_timer_storage_t,
+        _: bindings::ove_timer_fn,
+        _: *mut core::ffi::c_void,
+        period_ms: u32,
+        _: i32,
+    ) -> i32 {
+        if storage == SLOT.storage.get().cast() {
+            INITS.fetch_add(1, Relaxed);
+            if period_ms == 0 {
+                return Error::InvalidParam.to_code();
+            }
+        }
+        unsafe { out.write(storage.cast()) };
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_timer_deinit(handle: bindings::ove_timer_t) {
+        if handle == SLOT.storage.get().cast() {
+            let other = Timer::create(&SLOT, || {}, 1, false);
+            BUSY_DURING_DROP.store(matches!(other, Err(Error::Busy)), Relaxed);
+            core::mem::forget(other);
+        }
+    }
+
+    #[test]
+    fn exclusive_until_deinit_returns() {
+        let make = |period| Timer::create(&SLOT, || {}, period, false);
+        assert!(matches!(make(0), Err(Error::InvalidParam)));
+        let owner = make(1).unwrap();
+        let other = std::thread::spawn(move || make(1)).join().unwrap();
+        assert!(matches!(other, Err(Error::Busy)));
+        drop(owner);
+        assert!(BUSY_DURING_DROP.load(Relaxed));
+        core::mem::forget(make(1).unwrap());
+        assert!(matches!(make(1), Err(Error::Busy)));
+        assert_eq!(INITS.load(Relaxed), 3);
+    }
+
+    #[test]
+    fn macro_reuses_only_after_drop() {
+        fn make() -> Timer {
+            crate::timer!(|| {}, 1, true)
+        }
+        let owner = make();
+        assert!(std::panic::catch_unwind(make).is_err());
+        drop(owner);
+        core::mem::forget(make());
+        assert!(std::panic::catch_unwind(make).is_err());
+    }
+}
