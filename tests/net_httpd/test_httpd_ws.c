@@ -1119,12 +1119,37 @@ static int case_counted_log(int unused)
 	if (fd < 0)
 		return 2;
 	char text[601], frame[1024];
+	/* The upgrade response can arrive before the slot accepts broadcasts. */
+	const uint8_t ping[] = {0x89, 0x80, 0x12, 0x34, 0x56, 0x78};
+	if (send(fd, ping, sizeof(ping), MSG_NOSIGNAL) != sizeof(ping)) {
+		say("log ping send failed");
+		return 2;
+	}
+	int opcode = ws_recv(fd, frame, sizeof(frame), 2000);
+	if (opcode != 0xA || frame[0] != '\0') {
+		say("log expected empty pong, got opcode %d", opcode);
+		return 2;
+	}
 	memset(text, 'L', 600);
 	text[600] = 'T'; /* no trailing NUL; only the counted prefix is a log line */
-	if (ove_httpd_log_append_n(text, 600) != OVE_OK ||
-	    ws_recv(fd, frame, sizeof(frame), 2000) != 1 || strlen(frame) != 600 ||
-	    memcmp(frame, text, 600) != 0)
+	int rc = ove_httpd_log_append_n(text, 600);
+	if (rc != OVE_OK) {
+		say("log append failed with %d", rc);
 		return 3;
+	}
+	opcode = ws_recv(fd, frame, sizeof(frame), 2000);
+	if (opcode != 1) {
+		say("log expected text frame, got opcode %d", opcode);
+		return 3;
+	}
+	if (strlen(frame) != 600) {
+		say("log expected 600 bytes, got %zu", strlen(frame));
+		return 3;
+	}
+	if (memcmp(frame, text, 600) != 0) {
+		say("log frame content mismatch");
+		return 3;
+	}
 	text[599] = 0;
 	if (ove_httpd_log_append_n(text, 600) != OVE_ERR_INVALID_PARAM ||
 	    ws_recv(fd, frame, sizeof(frame), 100) != -1)
