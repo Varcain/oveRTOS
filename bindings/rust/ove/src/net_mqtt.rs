@@ -17,12 +17,25 @@
 //! may disconnect but must not reconnect, destroy the client or start another
 //! packet operation on the same client before returning.
 //!
+//! ## Zero-heap migration
+//!
+//! Use `Client<'_>` in type annotations and keep the mutable borrow of
+//! [`ClientStorage`] until the client drops. A client from [`crate::mqtt_client!`]
+//! has type `Client<'static>`. Forgetting either client leaves its storage
+//! reserved. Heap clients keep the original `Client` type and ignore storage.
+//!
 //! ## Async alternative
 //!
 //! For async MQTT on top of [`crate::async_net`] use the
 //! [`rust-mqtt`](https://crates.io/crates/rust-mqtt) crate from crates.io.
 //! Supports MQTT 3.1.1 and 5.0, QoS 0/1/2, no_std mode. See
 //! [`crate::async_net`]'s module docs for the full pairing recipe.
+
+#[cfg(zero_heap)]
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::bindings;
 use crate::error::{Error, Result};
@@ -138,14 +151,25 @@ unsafe extern "C" fn mqtt_trampoline(
 
 /// Backing storage for an MQTT client in zero-heap mode.
 ///
-/// ```ignore
+/// ```no_run
+/// use ove::net_mqtt::{Client, ClientStorage};
 /// let mut storage = ClientStorage::new();
-/// let mut mqtt = Client::create(&mut storage)?;
+/// let client = Client::create(&mut storage).unwrap();
+/// drop(client);
 /// ```
-// FFI handle storage; the field is only addressed via raw pointers
-// passed to C, so clippy's `field is never read` doesn't apply.
-#[allow(dead_code)]
-pub struct ClientStorage(bindings::ove_mqtt_client_storage_t);
+pub struct ClientStorage {
+    #[cfg(not(zero_heap))]
+    _unused: bindings::ove_mqtt_client_storage_t,
+    #[cfg(zero_heap)]
+    raw: UnsafeCell<bindings::ove_mqtt_client_storage_t>,
+    #[cfg(zero_heap)]
+    claimed: AtomicBool,
+}
+
+// SAFETY: only the successful claimant can access the native storage.
+// Drop releases the claim after deinitialization. Forget keeps it reserved.
+#[cfg(zero_heap)]
+unsafe impl Sync for ClientStorage {}
 
 impl Default for ClientStorage {
     fn default() -> Self {
@@ -154,56 +178,127 @@ impl Default for ClientStorage {
 }
 
 impl ClientStorage {
-    /// Zero-initialised backing storage for a [`Client`] in zero-heap
-    /// mode.  Place in a `static` and pass to [`Client::from_static`].
-    pub fn new() -> Self {
-        Self(unsafe { core::mem::zeroed() })
+    /// Fresh storage for one client at a time.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(not(zero_heap))]
+            _unused: unsafe { core::mem::zeroed() },
+            #[cfg(zero_heap)]
+            raw: UnsafeCell::new(unsafe { core::mem::zeroed() }),
+            #[cfg(zero_heap)]
+            claimed: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(zero_heap)]
+    #[doc(hidden)]
+    pub fn create_static(&'static self) -> Result<Client<'static>> {
+        Client::claim(self)
+    }
+}
+
+/// Heap-allocated MQTT 3.1.1 client with automatic cleanup on drop.
+#[cfg(not(zero_heap))]
+pub struct Client {
+    handle: bindings::ove_mqtt_client_t,
+}
+
+#[cfg(not(zero_heap))]
+impl Client {
+    /// Create a new MQTT client via heap allocation.
+    pub fn new() -> Result<Self> {
+        let mut handle = core::ptr::null_mut();
+        let rc = unsafe { bindings::ove_mqtt_client_create(&mut handle) };
+        Error::from_code(rc)?;
+        Ok(Self { handle })
+    }
+
+    /// Heap mode ignores the storage.
+    pub fn create(_: &mut ClientStorage) -> Result<Self> {
+        Self::new()
     }
 }
 
 /// MQTT 3.1.1 client.
 ///
 /// Wraps `ove_mqtt_client_t` with automatic cleanup on drop.
-pub struct Client {
+///
+/// ```compile_fail,E0597
+/// use ove::net_mqtt::{Client, ClientStorage};
+/// fn escape() {
+///     let client = {
+///         let mut storage = ClientStorage::new();
+///         Client::create(&mut storage).unwrap()
+///     };
+///     drop(client);
+/// }
+/// ```
+///
+/// ```compile_fail,E0499
+/// use ove::net_mqtt::{Client, ClientStorage};
+/// fn overlap() {
+///     let mut storage = ClientStorage::new();
+///     let first = Client::create(&mut storage).unwrap();
+///     let second = Client::create(&mut storage).unwrap();
+///     drop((first, second));
+/// }
+/// ```
+#[cfg(zero_heap)]
+#[derive(Debug)]
+pub struct Client<'a> {
     handle: bindings::ove_mqtt_client_t,
+    claim: Option<&'a AtomicBool>,
 }
 
-impl Client {
-    /// Create a new MQTT client via heap allocation (only in heap mode).
-    #[cfg(not(zero_heap))]
-    pub fn new() -> Result<Self> {
-        let mut handle: bindings::ove_mqtt_client_t = core::ptr::null_mut();
-        let rc = unsafe { bindings::ove_mqtt_client_create(&mut handle) };
-        Error::from_code(rc)?;
-        Ok(Self { handle })
-    }
-
-    /// Create from caller-provided static storage.
+#[cfg(zero_heap)]
+impl<'a> Client<'a> {
+    /// Create from caller-provided storage.
     ///
     /// # Safety
-    /// Caller must ensure `storage` outlives the `Client` and is not
-    /// shared with another primitive.
-    #[cfg(zero_heap)]
+    /// The storage must be fresh or deinitialized, stable and exclusively
+    /// reserved until deinit, including if this client is forgotten.
     pub unsafe fn from_static(storage: *mut bindings::ove_mqtt_client_storage_t) -> Result<Self> {
-        let mut handle: bindings::ove_mqtt_client_t = core::ptr::null_mut();
+        let mut handle = core::ptr::null_mut();
         let rc = unsafe { bindings::ove_mqtt_client_init(&mut handle, storage) };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            claim: None,
+        })
     }
 
-    /// Create a client that works in both heap and zero-heap modes.
-    pub fn create(storage: &mut ClientStorage) -> Result<Self> {
-        #[cfg(not(zero_heap))]
-        {
-            let _ = storage;
-            Self::new()
-        }
-        #[cfg(zero_heap)]
-        {
-            unsafe { Self::from_static(&mut storage.0) }
-        }
+    /// Exclusively borrow storage until drop. Returns `Busy` after forget.
+    pub fn create(storage: &'a mut ClientStorage) -> Result<Self> {
+        Self::claim(storage)
     }
 
+    fn claim(storage: &'a ClientStorage) -> Result<Self> {
+        storage
+            .claimed
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| Error::Busy)?;
+        // SAFETY: the claim excludes all other users for the full borrow.
+        match unsafe { Self::from_static(storage.raw.get()) } {
+            Ok(mut client) => {
+                client.claim = Some(&storage.claimed);
+                Ok(client)
+            }
+            Err(error) => {
+                // Native init validates its arguments before touching storage.
+                storage.claimed.store(false, Ordering::Release);
+                Err(error)
+            }
+        }
+    }
+}
+
+// Heap clients have no storage lifetime. Share the packet operations.
+#[cfg(not(zero_heap))]
+type ClientImpl<'a> = Client;
+#[cfg(zero_heap)]
+use Client as ClientImpl;
+
+impl ClientImpl<'_> {
     /// Connect to an MQTT broker.
     ///
     /// `on_message` is called for each incoming publish (topic + payload).
@@ -306,9 +401,100 @@ impl Client {
     }
 }
 
+// SAFETY: transferring the sole owner preserves exclusive client access.
+#[cfg(zero_heap)]
+unsafe impl Send for Client<'_> {}
+
+#[cfg(zero_heap)]
+impl Drop for Client<'_> {
+    fn drop(&mut self) {
+        unsafe { bindings::ove_mqtt_client_deinit(self.handle) };
+        if let Some(claim) = self.claim {
+            claim.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(not(zero_heap))]
 crate::ove_handle_impl!(
     Client,
     ove_mqtt_client_destroy,
     ove_mqtt_client_deinit,
     send_only
 );
+
+#[cfg(all(test, feature = "std"))]
+mod ownership {
+    use super::*;
+
+    // Inert handles. The spies never read or write native storage.
+    #[cfg(zero_heap)]
+    static SLOT: ClientStorage = ClientStorage::new();
+    #[cfg(zero_heap)]
+    static BUSY_DURING_CLEANUP: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(zero_heap)]
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_mqtt_client_init(
+        out: &mut bindings::ove_mqtt_client_t,
+        storage: *mut bindings::ove_mqtt_client_storage_t,
+    ) -> i32 {
+        *out = storage.cast();
+        0
+    }
+
+    #[cfg(not(zero_heap))]
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_mqtt_client_create(out: &mut bindings::ove_mqtt_client_t) -> i32 {
+        *out = core::ptr::dangling_mut();
+        0
+    }
+
+    #[cfg_attr(zero_heap, unsafe(export_name = "ove_mqtt_client_deinit"))]
+    #[cfg_attr(not(zero_heap), unsafe(export_name = "ove_mqtt_client_destroy"))]
+    extern "C" fn cleanup(_handle: bindings::ove_mqtt_client_t) {
+        #[cfg(zero_heap)]
+        if _handle == SLOT.raw.get().cast() {
+            let result = SLOT.create_static();
+            BUSY_DURING_CLEANUP.store(matches!(result, Err(Error::Busy)), Ordering::Relaxed);
+            core::mem::forget(result);
+        }
+    }
+
+    #[cfg(zero_heap)]
+    #[test]
+    fn release_after_deinit() {
+        drop(SLOT.create_static().unwrap());
+        assert!(BUSY_DURING_CLEANUP.load(Ordering::Relaxed));
+        drop(SLOT.create_static().unwrap());
+    }
+
+    #[cfg(zero_heap)]
+    #[test]
+    fn local_storage() {
+        let mut storage = ClientStorage::new();
+        drop(Client::create(&mut storage).unwrap());
+        core::mem::forget(Client::create(&mut storage).unwrap());
+        assert!(matches!(Client::create(&mut storage), Err(Error::Busy)));
+    }
+
+    #[cfg(zero_heap)]
+    #[test]
+    fn macro_storage() {
+        let open = || crate::mqtt_client!();
+        let first = open();
+        assert!(std::panic::catch_unwind(open).is_err());
+        drop(first);
+        core::mem::forget(open());
+        assert!(std::panic::catch_unwind(open).is_err());
+    }
+
+    #[cfg(not(zero_heap))]
+    #[test]
+    fn heap_clients_are_independent() {
+        let mut storage = ClientStorage::new();
+        let first: Client = Client::create(&mut storage).unwrap();
+        let second = Client::create(&mut storage).unwrap();
+        drop((storage, first, second, crate::mqtt_client!()));
+    }
+}

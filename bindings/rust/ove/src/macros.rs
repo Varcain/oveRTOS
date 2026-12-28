@@ -620,7 +620,8 @@ macro_rules! http_client {
 /// Create a [`crate::net_mqtt::Client`] that works in both heap and zero-heap
 /// modes.  In zero-heap mode the per-connection RX/TX buffers
 /// (`CONFIG_OVE_NET_MQTT_RX_BUF` / `CONFIG_OVE_NET_MQTT_TX_BUF`) live in the
-/// client storage.
+/// client storage. Each zero-heap expansion owns one static slot and panics
+/// if called again before the previous client drops, including after forget.
 #[cfg(has_net_mqtt)]
 #[macro_export]
 macro_rules! mqtt_client {
@@ -631,8 +632,9 @@ macro_rules! mqtt_client {
         }
         #[cfg(zero_heap)]
         {
-            static mut _S: $crate::ffi::ove_mqtt_client_storage_t = unsafe { core::mem::zeroed() };
-            unsafe { $crate::net_mqtt::Client::from_static(core::ptr::addr_of_mut!(_S)) }.unwrap()
+            static STORAGE: $crate::net_mqtt::ClientStorage =
+                $crate::net_mqtt::ClientStorage::new();
+            STORAGE.create_static().unwrap()
         }
     }};
 }
