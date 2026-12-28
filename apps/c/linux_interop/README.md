@@ -732,6 +732,12 @@ FreeRTOS' QEMU linker emits `.bss` as loadable `PROGBITS`, so its generated
 flash image includes those zero-filled bytes; the table intentionally reports
 the actual artifact rather than only `.text`.
 
+To save internal SRAM, NuttX on STM32F746G-DISCO limits LXP to 10 task slots
+and eight 2 KiB pipes. It retains nine program regions with remote execution
+enabled and eight otherwise. Threads and `vfork` children share the task slots,
+and each socket pair uses two pipes. These limits reduce the number of tasks
+and SSH pipelines that can run concurrently.
+
 ## Build & run
 
 ```sh

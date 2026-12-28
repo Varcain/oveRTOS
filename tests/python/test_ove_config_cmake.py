@@ -43,10 +43,12 @@ def layout(rtos, board, profile):
     if board == AN500:
         defs.append("LXP_NPIPE=12")
     if board == STM:
-        defs += ["LXP_WFS_POOL=0x40000u", "LXP_NPIPE=12"]
+        defs.append("LXP_WFS_POOL=0x40000u")
         if rtos == "nuttx":
+            defs += ["LXP_NSLOT=10", "LXP_NPIPE=8"]
             defs += ["LXP_PIPE_BUF=2048", "LXP_WFS_POOL_BASE=0xC07C0000u"]
         else:
+            defs.append("LXP_NPIPE=12")
             section = "SDRAM1" if rtos == "zephyr" else ".sdram_bss"
             defs.append(f'LXP_FAR_BSS=__attribute__((section("{section}")))')
         if not remote and rtos != "zephyr":
