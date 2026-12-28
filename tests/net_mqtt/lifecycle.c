@@ -4,6 +4,7 @@
  */
 
 #include "framework/ove_test.h"
+#include "ove_net_tls_internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -319,11 +320,13 @@ int ove_tls_send(ove_tls_t tls, const void *data, size_t size, size_t *sent)
 	return scripted_send(data, size, sent);
 }
 
-int ove_tls_recv(ove_tls_t tls, void *data, size_t size, size_t *received)
+int ove_tls_recv_timed(ove_tls_t tls, void *data, size_t size, size_t *received, uint64_t timeout)
 {
-	if (!tls || !tls->ssl)
+	if (!tls || !tls->ssl) {
 		++probe.bad_cleanup;
-	return scripted_recv(data, size, received);
+		return OVE_ERR_INVALID_PARAM;
+	}
+	return ove_socket_recv(tls->sock, data, size, received, timeout);
 }
 #endif
 

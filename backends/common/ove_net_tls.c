@@ -20,6 +20,7 @@
 #include "ove/net_sntp.h"
 #include "ove/hal/hal_entropy.h"
 #include "ove_backend_common.h"
+#include "ove_net_tls_internal.h"
 
 #include "mbedtls/ssl.h"
 #include "mbedtls/entropy.h"
@@ -483,13 +484,8 @@ int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size_t *sent)
 	return OVE_OK;
 }
 
-int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received)
+static int tls_read_result(int ret, size_t *received)
 {
-	if (!tls || !buf)
-		return OVE_ERR_INVALID_PARAM;
-	struct ove_tls *t = tls;
-
-	int ret = mbedtls_ssl_read(t->ssl, buf, len);
 	if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
 		return OVE_ERR_NET_CLOSED;
 	if (ret < 0)
@@ -498,6 +494,71 @@ int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received)
 		*received = (size_t)ret;
 	return OVE_OK;
 }
+
+int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received)
+{
+	if (!tls || !buf)
+		return OVE_ERR_INVALID_PARAM;
+	return tls_read_result(mbedtls_ssl_read(tls->ssl, buf, len), received);
+}
+
+#if defined(CONFIG_OVE_NET_MQTT) && defined(CONFIG_OVE_NET_TLS)
+struct timed_bio {
+	ove_socket_t sock;
+	uint64_t start;
+	uint64_t timeout;
+	int expired;
+};
+
+static int timed_send(void *ctx, const unsigned char *buf, size_t len)
+{
+	struct timed_bio *bio = ctx;
+	return bio_send(bio->sock, buf, len);
+}
+
+static int timed_recv(void *ctx, unsigned char *buf, size_t len)
+{
+	struct timed_bio *bio = ctx;
+	uint64_t remaining = bio->timeout;
+	if (remaining != 0 && remaining != OVE_WAIT_FOREVER) {
+		uint64_t elapsed = ove_time_now_steady_ns() - bio->start;
+		if (elapsed >= remaining) {
+			bio->expired = 1;
+			return MBEDTLS_ERR_SSL_WANT_READ;
+		}
+		remaining -= elapsed;
+	}
+	size_t received = 0;
+	int ret = ove_socket_recv(bio->sock, buf, len, &received, remaining);
+	if (ret == OVE_ERR_TIMEOUT) {
+		/* WANT_READ keeps a partially received record resumable. */
+		bio->expired = 1;
+		return MBEDTLS_ERR_SSL_WANT_READ;
+	}
+	if (ret == OVE_ERR_NET_CLOSED)
+		return 0;
+	if (ret != OVE_OK)
+		return MBEDTLS_ERR_NET_RECV_FAILED;
+	return (int)received;
+}
+
+int ove_tls_recv_timed(ove_tls_t tls, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
+{
+	/* Only the BIO waits, so buffered plaintext remains available even on a poll.
+	 * mbedTLS shares one context between both callbacks for this serialized read. */
+	struct timed_bio bio = {
+		.sock = tls->sock, .start = ove_time_now_steady_ns(), .timeout = timeout_ns};
+	mbedtls_ssl_set_bio(tls->ssl, &bio, timed_send, timed_recv, NULL);
+	int ret;
+	do {
+		ret = mbedtls_ssl_read(tls->ssl, buf, len);
+	} while (ret == MBEDTLS_ERR_SSL_WANT_READ && !bio.expired);
+	mbedtls_ssl_set_bio(tls->ssl, tls->sock, bio_send, bio_recv, NULL);
+	if (ret == MBEDTLS_ERR_SSL_WANT_READ && bio.expired)
+		return OVE_ERR_TIMEOUT;
+	return tls_read_result(ret, received);
+}
+#endif
 
 void ove_tls_close(ove_tls_t tls)
 {

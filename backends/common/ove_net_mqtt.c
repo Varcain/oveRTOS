@@ -18,6 +18,7 @@
 #include "ove/net_mqtt.h"
 #include "ove_backend_common.h"
 #include "ove_mqtt_topic.h"
+#include "ove_net_tls_internal.h"
 
 #include <string.h>
 
@@ -75,9 +76,8 @@ static int mqtt_recv(struct ove_mqtt_client *c, void *buf, size_t len, size_t *r
 		timeout_ns -= elapsed;
 	}
 #ifdef CONFIG_OVE_NET_TLS
-	if (c->tls) {
-		return ove_tls_recv(c->tls, buf, len, received);
-	}
+	if (c->tls)
+		return ove_tls_recv_timed(c->tls, buf, len, received, timeout_ns);
 #endif
 	return ove_socket_recv(c->sock, buf, len, received, timeout_ns);
 }
@@ -287,6 +287,11 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 		size_t got = 0;
 		int ret = mqtt_recv(c, c->rx_buf + c->rx_used, c->rx_size - c->rx_used, &got,
 				    timeout_ns, expected_type ? &start : NULL);
+#ifdef CONFIG_OVE_NET_TLS
+		/* Only a receive timeout leaves the TLS read resumable after an error. */
+		if (c->tls && ret != OVE_OK && ret != OVE_ERR_TIMEOUT)
+			mqtt_release_transport(c);
+#endif
 		if (ret != OVE_OK)
 			return ret;
 		if (!got)

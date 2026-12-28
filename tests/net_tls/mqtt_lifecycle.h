@@ -49,6 +49,21 @@ static int mqtt_read_packet(mbedtls_ssl_context *ssl, uint8_t *packet, size_t ca
 	return mqtt_read_exact(ssl, packet + offset, remaining);
 }
 
+struct mqtt_record {
+	uint8_t bytes[128];
+	size_t len;
+};
+
+static int mqtt_capture_record(void *ctx, const unsigned char *buf, size_t len)
+{
+	struct mqtt_record *record = ctx;
+	if (len > sizeof(record->bytes) - record->len)
+		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+	memcpy(record->bytes + record->len, buf, len);
+	record->len += len;
+	return (int)len;
+}
+
 static void mqtt_broker_run(int listener, int report_fd, unsigned int connections)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
@@ -96,9 +111,22 @@ static void mqtt_broker_run(int listener, int report_fd, unsigned int connection
 		if (rc != 0 || mqtt_read_packet(&ssl, packet, sizeof(packet)) < 0 ||
 		    packet[0] != 0x10)
 			_exit(3);
-		uint8_t connack[] = {0x20, 2, 0, i == 0 ? 5 : 0};
-		if (mbedtls_ssl_write(&ssl, connack, sizeof(connack)) != sizeof(connack))
+		/* Leave a PUBLISH in the same TLS record as the first successful CONNACK. */
+		uint8_t reply[] = {0x20, 2, 0, i == 0 ? 5 : 0, 0x30, 4, 0, 1, 't', 'x'};
+		int length = i == 1 ? sizeof(reply) : 4;
+		if (mbedtls_ssl_write(&ssl, reply, length) != length)
 			_exit(3);
+		struct mqtt_record record = {0};
+		if (i == 2) {
+			/* Hold back the last byte until the client publishes after timeout. */
+			mbedtls_ssl_set_bio(&ssl, &record, mqtt_capture_record, NULL, NULL);
+			rc = mbedtls_ssl_write(&ssl, reply + 4, sizeof(reply) - 4);
+			mbedtls_ssl_set_bio(&ssl, &fd, bio_send, bio_recv, NULL);
+			if (rc != sizeof(reply) - 4 || record.len <= 5 ||
+			    bio_send(&fd, record.bytes, record.len - 1) != (int)record.len - 1 ||
+			    write(report_fd, "r", 1) != 1)
+				_exit(3);
+		}
 		if (i == 0) {
 			/* Refusal must close the client's first transport before retry. */
 			if (mbedtls_ssl_read(&ssl, packet, sizeof(packet)) > 0)
@@ -106,8 +134,14 @@ static void mqtt_broker_run(int listener, int report_fd, unsigned int connection
 		} else {
 			++report.accepted;
 			for (unsigned int pub = 0; pub < 2; ++pub) {
-				if (mqtt_read_packet(&ssl, packet, sizeof(packet)) < 0 ||
-				    (packet[0] & 0xf0) != 0x30)
+				do {
+					if (mqtt_read_packet(&ssl, packet, sizeof(packet)) < 0)
+						_exit(3);
+				} while (packet[0] == 0xc0);
+				if ((packet[0] & 0xf0) != 0x30)
+					_exit(3);
+				if (i == 2 && pub == 0 &&
+				    bio_send(&fd, record.bytes + record.len - 1, 1) != 1)
 					_exit(3);
 				++report.published;
 			}
@@ -221,6 +255,24 @@ static size_t mqtt_pool_capacity(void)
 }
 #endif
 
+static void mqtt_count_message(const char *topic, size_t topic_len, const void *payload,
+			       size_t payload_len, void *user_data)
+{
+	int *count = user_data;
+	if (topic_len != 1 || *topic != 't' || payload_len != 1 || memcmp(payload, "x", 1))
+		*count = -1;
+	else if (*count >= 0)
+		++*count;
+}
+
+static int mqtt_idle_wait(ove_mqtt_client_t client, uint64_t timeout)
+{
+	uint64_t start = ove_time_now_steady_ns();
+	int rc = ove_mqtt_loop(client, timeout);
+	uint64_t elapsed = ove_time_now_steady_ns() - start;
+	return rc == OVE_OK && elapsed >= timeout / 2 && elapsed < OVE_SEC(1);
+}
+
 static void test_mqtt_real_tls_reconnect_and_cleanup(void **state)
 {
 	(void)state;
@@ -236,6 +288,7 @@ static void test_mqtt_real_tls_reconnect_and_cleanup(void **state)
 	int report_fd = -1;
 	pid_t server = mqtt_broker_start(&port, &report_fd, 9 + extra);
 	assert_true(server > 0);
+	int messages = 0;
 	ove_mqtt_config_t config = {
 		.host = "localhost",
 		.port = port,
@@ -243,6 +296,8 @@ static void test_mqtt_real_tls_reconnect_and_cleanup(void **state)
 		.use_tls = 1,
 		.tls_ca_cert = s_ca.data,
 		.tls_ca_cert_len = s_ca.len,
+		.on_message = mqtt_count_message,
+		.user_data = &messages,
 	};
 	int refused = ove_mqtt_connect(client, &config);
 	int valid = refused == OVE_ERR_NOT_SUPPORTED;
@@ -252,14 +307,29 @@ static void test_mqtt_real_tls_reconnect_and_cleanup(void **state)
 #endif
 	for (unsigned int i = 0; i < 8 && valid; ++i) {
 		int connected = ove_mqtt_connect(client, &config);
+		if (connected == OVE_OK && i == 0) {
+			valid = ove_mqtt_loop(client, 0) == OVE_OK && messages == 1 &&
+				mqtt_idle_wait(client, 0) && mqtt_idle_wait(client, OVE_MS(100)) &&
+				messages == 1;
+		} else if (connected == OVE_OK && i == 1) {
+			struct pollfd ready = {.fd = report_fd, .events = POLLIN};
+			char marker;
+			valid = poll(&ready, 1, 5000) > 0 && read(report_fd, &marker, 1) == 1 &&
+				marker == 'r' && mqtt_idle_wait(client, OVE_MS(100)) &&
+				messages == 1;
+		}
+		if (!valid)
+			break;
 		int first = connected == OVE_OK
 				    ? ove_mqtt_publish(client, "t", "a", 1, OVE_MQTT_QOS0)
 				    : connected;
+		if (first == OVE_OK && i == 1)
+			valid = ove_mqtt_loop(client, OVE_SEC(2)) == OVE_OK && messages == 2;
 		int busy = first == OVE_OK ? ove_mqtt_connect(client, &config) : first;
 		int second = busy == OVE_ERR_BUSY
 				     ? ove_mqtt_publish(client, "t", "b", 1, OVE_MQTT_QOS0)
 				     : busy;
-		valid = connected == OVE_OK && first == OVE_OK && busy == OVE_ERR_BUSY &&
+		valid = valid && connected == OVE_OK && first == OVE_OK && busy == OVE_ERR_BUSY &&
 			second == OVE_OK;
 		if (i == 7)
 			ove_mqtt_client_deinit(client);
@@ -294,6 +364,7 @@ static void test_mqtt_real_tls_reconnect_and_cleanup(void **state)
 	ssize_t size = read(report_fd, &report, sizeof(report));
 	close(report_fd);
 	int fd_after = mqtt_fd_count();
+	assert_int_equal(messages, 2);
 	assert_true(valid && reaped);
 	assert_int_equal(size, sizeof(report));
 	assert_int_equal(report.accepted, 8 + extra);
