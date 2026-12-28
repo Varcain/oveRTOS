@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Hold the delivery until after resume or until deinit reaches join.
@@ -13,6 +14,17 @@
 static int requests, waits, delayed, installed;
 static ove_thread_storage_t worker;
 static atomic_bool ready;
+static atomic_uint now_us;
+static atomic_bool block;
+
+static int controlled_clock(clockid_t id, struct timespec *ts)
+{
+	unsigned us = atomic_load(&now_us);
+	if (id != CLOCK_MONOTONIC || !us)
+		return clock_gettime(id, ts);
+	*ts = (struct timespec){.tv_sec = 1, .tv_nsec = us * 1000L};
+	return 0;
+}
 
 static int observe_create(pthread_t *tid, const pthread_attr_t *attr, void *(*fn)(void *),
 			  void *arg)
@@ -45,7 +57,9 @@ static int deliver_at_join(pthread_t tid, void **result);
 #define sem_wait(sem) legacy_wait()
 #define pthread_kill hold_signal
 #define pthread_join deliver_at_join
+#define clock_gettime controlled_clock
 #include "../host/posix/posix_thread.c"
+#undef clock_gettime
 #undef pthread_join
 
 static void deliver(void)
@@ -91,7 +105,7 @@ static void await_state(ove_thread_t t, ove_thread_state_t state)
 		sched_yield();
 }
 
-static void check_times(ove_thread_state_t state, bool valid)
+static struct ove_thread_state_times check_times(ove_thread_state_t state, bool valid)
 {
 	struct ove_thread_info info;
 	size_t count;
@@ -105,12 +119,60 @@ static void check_times(ove_thread_state_t state, bool valid)
 		assert(!info.state_times.running_us && !info.state_times.ready_us &&
 		       !info.state_times.blocked_us && !info.state_times.suspended_us);
 	}
+	return info.state_times;
+}
+
+static void run_then_block(void *arg)
+{
+	while (!atomic_load(&block))
+		sched_yield();
+	ove_backend_thread_set_state(OVE_THREAD_STATE_BLOCKED);
+	idle(arg);
+}
+
+static void expect_times(ove_thread_state_t state, unsigned running, unsigned blocked)
+{
+	struct ove_thread_state_times times = check_times(state, true);
+	assert(times.running_us == running && times.blocked_us == blocked);
+	assert(!times.ready_us && !times.suspended_us);
+}
+
+static void check_intervals(void)
+{
+	ove_thread_t t;
+	atomic_store(&now_us, 100);
+	assert(ove_thread_init(&t, &worker, "times", run_then_block, NULL, OVE_PRIO_NORMAL, 4096,
+			       NULL) == OVE_OK);
+	await_state(t, OVE_THREAD_STATE_RUNNING);
+	expect_times(OVE_THREAD_STATE_RUNNING, 0, 0);
+	atomic_store(&now_us, 350);
+	expect_times(OVE_THREAD_STATE_RUNNING, 250, 0);
+	expect_times(OVE_THREAD_STATE_RUNNING, 250, 0);
+
+	atomic_store(&block, true);
+	await_state(t, OVE_THREAD_STATE_BLOCKED);
+	expect_times(OVE_THREAD_STATE_BLOCKED, 250, 0);
+	atomic_store(&now_us, 600);
+	expect_times(OVE_THREAD_STATE_BLOCKED, 250, 250);
+	expect_times(OVE_THREAD_STATE_BLOCKED, 250, 250);
+
+	atomic_store(&now_us, 700);
+	ove_thread_request_stop(t);
+	await_state(t, OVE_THREAD_STATE_TERMINATED);
+	expect_times(OVE_THREAD_STATE_TERMINATED, 250, 350);
+	atomic_store(&now_us, 950);
+	expect_times(OVE_THREAD_STATE_TERMINATED, 250, 350);
+	assert(ove_thread_deinit(t) == OVE_OK);
 }
 
 int main(int argc, char **argv)
 {
 	(void)legacy_wait;
 	assert(argc == 2);
+	if (!strcmp(argv[1], "times")) {
+		check_intervals();
+		return 0;
+	}
 	delayed = strcmp(argv[1], "live") != 0;
 	ove_thread_t t;
 	assert(ove_thread_init(&t, &worker, "suspend", idle, NULL, OVE_PRIO_NORMAL, 4096, NULL) ==

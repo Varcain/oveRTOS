@@ -32,29 +32,42 @@ uint64_t ove_state_stats_now_us(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
+
+static pthread_mutex_t state_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* A pending suspend can park the caller as soon as its mask is restored.
+ * Defer delivery until all locks needed by the listing have been released. */
+static void block_suspend(sigset_t *previous)
+{
+	sigset_t mask;
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGUSR1);
+	pthread_sigmask(SIG_BLOCK, &mask, previous);
+}
 #endif
 
-/* Set thread state with tracking + trace emit.
- *
- * The store is a release: t->state is read by the destroying / enumerating
- * thread on a different CPU than the worker that writes it (TSan caught
- * exactly this — tests/host/posix/posix_thread.c:295 destroy-path read of
- * t->state racing with worker's SET_STATE writes at TASK_RUNNING /
- * TASK_TERMINATED).  The companion reads use __atomic_load_n with acquire
- * ordering so the post-state visibility on the reader side is well-defined
- * across all C11/C++11 compilers without dragging in <stdatomic.h>.
- *
- * The trace-emit `from` value uses a relaxed load: it is read by the
- * writing thread itself, so no cross-thread happens-before is needed
- * for the snapshot.
- */
-#define SET_STATE(t, s)                                                                    \
-	do {                                                                               \
-		ove_trace_emit_state((uintptr_t)(t),                                       \
-				     __atomic_load_n(&(t)->state, __ATOMIC_RELAXED), (s)); \
-		ove_state_track_transition(&(t)->st, (s));                                 \
-		__atomic_store_n(&(t)->state, (s), __ATOMIC_RELEASE);                      \
-	} while (0)
+static void publish_state(struct ove_thread *t, int state)
+{
+#ifdef CONFIG_OVE_THREAD_STATE_STATS
+	sigset_t previous;
+	block_suspend(&previous);
+	pthread_mutex_lock(&state_lock);
+	ove_state_track_transition(&t->st, state);
+#endif
+	/* The acquire readers also need the owner's final stack snapshot. */
+	__atomic_store_n(&t->state, state, __ATOMIC_RELEASE);
+#ifdef CONFIG_OVE_THREAD_STATE_STATS
+	pthread_mutex_unlock(&state_lock);
+	pthread_sigmask(SIG_SETMASK, &previous, NULL);
+#endif
+}
+
+static void set_state(struct ove_thread *t, int state)
+{
+	ove_trace_emit_state((uintptr_t)t, __atomic_load_n(&t->state, __ATOMIC_RELAXED), state);
+	publish_state(t, state);
+}
+
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -239,7 +252,7 @@ static void *thread_wrapper(void *arg)
 {
 	struct ove_thread *t = arg;
 	__atomic_store_n(&tls_current, t, __ATOMIC_RELEASE);
-	SET_STATE(t, OVE_THREAD_STATE_RUNNING);
+	set_state(t, OVE_THREAD_STATE_RUNNING);
 	/* SIGUSR1 may already have arrived before TLS was published. */
 	park_if_requested(t);
 	t->entry(t->arg);
@@ -250,9 +263,8 @@ static void *thread_wrapper(void *arg)
 	 * TERMINATED state. */
 	ove_trace_emit_state((uintptr_t)t, __atomic_load_n(&t->state, __ATOMIC_RELAXED),
 			     OVE_THREAD_STATE_TERMINATED);
-	ove_state_track_transition(&t->st, OVE_THREAD_STATE_TERMINATED);
 	_snapshot_final_stack_headroom(t);
-	__atomic_store_n(&t->state, OVE_THREAD_STATE_TERMINATED, __ATOMIC_RELEASE);
+	publish_state(t, OVE_THREAD_STATE_TERMINATED);
 	return NULL;
 }
 
@@ -282,7 +294,7 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 
 	t->entry = entry;
 	t->arg = arg;
-	SET_STATE(t, OVE_THREAD_STATE_READY);
+	set_state(t, OVE_THREAD_STATE_READY);
 	ove_state_track_init(&t->st, OVE_THREAD_STATE_READY);
 	t->name = name;
 	t->priority = (uint8_t)priority;
@@ -417,10 +429,10 @@ void ove_thread_sleep_ms(uint32_t ms)
 	OVE_RETURN_IF_ISR();
 	struct ove_thread *t = tls_current;
 	if (t)
-		SET_STATE(t, OVE_THREAD_STATE_BLOCKED);
+		set_state(t, OVE_THREAD_STATE_BLOCKED);
 	posix_sleep_ms(ms);
 	if (t)
-		SET_STATE(t, OVE_THREAD_STATE_RUNNING);
+		set_state(t, OVE_THREAD_STATE_RUNNING);
 }
 
 #ifdef CONFIG_OVE_THREAD_STATE_STATS
@@ -428,7 +440,7 @@ void ove_backend_thread_set_state(int new_state)
 {
 	struct ove_thread *t = tls_current;
 	if (t)
-		SET_STATE(t, new_state);
+		set_state(t, new_state);
 }
 #endif
 
@@ -658,6 +670,32 @@ static uint64_t _thread_cpu_ns(pthread_t tid)
 	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static void snapshot_state(struct ove_thread *t, struct ove_thread_info *info)
+{
+	info->valid_fields = 0;
+	memset(&info->state_times, 0, sizeof(info->state_times));
+#ifdef CONFIG_OVE_THREAD_STATE_STATS
+	pthread_mutex_lock(&state_lock);
+	/* Sample before checking for suspension so a later park cannot add
+	 * suspended time to a valid interval. */
+	uint64_t now = ove_state_stats_now_us();
+	info->state = ove_thread_get_state(t);
+	if (info->state != OVE_THREAD_STATE_SUSPENDED &&
+	    !__atomic_load_n(&t->state_times_invalid, __ATOMIC_ACQUIRE)) {
+		uint64_t times[OVE_STATE_COUNT];
+		ove_state_track_read(&t->st, now, times);
+		info->state_times.running_us = times[OVE_THREAD_STATE_RUNNING];
+		info->state_times.ready_us = times[OVE_THREAD_STATE_READY];
+		info->state_times.blocked_us = times[OVE_THREAD_STATE_BLOCKED];
+		info->state_times.suspended_us = times[OVE_THREAD_STATE_SUSPENDED];
+		info->valid_fields |= OVE_THREAD_INFO_VALID_STATE_TIMES;
+	}
+	pthread_mutex_unlock(&state_lock);
+#else
+	info->state = ove_thread_get_state(t);
+#endif
+}
+
 int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actual_count)
 {
 	OVE_RETURN_IF_ISR(OVE_ERR_WOULD_BLOCK);
@@ -679,6 +717,10 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 	clock_gettime(CLOCK_MONOTONIC, &wts);
 	uint64_t wall_ns = (uint64_t)wts.tv_sec * 1000000000ULL + (uint64_t)wts.tv_nsec;
 
+#ifdef CONFIG_OVE_THREAD_STATE_STATS
+	sigset_t previous;
+	block_suspend(&previous);
+#endif
 	pthread_mutex_lock(&thread_list_lock);
 	uint64_t delta_wall = (prev_wall_ns && wall_ns > prev_wall_ns) ? (wall_ns - prev_wall_ns)
 								       : 0;
@@ -704,33 +746,20 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 		out[count].identity = (uintptr_t)t;
 		out[count].trace_id = (uintptr_t)t;
 		out[count].generation = t->generation;
-		ove_thread_state_t state = ove_thread_get_state(t);
-		out[count].state = state;
+		snapshot_state(t, &out[count]);
 		out[count].priority = t->priority;
 		out[count].native_priority = t->priority; /* the host records the ove priority */
-		int final_stack = state == OVE_THREAD_STATE_TERMINATED && t->stack_headroom_valid &&
-				  t->stack_size >= t->stack_headroom;
+		int final_stack = out[count].state == OVE_THREAD_STATE_TERMINATED &&
+				  t->stack_headroom_valid && t->stack_size >= t->stack_headroom;
 		out[count].stack_used = final_stack ? t->stack_size - t->stack_headroom : 0;
 		out[count].stack_size = t->stack_size;
 		out[count].cpu_percent_x100 = t->cpu_pct_x100;
-		out[count].valid_fields = 0;
 		if (final_stack)
 			out[count].valid_fields |= OVE_THREAD_INFO_VALID_STACK_USED;
 		if (t->stack_base && t->stack_size)
 			out[count].valid_fields |= OVE_THREAD_INFO_VALID_STACK_SIZE;
 		if (t->cpu_pct_valid)
 			out[count].valid_fields |= OVE_THREAD_INFO_VALID_CPU_PERCENT;
-		memset(&out[count].state_times, 0, sizeof(out[count].state_times));
-#ifdef CONFIG_OVE_THREAD_STATE_STATS
-		if (state != OVE_THREAD_STATE_SUSPENDED &&
-		    !__atomic_load_n(&t->state_times_invalid, __ATOMIC_ACQUIRE)) {
-			out[count].state_times.running_us = t->st.cumul_us[0];
-			out[count].state_times.ready_us = t->st.cumul_us[1];
-			out[count].state_times.blocked_us = t->st.cumul_us[2];
-			out[count].state_times.suspended_us = t->st.cumul_us[3];
-			out[count].valid_fields |= OVE_THREAD_INFO_VALID_STATE_TIMES;
-		}
-#endif
 		count++;
 		t = t->next;
 	}
@@ -738,6 +767,9 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 	if (refresh || !prev_wall_ns)
 		prev_wall_ns = wall_ns;
 	pthread_mutex_unlock(&thread_list_lock);
+#ifdef CONFIG_OVE_THREAD_STATE_STATS
+	pthread_sigmask(SIG_SETMASK, &previous, NULL);
+#endif
 
 	if (actual_count)
 		*actual_count = count;
