@@ -52,6 +52,8 @@ struct ove_event {
 
 struct ove_condvar {
 	pthread_cond_t cond;
+	struct ove_mutex *mutex;
+	size_t nwaiters;
 };
 
 typedef struct ove_mutex ove_mutex_storage_t;

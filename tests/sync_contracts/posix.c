@@ -218,8 +218,11 @@ static int record_sem_destroy(sem_t *sem)
 	return rc;
 }
 
+static pthread_mutex_t binding_guard;
 static int record_mutex_lock(pthread_mutex_t *mutex)
 {
+	if (mutex == &binding_guard)
+		return pthread_mutex_lock(mutex);
 	struct resource *r = lookup(mutex, MUTEX);
 	if (!r)
 		reject();
@@ -246,6 +249,8 @@ static int record_mutex_timedlock(pthread_mutex_t *mutex, const struct timespec 
 
 static int record_mutex_unlock(pthread_mutex_t *mutex)
 {
+	if (mutex == &binding_guard)
+		return pthread_mutex_unlock(mutex);
 	struct resource *r = lookup(mutex, MUTEX);
 	if (!r || !r->held) {
 		++interventions;
@@ -259,12 +264,36 @@ static int record_mutex_unlock(pthread_mutex_t *mutex)
 	return rc;
 }
 
+static ove_condvar_t binding_cv;
+static ove_mutex_t first, second;
+
+static int binding_wait(void)
+{
+	/* Model overlap inside the native wait. Only the spies see nested calls. */
+	if (wait_calls == 1) {
+		bool held = false;
+		int rc = ove_condvar_wait_checked(binding_cv, second, OVE_WAIT_FOREVER, &held);
+		check(rc == OVE_ERR_INVALID_PARAM && held && wait_calls == 1,
+		      "checked conflict preserves ownership without a native wait");
+		unsigned calls = wait_calls;
+		check(ove_condvar_wait(binding_cv, first, 0) == OVE_OK && wait_calls == calls + 1,
+		      "same mutex may overlap");
+		calls = wait_calls;
+		check(ove_condvar_wait(binding_cv, second, 0) == OVE_ERR_INVALID_PARAM &&
+			      wait_calls == calls,
+		      "ordinary conflict still rejected after one waiter retires");
+	}
+	return wait_status;
+}
+
 static int record_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
 {
 	struct resource *r = lookup(mutex, MUTEX);
 	if (!lookup(cond, COND) || !r || r->held != 1)
 		reject();
 	++wait_calls;
+	if (binding_cv)
+		return binding_wait();
 	if (inject("wait"))
 		return wait_status;
 	/* A bounded second return lets old Event's error loop finish safely.
@@ -285,6 +314,8 @@ static int record_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 	if (!lookup(cond, COND) || !r || r->held != 1)
 		reject();
 	++wait_calls;
+	if (binding_cv)
+		return binding_wait();
 	if (inject("wait"))
 		return wait_status;
 	if (observed_event && wait_calls == 2) {
@@ -444,6 +475,34 @@ static void private_cleanup(void)
 		if (rc)
 			reject();
 	}
+}
+
+static void binding_controls(void)
+{
+	ove_condvar_storage_t cv;
+	ove_mutex_storage_t a, b;
+	if (ove_condvar_init(&binding_cv, &cv) || ove_mutex_init(&first, &a) ||
+	    ove_mutex_init(&second, &b) || ove_mutex_lock(first, OVE_WAIT_FOREVER) ||
+	    ove_mutex_lock(second, OVE_WAIT_FOREVER))
+		reject();
+	wait_status = 0;
+	check(ove_condvar_wait(binding_cv, first, OVE_WAIT_FOREVER) == OVE_OK,
+	      "outer wait succeeds");
+	bool held = false;
+	wait_status = ETIMEDOUT;
+	check(ove_condvar_wait_checked(binding_cv, second, 0, &held) == OVE_ERR_TIMEOUT && held,
+	      "rebind after success");
+	wait_status = EAGAIN;
+	check(ove_condvar_wait(binding_cv, first, OVE_WAIT_FOREVER) == OVE_ERR_BUSY,
+	      "rebind after timeout");
+	wait_status = 0;
+	check(ove_condvar_wait(binding_cv, second, 0) == OVE_OK, "rebind after error");
+	ove_mutex_unlock(second);
+	ove_mutex_unlock(first);
+	ove_mutex_deinit(second);
+	ove_mutex_deinit(first);
+	ove_condvar_deinit(binding_cv);
+	binding_cv = NULL;
 }
 
 static void ordinary_controls(void)
@@ -792,7 +851,9 @@ int main(int argc, char **argv)
 		status_case(CONDVAR_ERROR, 1, ETIMEDOUT);
 	else if (strcmp(name, "event_forever_timeout_error") == 0)
 		status_case(EVENT_ERROR, 1, ETIMEDOUT);
-	else if (strcmp(name, "controls"))
+	else if (!strcmp(name, "controls"))
+		binding_controls();
+	else
 		return 2;
 	check(live_count() == 0 && !attr_live, "all real resources released before backing ends");
 	printf("%s: failures=%u controls=%u injected=%u native_inits=%u destroys=%u safety=%u\n",

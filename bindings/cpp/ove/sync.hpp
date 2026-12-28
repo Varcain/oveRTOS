@@ -1017,6 +1017,8 @@ class Event
  * ownership on errors; these wrappers retain the legacy status contract.
  *
  * Hold the mutex exactly once and use these operations from thread context.
+ * On the POSIX host, use the same mutex for overlapping waits. A conflict
+ * fails before release. A new mutex is allowed after all waiters retire.
  * Single-core FreeRTOS keeps waiter retirement and notification in one
  * critical section; broadcast interrupt-masked work is linear in waiters.
  * FreeRTOS SMP configurations are unsupported.

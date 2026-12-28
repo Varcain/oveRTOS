@@ -1066,6 +1066,8 @@ unsafe impl Sync for CondVarStorage {}
 ///
 /// Context and resource retention rules match [`Mutex`]. Signal/broadcast are
 /// no-ops outside an admitted blocking context; native NuttX signaling can lock.
+/// On the POSIX host, overlapping waits with different mutexes return an error
+/// before release. A new mutex is allowed after all waiters retire.
 /// Single-core FreeRTOS protects notification and waiter retirement together;
 /// broadcast interrupt-masked work is linear in waiters. FreeRTOS SMP is unsupported.
 /// Native V1 list operations use short privileged scopes and restore caller

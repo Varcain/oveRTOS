@@ -294,8 +294,11 @@ static unsigned depth(void)
 }
 #else
 #include <pthread.h>
+static pthread_mutex_t binding_guard;
 static int model_mutex_lock(pthread_mutex_t *mutex)
 {
+	if (mutex == &binding_guard)
+		return pthread_mutex_lock(mutex);
 	int result = pthread_mutex_lock(mutex);
 	if (result)
 		reject();
@@ -306,6 +309,8 @@ static int model_mutex_lock(pthread_mutex_t *mutex)
 }
 static int model_mutex_unlock(pthread_mutex_t *mutex)
 {
+	if (mutex == &binding_guard)
+		return pthread_mutex_unlock(mutex);
 	if (observed.depth != 1)
 		reject();
 	int result = pthread_mutex_unlock(mutex);

@@ -175,7 +175,7 @@ pub const OVE_ALIGNOF_OVE_TIMER_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_WATCHDOG_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_WORKQUEUE_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_WORK_STORAGE: u32 = 8;
-pub const OVE_SIZEOF_OVE_CONDVAR_STORAGE: u32 = 48;
+pub const OVE_SIZEOF_OVE_CONDVAR_STORAGE: u32 = 64;
 pub const OVE_SIZEOF_OVE_DIR_STORAGE: u32 = 8;
 pub const OVE_SIZEOF_OVE_EVENTGROUP_STORAGE: u32 = 112;
 pub const OVE_SIZEOF_OVE_EVENT_STORAGE: u32 = 96;
@@ -760,11 +760,11 @@ const _: () = {
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_condvar_storage_t {
-    pub _opaque: [u8; 48usize],
+    pub _opaque: [u8; 64usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ove_condvar_storage_t"][core::mem::size_of::<ove_condvar_storage_t>() - 48usize];
+    ["Size of ove_condvar_storage_t"][core::mem::size_of::<ove_condvar_storage_t>() - 64usize];
     ["Alignment of ove_condvar_storage_t"][core::mem::align_of::<ove_condvar_storage_t>() - 8usize];
     ["Offset of field: ove_condvar_storage_t::_opaque"]
         [core::mem::offset_of!(ove_condvar_storage_t, _opaque) - 0usize];
@@ -1409,7 +1409,7 @@ unsafe extern "C" {
     pub fn ove_recursive_mutex_unlock(mtx: ove_mutex_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Atomically release a mutex and wait on a condition variable.\n\n The mutex @p mtx must be held exactly once by the calling thread.\n It is released atomically as the thread begins waiting. On @c OVE_OK\n or @c OVE_ERR_TIMEOUT, it is re-acquired before returning. Other errors\n do not establish mutex ownership; callers must not assume it is held.\n Always re-check the predicate after a wake, which may be spurious.\n Keep both objects and their backing alive until all operations finish.\n FreeRTOS V1 protects waiter-list access in short privileged sections,\n restoring caller mode before mutex release, waiting and reacquisition.\n\n @note Requires @c CONFIG_OVE_SYNC. Thread context only.\n\n @param[in] cv          Condition variable handle obtained from\n                        ove_condvar_init() or ove_condvar_create().\n @param[in] mtx         Mutex that guards the condition.  Must be locked\n                        by the calling thread.\n @note FreeRTOS and NuttX finite waits use the effective native budget described by @ref OVE_WAIT_FOREVER.\n\n @param[in] timeout_ns  Maximum time to wait in nanoseconds.  Pass\n                        @c OVE_WAIT_FOREVER to block indefinitely.\n @return OVE_OK on success, @c OVE_ERR_TIMEOUT if the deadline was\n         reached, or another negative error code on failure.\n\n @see ove_condvar_signal, ove_condvar_broadcast"]
+    #[doc = " @brief Atomically release a mutex and wait on a condition variable.\n\n The mutex @p mtx must be held exactly once by the calling thread.\n It is released atomically as the thread begins waiting. On @c OVE_OK\n or @c OVE_ERR_TIMEOUT, it is re-acquired before returning. Other errors\n do not establish mutex ownership; callers must not assume it is held.\n Always re-check the predicate after a wake, which may be spurious.\n Keep both objects and their backing alive until all operations finish.\n On the POSIX host, overlapping waits must use the same mutex. A conflict\n returns @c OVE_ERR_INVALID_PARAM before release. Once all waiters retire,\n the next wait may use a different mutex.\n FreeRTOS V1 protects waiter-list access in short privileged sections,\n restoring caller mode before mutex release, waiting and reacquisition.\n\n @note Requires @c CONFIG_OVE_SYNC. Thread context only.\n\n @param[in] cv          Condition variable handle obtained from\n                        ove_condvar_init() or ove_condvar_create().\n @param[in] mtx         Mutex that guards the condition.  Must be locked\n                        by the calling thread.\n @note FreeRTOS and NuttX finite waits use the effective native budget described by @ref OVE_WAIT_FOREVER.\n\n @param[in] timeout_ns  Maximum time to wait in nanoseconds.  Pass\n                        @c OVE_WAIT_FOREVER to block indefinitely.\n @return OVE_OK on success, @c OVE_ERR_TIMEOUT if the deadline was\n         reached, or another negative error code on failure.\n\n @see ove_condvar_signal, ove_condvar_broadcast"]
     pub fn ove_condvar_wait(
         cv: ove_condvar_t,
         mtx: ove_mutex_t,

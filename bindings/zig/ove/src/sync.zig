@@ -398,6 +398,8 @@ pub const Event = struct {
 /// The native `ove_condvar_wait_checked` entry also reports explicit ownership
 /// on errors; these wrappers retain the legacy status contract.
 /// Use these operations from thread context and re-check predicates after wakes.
+/// On the POSIX host, use the same mutex for overlapping waits. A conflict
+/// panics before release. A new mutex is allowed after all waiters retire.
 /// Single-core FreeRTOS protects notification and waiter retirement together;
 /// broadcast interrupt-masked work is linear in waiters. SMP is unsupported.
 /// FreeRTOS V1 uses short privileged list operations and restores caller mode

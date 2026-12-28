@@ -668,6 +668,9 @@ void ove_recursive_mutex_unlock(ove_mutex_t mtx);
  * do not establish mutex ownership; callers must not assume it is held.
  * Always re-check the predicate after a wake, which may be spurious.
  * Keep both objects and their backing alive until all operations finish.
+ * On the POSIX host, overlapping waits must use the same mutex. A conflict
+ * returns @c OVE_ERR_INVALID_PARAM before release. Once all waiters retire,
+ * the next wait may use a different mutex.
  * FreeRTOS V1 protects waiter-list access in short privileged sections,
  * restoring caller mode before mutex release, waiting and reacquisition.
  *

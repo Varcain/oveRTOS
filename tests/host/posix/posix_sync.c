@@ -317,6 +317,8 @@ int ove_condvar_init(ove_condvar_t *cv, ove_condvar_storage_t *storage)
 	int rc = pthread_cond_init(&c->cond, NULL);
 	if (rc)
 		return ove_errno_to_ove(rc);
+	c->mutex = NULL;
+	c->nwaiters = 0;
 	*cv = c;
 	return OVE_OK;
 }
@@ -329,28 +331,48 @@ void ove_condvar_deinit(ove_condvar_t cv)
 	}
 }
 
+/* Serialize only changes to the dynamic binding, never the wait itself. */
+static pthread_mutex_t binding_guard = PTHREAD_MUTEX_INITIALIZER;
+
+static void condvar_retire(void *arg)
+{
+	struct ove_condvar *c = arg;
+	pthread_mutex_lock(&binding_guard);
+	if (--c->nwaiters == 0)
+		c->mutex = NULL;
+	pthread_mutex_unlock(&binding_guard);
+}
+
 static int condvar_wait(ove_condvar_t cv, ove_mutex_t mtx, uint64_t timeout_ns, bool *mutex_held)
 {
 	struct ove_condvar *c = cv;
 	/* Ordinary nonrobust API-created mutexes remain held on early errors
 	 * and are reacquired on successful wake or timeout. */
 	*mutex_held = true;
-	if (ove_timeout_is_forever(timeout_ns)) {
-		OVE_TRACE_MARK_CURRENT(OVE_TRACE_PRIM_CV, OVE_TRACE_ACT_WAIT_ENTER, c);
-		ove_backend_thread_set_state(OVE_THREAD_STATE_BLOCKED);
-		int ret = pthread_cond_wait(&c->cond, &mtx->mtx);
-		ove_backend_thread_set_state(OVE_THREAD_STATE_RUNNING);
-		OVE_TRACE_MARK_CURRENT(OVE_TRACE_PRIM_CV, OVE_TRACE_ACT_WAIT_EXIT, c);
-		return condvar_result(ret, false);
+	pthread_mutex_lock(&binding_guard);
+	if (c->mutex && c->mutex != mtx) {
+		pthread_mutex_unlock(&binding_guard);
+		return OVE_ERR_INVALID_PARAM;
 	}
+	c->mutex = mtx;
+	++c->nwaiters;
+	pthread_mutex_unlock(&binding_guard);
+
+	bool timed = !ove_timeout_is_forever(timeout_ns);
 	struct timespec ts;
-	ns_to_abstime(timeout_ns, &ts);
+	int ret;
+	/* Both native waits are deferred cancellation points. */
+	pthread_cleanup_push(condvar_retire, c);
+	if (timed)
+		ns_to_abstime(timeout_ns, &ts);
 	OVE_TRACE_MARK_CURRENT(OVE_TRACE_PRIM_CV, OVE_TRACE_ACT_WAIT_ENTER, c);
 	ove_backend_thread_set_state(OVE_THREAD_STATE_BLOCKED);
-	int ret = pthread_cond_timedwait(&c->cond, &mtx->mtx, &ts);
+	ret = timed ? pthread_cond_timedwait(&c->cond, &mtx->mtx, &ts)
+		    : pthread_cond_wait(&c->cond, &mtx->mtx);
+	pthread_cleanup_pop(1);
 	ove_backend_thread_set_state(OVE_THREAD_STATE_RUNNING);
 	OVE_TRACE_MARK_CURRENT(OVE_TRACE_PRIM_CV, OVE_TRACE_ACT_WAIT_EXIT, c);
-	return condvar_result(ret, true);
+	return condvar_result(ret, timed);
 }
 
 int ove_condvar_wait(ove_condvar_t cv, ove_mutex_t mtx, uint64_t timeout_ns)
