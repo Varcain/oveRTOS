@@ -354,15 +354,13 @@ typedef uint32_t ove_eventbits_t;
  * send/give/set or deferred-delivery context. Callback code and data must support
  * concurrent or reentrant calls, or the caller must serialize producing operations.
  *
- * @note The @c _set_notify registration is *setup-time only*: it is NOT safe
- *       to call concurrently with producing operations on the same primitive,
- *       since those read the callback pointer without synchronisation. Register
- *       once before sharing the primitive, or externally serialize every
- *       registration, replacement and removal with producing operations and
- *       other registrations. Keep callback code and data valid until all
- *       possible pending dispatch and saved/in-flight calls finish before
- *       reclaiming callback data. Removal/deinit does not recall a pair already
- *       saved for deferred delivery. Callbacks must not unwind across C.
+ * @note Serialize registrations, replacements and removals with each other.
+ *       For queues and semaphores also serialize them with producers, or
+ *       register once before sharing. Streams and event groups allow task
+ *       registration during production. Keep callback code and data valid
+ *       until pending dispatch and all saved or running calls finish.
+ *       Removal and deinit do not recall a pair already saved for delivery.
+ *       Callbacks must not unwind across C.
  *
  * @param[in] user_data Opaque pointer supplied at @c _set_notify time.
  */

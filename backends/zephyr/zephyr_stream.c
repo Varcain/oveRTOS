@@ -100,8 +100,13 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		(void)k_sem_take(&stream->space_sem, sys_timepoint_timeout(end));
 	}
 
-	if (written > 0 && stream->notify_cb != NULL) {
-		stream->notify_cb(stream->notify_ud);
+	if (written > 0) {
+		k_spinlock_key_t key = k_spin_lock(&stream->lock);
+		ove_notify_cb notify = stream->notify_cb;
+		void *user_data = stream->notify_ud;
+		k_spin_unlock(&stream->lock, key);
+		if (notify != NULL)
+			notify(user_data);
 	}
 	if (bytes_sent != NULL) {
 		*bytes_sent = written;
@@ -168,13 +173,15 @@ int ove_stream_send_from_isr(ove_stream_t stream, const void *data, size_t len, 
 	k_spinlock_key_t key = k_spin_lock(&stream->lock);
 	size_t written = ove_ring_write(&stream->ring, (const unsigned char *)data, len);
 	bool have_trigger = stream->ring.count >= stream->trigger;
+	ove_notify_cb notify = stream->notify_cb;
+	void *user_data = stream->notify_ud;
 	k_spin_unlock(&stream->lock, key);
 
 	if (written > 0 && have_trigger) {
 		k_sem_give(&stream->data_sem);
 	}
-	if (written > 0 && stream->notify_cb != NULL) {
-		stream->notify_cb(stream->notify_ud);
+	if (written > 0 && notify != NULL) {
+		notify(user_data);
 	}
 	if (bytes_sent != NULL) {
 		*bytes_sent = written;
@@ -250,7 +257,9 @@ int ove_stream_set_notify(ove_stream_t stream, ove_notify_cb cb, void *user_data
 	if (stream == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	k_spinlock_key_t key = k_spin_lock(&stream->lock);
 	stream->notify_cb = cb;
 	stream->notify_ud = user_data;
+	k_spin_unlock(&stream->lock, key);
 	return OVE_OK;
 }

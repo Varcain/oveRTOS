@@ -134,7 +134,8 @@ void ove_eventgroup_destroy(ove_eventgroup_t eg);
  * satisfied will be unblocked.
  * Bits outside @ref ove_eventgroup_valid_mask are rejected with zero before
  * native or notification effects. A zero mask preserves the ordinary snapshot
- * behavior without notifying.
+ * behavior without notifying. On Zephyr, nonzero sets require supervisor
+ * context to access the notification slot.
  *
  * @param[in] eg    Event group handle.
  * @param[in] bits  Bitmask of bits to set.
@@ -279,10 +280,11 @@ ove_eventbits_t ove_eventgroup_get_bits(ove_eventgroup_t eg);
  * engines notify from the producing context. The bits may already have been
  * consumed by waiters. Rejected, canceled or zero sets and clears do not notify.
  *
- * Setup/replacement/removal must be serialized with producers, deferred
- * dispatch and other registrations. Keep callback code/data alive through all
- * pending dispatch and saved/in-flight delivery tails. Removal or deinit is not
- * a callback-data reclamation fence: a saved pair can run after either returns.
+ * Register from task context (Zephyr supervisor mode). Producers and deferred
+ * dispatch can run concurrently and capture the callback and data as a pair.
+ * FreeRTOS chooses the pair at dispatch, not when the ISR queues the set.
+ * A saved pair can run after replacement, removal or deinit returns. Keep
+ * callback code and data alive through pending dispatch and in-flight calls.
  * Callbacks must be nonblocking, support permitted concurrent/reentrant calls
  * and never unwind across C. See the `set_notify` family across primitives.
  */

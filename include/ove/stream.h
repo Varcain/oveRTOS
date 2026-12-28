@@ -297,6 +297,12 @@ size_t ove_stream_space_available(ove_stream_t stream);
  * Only one callback slot per stream; a later call replaces an earlier
  * registration. Pass @c cb=NULL to clear.
  *
+ * Register from task context. Registration requires privileged mode on the
+ * FreeRTOS MPU port and supervisor mode on Zephyr. Concurrent sends capture
+ * the callback and data as a pair. A saved pair can run after
+ * replacement or removal returns. Keep callback code and data alive until
+ * all such calls finish.
+ *
  * Designed for higher-level async runtimes that need a wake hook:
  * the Rust binding registers a callback that calls
  * @c AtomicWaker::wake on a task suspended in @c AsyncStream::read.

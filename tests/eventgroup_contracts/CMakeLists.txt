@@ -31,20 +31,32 @@ foreach(platform posix freertos nuttx zephyr)
     add_test(NAME eventgroup_${platform} COMMAND eventgroup_${platform})
     target_compile_definitions(eventgroup_${platform} PRIVATE _GNU_SOURCE
         OVE_EVENTGROUP_PROVIDER="${default_source}")
-    target_include_directories(eventgroup_${platform} PRIVATE "${CMAKE_BINARY_DIR}/${platform}"
+    add_library(observer_${platform} INTERFACE)
+    target_include_directories(observer_${platform} INTERFACE "${CMAKE_BINARY_DIR}/${platform}"
         "${CMAKE_CURRENT_SOURCE_DIR}/sdk/${platform}" "${CMAKE_BINARY_DIR}/sdk"
         "${OVE_ROOT}/tests/sync_contracts/sdk/${platform}"
         "${OVE_ROOT}/tests/sync_condvar_native/sdk/${platform}"
         "${OVE_ROOT}/include" "${storage_include}" "${OVE_ROOT}/backends/common")
-    target_compile_options(eventgroup_${platform} PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter
+    target_compile_options(observer_${platform} INTERFACE -Wall -Wextra -Werror -Wno-unused-parameter
         -ffunction-sections -fdata-sections -g -O1)
-    target_link_options(eventgroup_${platform} PRIVATE -Wl,--gc-sections)
-    target_link_libraries(eventgroup_${platform} PRIVATE pthread)
+    target_link_options(observer_${platform} INTERFACE -Wl,--gc-sections)
+    target_link_libraries(observer_${platform} INTERFACE pthread)
     if(OVE_SANITIZE)
-        target_compile_options(eventgroup_${platform} PRIVATE -fsanitize=address,undefined
+        target_compile_options(observer_${platform} INTERFACE -fsanitize=address,undefined
             -fno-sanitize-recover=all -fno-omit-frame-pointer)
-        target_link_options(eventgroup_${platform} PRIVATE -fsanitize=address,undefined
+        target_link_options(observer_${platform} INTERFACE -fsanitize=address,undefined
             -fno-sanitize-recover=all)
+    endif()
+    target_link_libraries(eventgroup_${platform} PRIVATE observer_${platform})
+    if(platform MATCHES "^(freertos|zephyr)$")
+        add_executable(notify_${platform} notify.c "${default_source}")
+        target_link_libraries(notify_${platform} PRIVATE observer_${platform})
+        target_compile_definitions(notify_${platform} PRIVATE CONFIG_OVE_STREAM=1)
+        if(platform STREQUAL "zephyr")
+            target_sources(notify_${platform} PRIVATE "${OVE_ROOT}/src/ove_uart.c")
+            target_compile_definitions(notify_${platform} PRIVATE CONFIG_OVE_UART=1)
+        endif()
+        add_test(NAME notify_${platform} COMMAND notify_${platform})
     endif()
 endforeach()
 

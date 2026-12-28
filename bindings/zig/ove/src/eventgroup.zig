@@ -109,6 +109,7 @@ pub const EventGroup = struct {
     /// Set bits and return the post-set value. Bits outside validMask()
     /// return inert zero without effects; a real zero snapshot is ambiguous.
     /// Setting zero does not notify.
+    /// On Zephyr, nonzero sets require supervisor mode.
     pub inline fn setBits(self: EventGroup, bits: EventBits) EventBits {
         return c.ove_eventgroup_set_bits(self.handle, bits);
     }

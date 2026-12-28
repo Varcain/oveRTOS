@@ -203,7 +203,9 @@ void ove_uart_rx_isr_push(ove_uart_t uart, const void *data, size_t len);
  *
  * The callback fires from whatever context the byte was pushed in —
  * typically an ISR via @ref ove_uart_rx_isr_push. Must be non-blocking
- * and ISR-safe.
+ * and ISR-safe. Registration from task context is safe while RX is active.
+ * It requires privileged mode on the FreeRTOS MPU port and supervisor mode
+ * on Zephyr. The lifetime rules of @ref ove_stream_set_notify apply.
  *
  * @param[in] uart       UART handle.
  * @param[in] cb         Callback to invoke after each RX, or @c NULL.

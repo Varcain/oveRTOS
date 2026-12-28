@@ -205,7 +205,9 @@ Combining both flags (`OVE_EG_WAIT_ALL | OVE_EG_CLEAR_ON_EXIT`) is the recommend
 
 Static-storage macro: `OVE_EVENTGROUP_DEFINE_STATIC(name)` (in `ove/storage.h`).
 
-Before teardown, quiesce external interrupt sources, producers and synchronous users. FreeRTOS cancels queued commands before backing can expire or be reused. Nonzero ISR sets notify later in the timer daemon after native publication and waiter processing; accepted commands canceled by teardown do not notify. Callback setup must be serialized with producers and deferred dispatch. Keep callback code/data alive through pending and saved delivery tails: removing a callback or destroying the group is not a callback-data reclamation fence.
+Before teardown, quiesce external interrupt sources, producers and synchronous users. FreeRTOS cancels queued commands before backing can expire or be reused. Nonzero ISR sets notify later in the timer daemon after native publication and waiter processing; accepted commands canceled by teardown do not notify.
+
+In C, register the callback from task context and serialize changes to the registration with each other. On Zephyr, registration and nonzero sets require supervisor mode. Producers can run concurrently with registration. FreeRTOS selects the callback and data together when the daemon handles the set. Keep both alive through pending dispatch and all saved or running calls, which can outlast replacement, removal or group destruction.
 
 Set and clear reject bits outside the configured mask before native or callback effects. Scalar operations return zero on invalid input; ISR clear returns `OVE_ERR_INVALID_PARAM`. Zero set and clear masks remain valid; task clear returns the full prior value, including unaffected bits. A wait requires a nonzero valid mask and only the two documented flags. Invalid waits return `OVE_ERR_INVALID_PARAM` without changing the result, entering native synchronization or reading a deadline clock. For example, clear all supported bits with `ove_eventgroup_clear_bits(eg, ove_eventgroup_valid_mask())`. The normal binding accessors are `EventGroup::valid_mask()` in C++ and Rust, and `EventGroup.validMask()` in Zig.
 

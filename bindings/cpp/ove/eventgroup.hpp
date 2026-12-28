@@ -128,6 +128,7 @@ class EventGroup
 
 	/**
 	 * @brief Sets one or more event bits atomically.
+	 * @pre On Zephyr, nonzero sets require supervisor mode.
 	 * @param[in] bits Bitmask of bits to set.
 	 * @return The post-set value, or zero without effects for bits outside
 	 *         valid_mask(). A real zero snapshot has the same scalar value.

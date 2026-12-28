@@ -73,8 +73,13 @@ ove_eventbits_t ove_eventgroup_set_bits(ove_eventgroup_t eg, ove_eventbits_t bit
 
 	k_event_post(&eg->event, bits);
 	ove_eventbits_t result = k_event_test(&eg->event, 0xFFFFFFFFU);
-	if (bits != 0 && eg->notify_cb != NULL) {
-		eg->notify_cb(eg->notify_ud);
+	if (bits != 0) {
+		k_spinlock_key_t key = k_spin_lock(&eg->event.lock);
+		ove_notify_cb notify = eg->notify_cb;
+		void *user_data = eg->notify_ud;
+		k_spin_unlock(&eg->event.lock, key);
+		if (notify != NULL)
+			notify(user_data);
 	}
 	return result;
 }
@@ -131,15 +136,7 @@ int ove_eventgroup_wait_bits(ove_eventgroup_t eg, ove_eventbits_t bits, uint32_t
 
 ove_eventbits_t ove_eventgroup_set_bits_from_isr(ove_eventgroup_t eg, ove_eventbits_t bits)
 {
-	if (!ove_eventgroup_mask_valid(bits))
-		return 0;
-
-	k_event_post(&eg->event, bits);
-	ove_eventbits_t result = k_event_test(&eg->event, 0xFFFFFFFFU);
-	if (bits != 0 && eg->notify_cb != NULL) {
-		eg->notify_cb(eg->notify_ud);
-	}
-	return result;
+	return ove_eventgroup_set_bits(eg, bits);
 }
 
 int ove_eventgroup_clear_bits_from_isr(ove_eventgroup_t eg, ove_eventbits_t bits)
@@ -162,7 +159,9 @@ int ove_eventgroup_set_notify(ove_eventgroup_t eg, ove_notify_cb cb, void *user_
 	if (eg == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	k_spinlock_key_t key = k_spin_lock(&eg->event.lock);
 	eg->notify_cb = cb;
 	eg->notify_ud = user_data;
+	k_spin_unlock(&eg->event.lock, key);
 	return OVE_OK;
 }

@@ -96,8 +96,13 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		(void)xSemaphoreTake(stream->space_sem, ticks);
 	}
 
-	if (written > 0 && stream->notify_cb != NULL) {
-		stream->notify_cb(stream->notify_ud);
+	if (written > 0) {
+		taskENTER_CRITICAL();
+		ove_notify_cb notify = stream->notify_cb;
+		void *user_data = stream->notify_ud;
+		taskEXIT_CRITICAL();
+		if (notify != NULL)
+			notify(user_data);
 	}
 	if (bytes_sent != NULL) {
 		*bytes_sent = written;
@@ -168,14 +173,16 @@ int ove_stream_send_from_isr(ove_stream_t stream, const void *data, size_t len, 
 	UBaseType_t state = taskENTER_CRITICAL_FROM_ISR();
 	size_t written = ove_ring_write(&stream->ring, (const unsigned char *)data, len);
 	bool have_trigger = stream->ring.count >= stream->trigger;
+	ove_notify_cb notify = stream->notify_cb;
+	void *user_data = stream->notify_ud;
 	taskEXIT_CRITICAL_FROM_ISR(state);
 
 	BaseType_t yield = pdFALSE;
 	if (written > 0 && have_trigger) {
 		(void)xSemaphoreGiveFromISR(stream->data_sem, &yield);
 	}
-	if (written > 0 && stream->notify_cb != NULL) {
-		stream->notify_cb(stream->notify_ud);
+	if (written > 0 && notify != NULL) {
+		notify(user_data);
 	}
 	portYIELD_FROM_ISR(yield);
 	if (bytes_sent != NULL) {
@@ -254,10 +261,9 @@ int ove_stream_set_notify(ove_stream_t stream, ove_notify_cb cb, void *user_data
 	if (stream == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	/* Hooks are touched single-threaded at app init (typically before
-	 * scheduler start) and then read from arbitrary contexts; the single
-	 * fn-pointer store is naturally atomic on every supported arch. */
+	taskENTER_CRITICAL();
 	stream->notify_cb = cb;
 	stream->notify_ud = user_data;
+	taskEXIT_CRITICAL();
 	return OVE_OK;
 }

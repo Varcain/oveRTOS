@@ -54,7 +54,7 @@ static void execute_command(void *data, uint32_t ignored)
 	ove_notify_cb notify = NULL;
 	void *user_data = NULL;
 
-	/* Exclude task teardown before selecting an owner. Native set may walk
+	/* Exclude task teardown and notify replacement. Native set may walk
 	 * waiters, so interrupts must remain enabled outside metadata windows. */
 	vTaskSuspendAll();
 	taskENTER_CRITICAL();
@@ -181,8 +181,13 @@ ove_eventbits_t ove_eventgroup_set_bits(ove_eventgroup_t eg, ove_eventbits_t bit
 		return 0;
 
 	ove_eventbits_t result = (ove_eventbits_t)xEventGroupSetBits(eg->handle, (EventBits_t)bits);
-	if (bits != 0 && eg->notify_cb != NULL) {
-		eg->notify_cb(eg->notify_ud);
+	if (bits != 0) {
+		vTaskSuspendAll();
+		ove_notify_cb notify = eg->notify_cb;
+		void *user_data = eg->notify_ud;
+		(void)xTaskResumeAll();
+		if (notify != NULL)
+			notify(user_data);
 	}
 	return result;
 }
@@ -257,7 +262,10 @@ int ove_eventgroup_set_notify(ove_eventgroup_t eg, ove_notify_cb cb, void *user_
 	if (eg == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	/* ISR sets only enqueue. Both readers run in task context on one core. */
+	vTaskSuspendAll();
 	eg->notify_cb = cb;
 	eg->notify_ud = user_data;
+	(void)xTaskResumeAll();
 	return OVE_OK;
 }
