@@ -65,8 +65,15 @@ static int mqtt_send(struct ove_mqtt_client *c, const void *data, size_t len)
 }
 
 static int mqtt_recv(struct ove_mqtt_client *c, void *buf, size_t len, size_t *received,
-		     uint64_t timeout_ns)
+		     uint64_t timeout_ns, const uint64_t *ack_start)
 {
+	/* All reads for one ACK share its budget. Loop polls pass their timeout through. */
+	if (ack_start) {
+		uint64_t elapsed = ove_time_now_steady_ns() - *ack_start;
+		if (elapsed >= timeout_ns)
+			return OVE_ERR_TIMEOUT;
+		timeout_ns -= elapsed;
+	}
 #ifdef CONFIG_OVE_NET_TLS
 	if (c->tls) {
 		return ove_tls_recv(c->tls, buf, len, received);
@@ -226,7 +233,7 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 {
 	/* A packet begun before this request cannot acknowledge it or use its filter. */
 	size_t stale = c->rx_used;
-	int attempts = 0;
+	uint64_t start = expected_type ? ove_time_now_steady_ns() : 0;
 	int received = 0;
 	for (;;) {
 		size_t offset = 0;
@@ -277,19 +284,9 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 		stale = stale > offset ? stale - offset : 0;
 		if (!expected_type && (offset || received))
 			return OVE_OK;
-		/* Count batches with complete packets and timeouts. Fragments
-		 * make progress bounded by the RX capacity. */
-		if (offset && received)
-			attempts++;
-		if (attempts >= 10)
-			return OVE_ERR_TIMEOUT;
 		size_t got = 0;
 		int ret = mqtt_recv(c, c->rx_buf + c->rx_used, c->rx_size - c->rx_used, &got,
-				    timeout_ns);
-		if (expected_type && ret == OVE_ERR_TIMEOUT) {
-			attempts++;
-			continue;
-		}
+				    timeout_ns, expected_type ? &start : NULL);
 		if (ret != OVE_OK)
 			return ret;
 		if (!got)
@@ -507,9 +504,11 @@ int ove_mqtt_connect(ove_mqtt_client_t client, const ove_mqtt_config_t *cfg)
 		goto fail;
 
 	const uint8_t accepted[] = {MQTT_CONNACK, 2, 0, 0};
+	uint64_t start = ove_time_now_steady_ns();
 	for (size_t used = 0; used < sizeof(accepted);) {
 		size_t got = 0;
-		ret = mqtt_recv(c, c->rx_buf + used, sizeof(accepted) - used, &got, OVE_MS(10000));
+		ret = mqtt_recv(c, c->rx_buf + used, sizeof(accepted) - used, &got, OVE_MS(10000),
+				&start);
 		if (used && ret == OVE_ERR_TIMEOUT)
 			ret = OVE_ERR_NOT_SUPPORTED;
 		if (ret != OVE_OK)

@@ -839,6 +839,7 @@ config OVE_NET_MQTT
     bool "MQTT 3.1.1 client"
     default n
     depends on OVE_NET
+    select OVE_TIME
     help
       Lightweight MQTT 3.1.1 client for IoT pub/sub messaging.
       Supports QoS 0/1, keep-alive, and optional TLS.

@@ -51,6 +51,9 @@ static struct {
 	unsigned int io_calls;
 	unsigned int send_calls;
 	unsigned int recv_calls;
+	uint64_t now;
+	uint64_t read_cost;
+	uint64_t waits[16];
 	unsigned int live_sockets;
 	unsigned int live_sessions;
 	unsigned int bad_cleanup;
@@ -70,6 +73,12 @@ static struct {
 } probe;
 
 static char credential[65537];
+
+int ove_time_get_ns(uint64_t *out)
+{
+	*out = probe.now;
+	return OVE_OK;
+}
 
 void *ove_test_mqtt_malloc(size_t size)
 {
@@ -252,7 +261,9 @@ static int scripted_recv(void *data, size_t size, size_t *received)
 
 int ove_socket_recv(ove_socket_t sock, void *data, size_t size, size_t *received, uint64_t timeout)
 {
-	(void)timeout;
+	if (probe.recv_calls < sizeof(probe.waits) / sizeof(probe.waits[0]))
+		probe.waits[probe.recv_calls] = timeout;
+	probe.now += probe.read_cost;
 	if (!sock || sock->fd < 0)
 		++probe.bad_cleanup;
 	return scripted_recv(data, size, received);
@@ -763,6 +774,92 @@ static void reply(const uint8_t *bytes, size_t count)
 	probe.incoming_size = count;
 }
 
+static ove_mqtt_client_t plain_client(ove_mqtt_client_storage_t *storage)
+{
+	ove_mqtt_client_t c = NULL;
+	OVE_TEST_ASSERT_OK(ove_mqtt_client_init(&c, storage));
+	ove_mqtt_config_t cfg = config();
+	cfg.use_tls = 0;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	return c;
+}
+
+static void test_connack_budget(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	probe.read_limit = 2;
+	probe.read_cost = OVE_MS(3000);
+	reply((uint8_t[]){0x20, 2, 0, 0}, 4);
+	ove_mqtt_client_t c = plain_client(&storage);
+	assert_int_equal(probe.waits[0], OVE_MS(10000));
+	assert_int_equal(probe.waits[1], OVE_MS(7000));
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_puback_budget(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = plain_client(&storage);
+	probe.read_limit = 2;
+	probe.read_cost = OVE_MS(1000);
+	reply((uint8_t[]){0xd0, 0, 0x40, 2, 0, 1}, 6);
+	OVE_TEST_ASSERT_OK(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1));
+	assert_int_equal(probe.waits[1], OVE_MS(5000));
+	assert_int_equal(probe.waits[2], OVE_MS(4000));
+	assert_int_equal(probe.waits[3], OVE_MS(3000));
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_unsuback_budget_exhausted(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = plain_client(&storage);
+	probe.read_limit = 2;
+	probe.read_cost = OVE_MS(2000);
+	reply((uint8_t[]){0xb0, 2, 0, 1}, 4);
+	assert_int_equal(ove_mqtt_unsubscribe(c, "t"), OVE_ERR_TIMEOUT);
+	assert_int_equal(probe.recv_calls, 2);
+	assert_int_equal(c->rx_used, 2);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_silent_suback(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = plain_client(&storage);
+	probe.read_cost = OVE_MS(5000);
+	assert_int_equal(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0), OVE_ERR_TIMEOUT);
+	assert_int_equal(probe.waits[1], OVE_MS(5000));
+	assert_int_equal(probe.recv_calls, 2);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_many_unrelated_acks(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = plain_client(&storage);
+	probe.read_limit = 4;
+	probe.read_cost = OVE_MS(10);
+	uint8_t packets[12 * 4];
+	for (size_t i = 0; i < sizeof(packets); i += 4)
+		memcpy(packets + i, (uint8_t[]){0x40, 2, 0, 2}, 4);
+	packets[sizeof(packets) - 1] = 1;
+	reply(packets, sizeof(packets));
+	OVE_TEST_ASSERT_OK(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1));
+	assert_int_equal(probe.waits[12], OVE_MS(4890));
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
 static void test_split_connack(void **state)
 {
 	(void)state;
@@ -1264,6 +1361,11 @@ int main(int argc, char **argv)
 		cmocka_unit_test_setup_teardown(test_partial_buffer_allocation, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_failure_stage_recovery, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_stale_acks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_connack_budget, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_puback_budget, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_unsuback_budget_exhausted, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_silent_suback, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_many_unrelated_acks, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_split_connack, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_split_acks, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_ack_tail, setup, teardown),
