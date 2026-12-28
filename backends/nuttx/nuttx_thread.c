@@ -491,7 +491,10 @@ ove_thread_state_t ove_thread_get_state(ove_thread_t handle)
 		}
 #ifdef CONFIG_OVE_THREAD_STATE_STATS
 		/* A live thread reports what the scheduler notes observed. */
-		return __atomic_load_n(&handle->st.cur_state, __ATOMIC_RELAXED);
+		irqstate_t flags = enter_critical_section();
+		ove_thread_state_t state = handle->st.cur_state;
+		leave_critical_section(flags);
+		return state;
 #endif
 	}
 #endif
@@ -832,7 +835,6 @@ static void _nuttx_list_cb(struct tcb_s *tcb, void *arg)
 	}
 
 	info->native_priority = (int)tcb->sched_priority;
-	info->priority = (int)ove_nuttx_unmap_priority(info->native_priority);
 	info->stack_size = tcb->adj_stack_size;
 	info->stack_used = 0;
 	info->cpu_percent_x100 = 0;
@@ -870,6 +872,7 @@ static void _accounting_retain(void)
 static void _nuttx_list_finish(struct ove_thread_info *info, uint64_t dt_us)
 {
 	const pid_t pid = (pid_t)info->identity;
+	info->priority = (int)ove_nuttx_unmap_priority(info->native_priority);
 #if defined(OVE_NX_SWITCH_RUNTIME)
 	(void)dt_us;
 	uint64_t task_cycles;
@@ -925,7 +928,9 @@ static void _nuttx_list_finish(struct ove_thread_info *info, uint64_t dt_us)
 	 * up, read the clock and copy the tracker inside one as well. */
 	irqstate_t flags = enter_critical_section();
 	struct ove_thread *t = obs_find(pid);
-	if (t && t->st.cur_state != OVE_THREAD_STATE_TERMINATED) {
+	/* A task may have registered between traversal and this lookup. */
+	if (t && (uintptr_t)t == info->trace_id && t->generation == info->generation &&
+	    t->st.cur_state != OVE_THREAD_STATE_TERMINATED) {
 		uint64_t times[OVE_STATE_COUNT];
 		ove_state_track_read(&t->st, ove_state_stats_now_us(), times);
 		info->state_times.running_us = times[OVE_THREAD_STATE_RUNNING];
