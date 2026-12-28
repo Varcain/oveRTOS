@@ -41,6 +41,13 @@ def add(name, provider, defines, cases, fallback=False):
     )
 
 
+def timer_only(sync_defines):
+    flags = dict(sync_defines)
+    del flags["CONFIG_OVE_SYNC"]
+    flags["CONFIG_OVE_TIMER"] = 1
+    return flags
+
+
 f = [
     ("running", 7, 3),
     ("running_control_2_psp", 7, 3),
@@ -67,6 +74,7 @@ fa = {
     "INCLUDE_xTaskGetIdleTaskHandle": 1,
 }
 add("f-arm7em-sync", "freertos", fa, f)
+add("f-arm7em-timer", "freertos", timer_only(fa), f)
 fb = dict(fa)
 del fb["__ARM_ARCH_7EM__"]
 fb["__ARM_ARCH_7M__"] = 1
@@ -149,6 +157,7 @@ znative = [
     ("final_ordinary", 7, 3),
 ]
 add("z-arm-up", "zephyr", za, zarm)
+add("z-arm-up-timer", "zephyr", timer_only(za), zarm)
 zb = {
     "CONFIG_OVE_SYNC": 1,
     "CONFIG_OVE_ASYNC": 1,
@@ -208,6 +217,7 @@ nsim = states + [
     ("final_ordinary", 7, 3),
 ]
 add("n-arm-flat-up", "nuttx", na, narm)
+add("n-arm-flat-up-timer", "nuttx", timer_only(na), narm)
 add(
     "n-sim-flat-up",
     "nuttx",
@@ -243,12 +253,9 @@ add(
     fallback=True,
 )
 
-add(
-    "p-sync",
-    "posix",
-    {"CONFIG_OVE_SYNC": 1},
-    [("ordinary", 7, 3), ("modeled_isr", 0, 0), ("after_leave_isr", 7, 3)],
-)
+p = [("ordinary", 7, 3), ("modeled_isr", 0, 0), ("after_leave_isr", 7, 3)]
+add("p-sync", "posix", {"CONFIG_OVE_SYNC": 1}, p)
+add("p-timer", "posix", {"CONFIG_OVE_TIMER": 1}, p)
 add(
     "p-async",
     "posix",

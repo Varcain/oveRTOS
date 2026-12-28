@@ -26,8 +26,9 @@
 #include <stdint.h>
 #include "ove_sync_context.h"
 
-#if (defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP)) && \
-	defined(CONFIG_MULTITHREADING)
+#if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) || \
+	defined(CONFIG_OVE_TIMER)
+#ifdef CONFIG_MULTITHREADING
 #ifndef CONFIG_SMP
 extern struct k_thread z_idle_threads[];
 #endif
@@ -36,7 +37,6 @@ extern uint32_t hw_irq_ctrl_get_current_lock(void);
 #endif
 #endif
 
-#if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP)
 uint32_t ove_sync_context(void)
 {
 #if defined(CONFIG_MULTITHREADING) && \

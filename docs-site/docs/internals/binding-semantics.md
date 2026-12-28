@@ -440,7 +440,7 @@ Keep callbacks short and nonblocking; the
 | Query | Available with | Result |
 |---|---|---|
 | `ove_is_in_isr()` | always | true in interrupt context (inside simulator ISR wrappers on the host test backend) |
-| `ove_sync_context()` | SYNC, QUEUE or EVENTGROUP | mask of `OVE_SYNC_CONTEXT_RESOURCE` / `_BLOCKING` / `_PRODUCER`; zero when disabled |
+| `ove_sync_context()` | SYNC, QUEUE, EVENTGROUP or TIMER | mask of `OVE_SYNC_CONTEXT_RESOURCE` / `_BLOCKING` / `_PRODUCER`; zero when disabled |
 | `ove_irq_lock()` / `ove_irq_unlock()` | ASYNC | native exclusion; disabled stubs give none |
 
 None of them needs object setup, allocation, TIME or ASYNC (except the lock).

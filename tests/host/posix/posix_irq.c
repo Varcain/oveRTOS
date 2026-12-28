@@ -95,7 +95,8 @@ bool ove_is_in_isr(void)
 	return s_in_isr != 0;
 }
 
-#if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP)
+#if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) || \
+	defined(CONFIG_OVE_TIMER)
 uint32_t ove_sync_context(void)
 {
 	if (s_in_isr != 0)

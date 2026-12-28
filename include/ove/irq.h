@@ -13,9 +13,9 @@
  * @brief Critical sections and interrupt-context queries.
  *
  * @note ove_is_in_isr() is always available. ove_sync_context() requires
- *       @c CONFIG_OVE_SYNC, @c CONFIG_OVE_QUEUE or @c CONFIG_OVE_EVENTGROUP,
- *       and the critical sections require @c CONFIG_OVE_ASYNC. Without their
- *       feature they are inline stubs that return zero and give no exclusion.
+ *       @c CONFIG_OVE_SYNC, @c CONFIG_OVE_QUEUE, @c CONFIG_OVE_EVENTGROUP
+ *       or @c CONFIG_OVE_TIMER. Critical sections require @c CONFIG_OVE_ASYNC.
+ *       Disabled stubs return zero and give no exclusion.
  * @{
  */
 
@@ -126,7 +126,8 @@ bool ove_is_in_isr(void);
 /** Task semaphore/event posts and serialized notification setup are available. */
 #define OVE_SYNC_CONTEXT_PRODUCER (1u << 2)
 
-#if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP)
+#if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) || \
+	defined(CONFIG_OVE_TIMER)
 /**
  * @brief Report which synchronization operations the calling context allows.
  *

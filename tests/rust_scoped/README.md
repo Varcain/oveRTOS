@@ -16,7 +16,8 @@ cleanup. Payload-alias witnesses use `()` and never dereference an access view.
 `context_flags` also compiles the actual four IRQ providers against inert native
 metadata interfaces. It replaces exactly four architectural reads in a derived
 copy of the common helper, preserving its predicates and architecture selection.
-Twenty-six profiles cover 212 queries, including restored valid controls.
+Thirty profiles cover 295 queries, including timer-only builds for each
+provider and restored valid controls.
 These prove provider branches and read-only metadata behavior; they do not
 execute hardware interrupts or establish a general target timing or stack bound.
 
