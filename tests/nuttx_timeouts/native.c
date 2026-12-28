@@ -83,6 +83,12 @@ bool up_interrupt_context(void)
 {
 	return false;
 }
+void sched_lock(void)
+{
+}
+void sched_unlock(void)
+{
+}
 int nxsem_init(sem_t *s, int shared, int32_t value)
 {
 	(void)shared;

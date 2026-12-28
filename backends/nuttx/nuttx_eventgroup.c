@@ -15,6 +15,7 @@
 #include <nuttx/clock.h>
 #include "ove_ns_to_ticks.h"
 #include <errno.h>
+#include <sched.h>
 
 /* ─── _init / _deinit ────────────────────────────────────────────────── */
 
@@ -61,6 +62,11 @@ ove_eventbits_t ove_eventgroup_set_bits(ove_eventgroup_t eg, ove_eventbits_t bit
 	irqstate_t flags;
 	int i;
 
+	/* A post can preempt even inside the IRQ section. Keep waiters from
+	 * retiring or rejoining until all posts finish. NuttX ignores the
+	 * scheduler lock pair in interrupt context.
+	 */
+	sched_lock();
 	flags = enter_critical_section();
 	g->bits |= bits;
 	result = g->bits;
@@ -70,6 +76,7 @@ ove_eventbits_t ove_eventgroup_set_bits(ove_eventgroup_t eg, ove_eventbits_t bit
 	ove_notify_cb notify_cb = (bits != 0) ? g->notify_cb : NULL;
 	void *notify_ud = g->notify_ud;
 	leave_critical_section(flags);
+	sched_unlock();
 
 	if (notify_cb) {
 		notify_cb(notify_ud);

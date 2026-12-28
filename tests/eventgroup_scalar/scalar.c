@@ -275,6 +275,41 @@ uint32_t k_event_wait_all_safe(struct k_event *event, uint32_t bits, bool reset,
 #elif defined(CONFIG_OVE_RTOS_NUTTX)
 #include <nuttx/irq.h>
 #include <nuttx/semaphore.h>
+static unsigned lock_depth, initial_depth, posts;
+static bool in_isr, first_ready, second_ready, first_matches;
+static void run_first_waiter(void)
+{
+	if (first_ready && !in_isr && !lock_depth) {
+		/* An unmatched high-priority waiter immediately waits again. */
+		if (first_matches)
+			--backing.nwaiters;
+		else
+			first_ready = false;
+	}
+}
+void sched_lock(void)
+{
+	if (!in_isr) {
+		if (enters != leaves)
+			++bad;
+		++lock_depth;
+	}
+}
+void sched_unlock(void)
+{
+	if (!in_isr) {
+		if (enters != leaves || !lock_depth)
+			++bad;
+		--lock_depth;
+		run_first_waiter();
+	}
+}
+static void batch_notified(void *p)
+{
+	check(lock_depth == initial_depth && enters == leaves && posts == 2,
+	      "notify follows batch and restores caller locks");
+	notified(p);
+}
 irqstate_t enter_critical_section(void)
 {
 	++effects;
@@ -304,7 +339,14 @@ int nxsem_destroy(sem_t *p)
 }
 int nxsem_post(sem_t *p)
 {
-	(void)p;
+	if (p != &backing.waiter || enters != leaves + 1)
+		++bad;
+	++posts;
+	if (!first_ready)
+		first_ready = true;
+	else
+		second_ready = true;
+	run_first_waiter();
 	++effects;
 	return 0;
 }
@@ -511,6 +553,22 @@ static void exclusion(void)
 	uint32_t bits = ove_eventgroup_get_bits(&backing);
 	check(bits == 2 && enters == 1 && leaves == 1 && bad == 0,
 	      "getter snapshot uses writer exclusion");
+	for (unsigned i = 0; i < 4; ++i) {
+		reset(0);
+		backing.nwaiters = 2;
+		backing.notify_cb = batch_notified;
+		first_matches = i != 1;
+		in_isr = i == 2;
+		lock_depth = initial_depth = i == 3;
+		first_ready = second_ready = false;
+		posts = 0;
+		bits = in_isr ? ove_eventgroup_set_bits_from_isr(&backing, 1)
+			      : ove_eventgroup_set_bits(&backing, 1);
+		check(second_ready, first_matches ? "first retirement cannot skip second waiter"
+						  : "first requeue cannot steal second wake");
+		check(bits == 1 && notifications == 1 && bad == 0 && lock_depth == initial_depth,
+		      "batch preserves result, notification and lock nesting");
+	}
 #elif defined(CONFIG_OVE_RTOS_ZEPHYR)
 	reset(3);
 	uint32_t traced = ove_eventgroup_clear_bits(&backing, 1);
