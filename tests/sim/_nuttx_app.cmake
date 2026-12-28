@@ -123,7 +123,9 @@ set(_srcs
 )
 
 if(_OVE_ZERO_HEAP)
-  list(APPEND _srcs ${OVE_DIR}/backends/common/ove_heap_lock.c)
+  list(APPEND _srcs
+    ${OVE_DIR}/backends/common/ove_heap_lock.c
+    ${_tests_root}/sim/nuttx/stub_reserved_heap.c)
 endif()
 
 # The STM32F746G-DISCO variants test the board's real GPIO HAL (on NuttX's
