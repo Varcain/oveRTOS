@@ -572,7 +572,8 @@ static void stream_cases(void)
 			check(native_calls == (ns ? 1u : 0u) &&
 				      (!ns || arguments[0] == expected(ns)),
 			      "stream uses exact finite/forever native budget");
-			check(locks == native_calls + 1, "stream locks its ring once per attempt");
+			check(locks == native_calls + 1 + (send && count > 0),
+			      "one lock per ring attempt plus one notification snapshot per nonempty write");
 		}
 		for (unsigned wrap = 0; wrap < 2; ++wrap) {
 			reset();
@@ -593,8 +594,8 @@ static void stream_cases(void)
 			check(native_calls == budget && arguments[0] == budget &&
 				      arguments[native_calls - 1] == 1,
 			      "stream keeps one elapsed budget across hints and model wrap");
-			check(locks == native_calls + 1 + send,
-			      "stream locks its ring once per attempt");
+			check(locks == native_calls + 1 + send + (send && count > 0),
+			      "one lock per ring attempt plus one notification snapshot per nonempty write");
 		}
 		reset();
 		count = 99;
