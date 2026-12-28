@@ -93,27 +93,27 @@ fn test_graph_wrapper_new_zero_frames_fails() {
 }
 
 fn test_graph_wrapper_stop_not_running() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     assert!(matches!(g.stop(), Err(Error::NotSupported)));
 }
 
 fn test_graph_wrapper_process_not_built() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     assert!(matches!(g.process(), Err(Error::NotSupported)));
 }
 
 fn test_graph_wrapper_connect_invalid_index() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     assert!(g.connect(0, 1).is_err());
 }
 
 fn test_graph_wrapper_start_not_ready() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     assert!(g.start().is_err());
 }
 
 fn test_graph_wrapper_build_empty_succeeds() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     g.build().unwrap();
 }
 
@@ -365,20 +365,20 @@ fn test_graph_add_processor_error_after_build() {
  */
 
 fn test_graph_wrapper_device_source_ok() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     let cfg = device_cfg_i2s(16_000, 1, 0);
     let _ = g.device_source(&cfg, "mic").unwrap();
 }
 
 fn test_graph_wrapper_device_sink_ok() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     let cfg = device_cfg_i2s(16_000, 1, 0);
     let _ = g.device_sink(&cfg, "spk").unwrap();
 }
 
 fn test_graph_wrapper_device_source_err() {
     // Embedded NUL is rejected before native node publication.
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     let cfg = device_cfg_i2s(16_000, 1, 0);
     let result = g.device_source(&cfg, "bad\0name");
     assert!(
@@ -389,7 +389,7 @@ fn test_graph_wrapper_device_source_err() {
 }
 
 fn test_graph_wrapper_device_sink_err() {
-    let mut g = Graph::new(128).unwrap();
+    let g = core::pin::pin!(Graph::new(128).unwrap());
     let cfg = device_cfg_i2s(16_000, 1, 0);
     let result = g.device_sink(&cfg, "bad\0name");
     assert!(

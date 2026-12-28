@@ -368,26 +368,31 @@ fn app_main() {
     // SAFETY: this function is the only Rust user of the graph, and it does
     // not touch it after start(), when the audio engine takes it over
     // through C.
-    let graph = unsafe { GRAPH.get_mut() };
+    let mut graph = core::pin::Pin::static_mut(unsafe { GRAPH.get_mut() });
     let dev_cfg = ove::audio::device_cfg_i2s(16000, 1, 1);
 
     let src = graph
+        .as_mut()
         .device_source(&dev_cfg, "dmic-in")
         .expect("audio graph: source");
     let proc = graph
+        .as_mut()
         .add_processor(DMIC_PROC.get_mut(), "dmic-proc")
         .expect("audio graph: processor");
     let sink = graph
+        .as_mut()
         .device_sink(&dev_cfg, "hp-out")
         .expect("audio graph: sink");
 
     graph
+        .as_mut()
         .connect(src, proc)
         .expect("audio graph: connect src->proc");
     graph
+        .as_mut()
         .connect(proc, sink)
         .expect("audio graph: connect proc->sink");
-    graph.build().expect("audio graph: build");
+    graph.as_mut().build().expect("audio graph: build");
     graph.start().expect("audio graph: start");
     log::info!("Audio streaming: 16kHz mono, DMIC input");
 

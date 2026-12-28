@@ -199,10 +199,10 @@ fn test_audio_counted_spans_and_c_layout() {
     .unwrap();
     assert_eq!(moved.nodes[2].name_span.len, 6);
     audio::graph_deinit(&mut moved);
-    let mut graph = audio::Graph::new(16).unwrap();
+    let mut graph = core::pin::pin!(audio::Graph::new(16).unwrap());
     let cfg = audio::device_cfg_i2s(16000, 1, 1);
-    assert_eq!(graph.device_source(&cfg, "source"), Ok(0));
-    assert_eq!(graph.device_sink(&cfg, ""), Ok(1));
+    assert_eq!(graph.as_mut().device_source(&cfg, "source"), Ok(0));
+    assert_eq!(graph.as_mut().device_sink(&cfg, ""), Ok(1));
     assert_eq!(graph.build(), Err(Error::NotSupported));
 }
 

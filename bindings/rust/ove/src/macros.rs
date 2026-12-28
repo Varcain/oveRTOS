@@ -244,7 +244,7 @@ macro_rules! eventgroup {
 /// # Example
 /// ```ignore
 /// // 2 non-sink nodes (source + processor), 512 frames, mono, S16 (2 bytes).
-/// let mut graph = ove::audio_graph!(512, 2, 1, 2)?;
+/// let mut graph = core::pin::pin!(ove::audio_graph!(512, 2, 1, 2)?);
 /// ```
 #[cfg(has_audio)]
 #[macro_export]

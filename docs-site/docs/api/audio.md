@@ -11,7 +11,17 @@ consumers and use the byte count when reading names. Counted
 `ove_audio_device_sink_n` retain the supplied span until graph deinit, reject
 NUL, and require no terminator, name allocation or new length cap. Legacy C
 factories measure their C strings and delegate. Rust accepts ordinary static
-literals such as `graph.device_source(&cfg, "mic")?`; the static borrow remains.
+literals such as `graph.as_mut().device_source(&cfg, "mic")?`.
+
+## Rust graph migration
+
+Graph methods now require `Pin<&mut Graph>`. Device registration can retain
+the graph address even before build. For a local session, use
+`let mut graph = core::pin::pin!(Graph::new(512)?);` and reborrow with
+`graph.as_mut()` on each call. If the scheduler reuses the main stack,
+use `Pin::static_mut` on exclusive static storage as in `example_keyword_live`.
+Manual `process()` returns `Error::NotSupported` while a device sink drives
+the graph.
 
 
 ## Architecture

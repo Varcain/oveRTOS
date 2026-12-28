@@ -18,7 +18,10 @@
 //!
 use crate::bindings;
 use crate::error::{Error, Result};
+use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
+use core::marker::PhantomPinned;
+use core::pin::Pin;
 
 // SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
 // calls below): any handle passed to the C API is non-null and refers to a
@@ -26,112 +29,11 @@ use core::ffi::c_void;
 // `Error::from_code`, and `Drop` (or an explicit `deinit`) is the only place
 // a handle is released. Pointer and slice arguments reference caller-owned
 // memory valid for the duration of the call; the C side copies whatever it
-// retains and does not alias them past return (verified against the
-// signatures in `include/ove/*.h`), except node names, which the graph keeps:
-// those are counted `&'static str` spans. Blocks that deviate — `transmute`, raw
+// retains, except for the pinned graph, its backing storage, node contexts,
+// operations and counted `&'static str` names. Blocks that deviate — `transmute`, raw
 // pointer casts from user data, slice reconstruction via `from_raw_parts`,
 // or storing a callback across the FFI boundary — carry their own
 // `// SAFETY:` comment.
-
-// ---------------------------------------------------------------------------
-// Pin tracker (debug-only) — mirrors `bindings/zig/ove/src/pin.zig::Tracker`.
-//
-// `Graph::build()` causes the C-side `ove_audio_graph` to record self-pointers
-// from `g->buffers[i].fmt` to `&g->nodes[i].out_fmt` (see
-// `backends/common/ove_audio_graph.c:273`).  After that, moving the Graph in
-// Rust (e.g. `let g2 = g;`, returning by value out of an inner scope,
-// `Box::new(g)` after build, storing in a relocating container, etc.) leaves
-// those interior pointers dangling and silently corrupts subsequent audio-
-// thread reads.
-//
-// Rust can't easily enforce no-move at compile time without converting every
-// method to `Pin<&mut Self>` and breaking the documented
-// `let mut g = Graph::new()?;` ergonomics.  Zig settled on a runtime address
-// tracker that panics in `Debug` builds and compiles away in release — we
-// mirror that here so the two bindings have matching safety stories.
-//
-// Lifecycle:
-//   1. `Graph::new()` constructs the tracker with no recorded address — moves
-//      before `build()` are still safe and silent (no self-pointers yet).
-//   2. `Graph::build()` calls `tracker.record(self as *const _)`, capturing
-//      the address at the moment self-pointers are established.
-//   3. `start` / `stop` / `process` call `tracker.assert_same(self as *const _)`
-//      and panic on mismatch with a message naming the offender.
-//   4. `Drop` skips the assertion — `ove_audio_graph_deinit` only walks
-//      `nodes[].ctx` and frees `buf_storage`, never the self-pointers, so
-//      deinit at a moved address is benign.
-// ---------------------------------------------------------------------------
-
-/// Debug-build address tracker.  Zero-sized in release; emits a `dmb`-cheap
-/// pointer compare in debug.
-#[cfg(debug_assertions)]
-#[derive(Default)]
-struct Tracker {
-    /// `Some(addr)` after `record()`; `None` between `new()` and `build()`.
-    /// Stored as a thin pointer (we only ever compare for equality —
-    /// never dereference — so `*const ()` is fine).
-    addr: Option<*const ()>,
-}
-
-#[cfg(debug_assertions)]
-impl Tracker {
-    /// Capture the current address of the wrapper.  Called once from
-    /// `Graph::build()`; subsequent calls overwrite the recorded address
-    /// (harmless — a successful re-build by definition runs at a fresh
-    /// stable address).
-    #[inline]
-    fn record(&mut self, p: *const ()) {
-        self.addr = Some(p);
-    }
-
-    /// Assert that `p` matches the address recorded by `record()`.
-    /// No-op when nothing has been recorded yet (pre-build calls, e.g. a
-    /// caller that constructs a Graph but never builds it before drop).
-    ///
-    /// `type_name` is just a label baked into the panic message so the
-    /// failure says "audio::Graph" rather than "Graph (in some module)".
-    #[inline]
-    #[track_caller]
-    fn assert_same(&self, p: *const (), type_name: &str) {
-        if let Some(orig) = self.addr {
-            assert!(
-                orig == p,
-                "{type_name}: wrapper moved after build() — \
-                 inited at {orig:p}, used at {p:p}.  The C graph stores \
-                 interior pointers (buffers[i].fmt → &nodes[i].out_fmt) \
-                 during build(); moving the wrapper afterwards invalidates \
-                 them and silently corrupts audio-thread reads.  Pin the \
-                 Graph in an InitCell / Box::leak / &'static mut before \
-                 calling build()."
-            );
-        }
-    }
-}
-
-/// Release-build stub.  Zero-sized — `core::mem::size_of::<Tracker>() == 0`
-/// — and every method inlines to nothing.  `sizeof(Graph)` is identical
-/// between debug and release after `#[repr]` placement.
-#[cfg(not(debug_assertions))]
-#[derive(Default)]
-struct Tracker;
-
-#[cfg(not(debug_assertions))]
-impl Tracker {
-    #[inline(always)]
-    fn record(&mut self, _: *const ()) {}
-    #[inline(always)]
-    fn assert_same(&self, _: *const (), _: &str) {}
-}
-
-// SAFETY: the only field is an `Option<*const ()>` used purely as an
-// identity token — never dereferenced, never read for its target.  The
-// surrounding `Graph` already declares `unsafe impl Send/Sync` (audio
-// thread takes the same address the control thread holds), and the
-// tracker's address-equality semantics are correct under Send/Sync.
-#[cfg(debug_assertions)]
-unsafe impl Send for Tracker {}
-#[cfg(debug_assertions)]
-unsafe impl Sync for Tracker {}
 
 /// Audio sample format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,48 +204,54 @@ pub fn device_cfg_i2s(
 
 /// Owned audio graph session.
 ///
-/// Wraps the C `ove_audio_graph` in a safe API.  All `unsafe` FFI calls
-/// are encapsulated — application code uses only safe methods.
+/// Pin the graph before registration. Device nodes may retain its address
+/// immediately, and building it creates internal pointers. Reborrow with
+/// `as_mut()` for each operation. Keep the storage alive until drop.
 ///
 /// [`Graph::stop`] and dropping the graph wait for a processing cycle that is
 /// running and, with a device sink, stop the thread that drives the graph;
 /// never call them from a node or tap callback (see `ove_audio_graph_stop`).
 ///
+/// A temporary borrow cannot guarantee a stable address until drop.
+/// ```compile_fail
+/// fn pin_graph(graph: &mut ove::audio::Graph) {
+///     let _ = core::pin::Pin::new(graph);
+/// }
+/// ```
+///
 /// # Example
 ///
-/// ```ignore
-/// let mut g = Graph::new(512)?;
+/// ```no_run
+/// # fn example() -> ove::Result<()> {
+/// use ove::audio::{Graph, device_cfg_i2s};
+/// let mut g = core::pin::pin!(Graph::new(512)?);
 /// let dev = device_cfg_i2s(16000, 1, 1);
-/// let src  = g.device_source(&dev, "mic")?;
-/// let proc = g.add_processor(PROC.get_mut(), "dsp")?;
-/// let sink = g.device_sink(&dev, "spk")?;
-/// g.connect(src, proc)?;
-/// g.connect(proc, sink)?;
-/// g.build()?;
-/// g.start()?;
+/// let src = g.as_mut().device_source(&dev, "mic")?;
+/// let sink = g.as_mut().device_sink(&dev, "spk")?;
+/// g.as_mut().connect(src, sink)?;
+/// g.as_mut().build()?;
+/// g.as_mut().start()?;
+/// # Ok(())
+/// # }
 /// ```
 pub struct Graph {
-    inner: bindings::ove_audio_graph,
-    /// Debug-only address tracker; zero-sized in release.  Records the
-    /// wrapper's address at `build()` time and panics if a later method
-    /// is called from a different address.  See the `Tracker` block
-    /// above for the full rationale and lifecycle.
-    tracker: Tracker,
+    // The device thread may access this storage through a retained pointer.
+    // Never form a Rust reference to the native graph after registration.
+    inner: UnsafeCell<bindings::ove_audio_graph>,
+    has_sink: Cell<bool>,
+    _pin: PhantomPinned,
 }
 
 impl Graph {
-    /// Create and initialize a new audio graph.
-    ///
-    /// **Move policy:** moves are safe until [`Graph::build`] is called.
-    /// After build, the C graph stores self-pointers and the wrapper
-    /// must stay at a stable address — see [`Graph::build`] for details.
+    /// Create a movable graph. Pin it before calling any graph methods.
     pub fn new(frames_per_period: u32) -> Result<Self> {
         let mut inner: bindings::ove_audio_graph = unsafe { core::mem::zeroed() };
         let rc = unsafe { bindings::ove_audio_graph_init(&mut inner, frames_per_period) };
         Error::from_code(rc)?;
         Ok(Self {
-            inner,
-            tracker: Tracker::default(),
+            inner: UnsafeCell::new(inner),
+            has_sink: Cell::new(false),
+            _pin: PhantomPinned,
         })
     }
 
@@ -367,9 +275,16 @@ impl Graph {
         };
         Error::from_code(rc)?;
         Ok(Self {
-            inner,
-            tracker: Tracker::default(),
+            inner: UnsafeCell::new(inner),
+            has_sink: Cell::new(false),
+            _pin: PhantomPinned,
         })
+    }
+
+    fn state(&self) -> bindings::ove_audio_graph_state {
+        // SAFETY: Only exclusive control calls change state. The device
+        // thread can read state concurrently but never writes it.
+        unsafe { (*self.inner.get()).state }
     }
 
     /// Add a hardware audio source node.  Returns the node index.
@@ -378,23 +293,34 @@ impl Graph {
     /// while another graph holds the native I2S sink (see
     /// [`Graph::device_sink`]).
     ///
-    /// Temporary names cannot be retained by the graph:
+    /// Registration requires a pinned graph.
     /// ```compile_fail
     /// fn register(graph: &mut ove::audio::Graph) {
+    ///     let cfg = ove::audio::device_cfg_i2s(16000, 1, 0);
+    ///     graph.device_source(&cfg, "mic").unwrap();
+    /// }
+    /// ```
+    ///
+    /// Temporary names cannot be retained by the graph:
+    /// ```compile_fail
+    /// fn register(graph: core::pin::Pin<&mut ove::audio::Graph>) {
     ///     let cfg = ove::audio::device_cfg_i2s(16000, 1, 0);
     ///     let name = String::from("mic");
     ///     graph.device_source(&cfg, &name).unwrap();
     /// }
     /// ```
     pub fn device_source(
-        &mut self,
+        self: Pin<&mut Self>,
         cfg: &bindings::ove_audio_device_cfg,
         name: &'static str,
     ) -> core::result::Result<u32, Error> {
         crate::cstring::validate(name.as_bytes())?;
+        if self.state() != bindings::OVE_AUDIO_GRAPH_IDLE {
+            return Err(Error::NotSupported);
+        }
         let rc = unsafe {
             bindings::ove_audio_device_source_n(
-                &mut self.inner,
+                self.inner.get(),
                 cfg,
                 name.as_ptr().cast(),
                 name.len(),
@@ -412,15 +338,26 @@ impl Graph {
     /// The graph keeps `name`, hence `'static`.  The native I2S drivers
     /// drive one sink: until the graph holding it is dropped, another fails
     /// with `Error::Busy`.
+    ///
+    /// Registration requires a pinned graph.
+    /// ```compile_fail
+    /// fn register(graph: &mut ove::audio::Graph) {
+    ///     let cfg = ove::audio::device_cfg_i2s(16000, 1, 0);
+    ///     graph.device_sink(&cfg, "spk").unwrap();
+    /// }
+    /// ```
     pub fn device_sink(
-        &mut self,
+        self: Pin<&mut Self>,
         cfg: &bindings::ove_audio_device_cfg,
         name: &'static str,
     ) -> core::result::Result<u32, Error> {
         crate::cstring::validate(name.as_bytes())?;
+        if self.state() != bindings::OVE_AUDIO_GRAPH_IDLE {
+            return Err(Error::NotSupported);
+        }
         let rc = unsafe {
             bindings::ove_audio_device_sink_n(
-                &mut self.inner,
+                self.inner.get(),
                 cfg,
                 name.as_ptr().cast(),
                 name.len(),
@@ -429,6 +366,7 @@ impl Graph {
         if rc < 0 {
             Err(Error::from_code(rc).unwrap_err())
         } else {
+            self.has_sink.set(true);
             Ok(rc as u32)
         }
     }
@@ -440,76 +378,63 @@ impl Graph {
     /// contract.  The `&'static mut T` bound is load-bearing and must
     /// not be satisfied by lifetime-laundering through `unsafe`.
     pub fn add_processor<T: AudioProcessor>(
-        &mut self,
+        self: Pin<&mut Self>,
         processor: &'static mut T,
         name: &'static str,
     ) -> core::result::Result<u32, Error> {
-        graph_add_processor(&mut self.inner, processor, name).map(|i| i as u32)
+        // SAFETY: The graph stays pinned and C only adds nodes while idle.
+        unsafe { add_processor(self.inner.get(), processor, name) }.map(|i| i as u32)
     }
 
     /// Connect two nodes.  `from` feeds into `to`.
-    pub fn connect(&mut self, from: u32, to: u32) -> Result<()> {
-        graph_connect(&mut self.inner, from, to)
+    pub fn connect(self: Pin<&mut Self>, from: u32, to: u32) -> Result<()> {
+        Error::from_code(unsafe { bindings::ove_audio_graph_connect(self.inner.get(), from, to) })
     }
 
     /// Validate formats, resolve execution order, allocate buffers.
     ///
-    /// **Pinning:** this call records the wrapper's current address in
-    /// the debug-only tracker.  After build, the C side stores
-    /// self-pointers (`buffers[i].fmt -> &nodes[i].out_fmt`) which
-    /// reference *this* address.  Moving the Graph after build will be
-    /// caught by [`Graph::start`] / [`Graph::stop`] / [`Graph::process`]
-    /// with a panic in debug builds; in release the move silently
-    /// dangles those pointers, so callers must keep the wrapper in a
-    /// stable location (e.g. an `InitCell`, `Box::leak`, or
-    /// `&'static mut`).
-    pub fn build(&mut self) -> Result<()> {
-        // Record FIRST so a successful build but an out-of-place caller
-        // still gets caught on the next start/stop/process.  The C call
-        // does not depend on the tracker being populated.
-        self.tracker.record(self as *const Self as *const ());
-        graph_build(&mut self.inner)
+    /// ```compile_fail
+    /// fn build(graph: &mut ove::audio::Graph) {
+    ///     graph.build().unwrap();
+    /// }
+    /// ```
+    pub fn build(self: Pin<&mut Self>) -> Result<()> {
+        Error::from_code(unsafe { bindings::ove_audio_graph_build(self.inner.get()) })
     }
 
     /// Start the graph (sink-driven mode).
-    pub fn start(&mut self) -> Result<()> {
-        self.tracker
-            .assert_same(self as *const Self as *const (), "audio::Graph");
-        graph_start(&mut self.inner)
+    pub fn start(self: Pin<&mut Self>) -> Result<()> {
+        Error::from_code(unsafe { bindings::ove_audio_graph_start(self.inner.get()) })
     }
 
     /// Stop the graph.
     ///
     /// Waits for a processing cycle that is running (see [`Graph`]).
-    pub fn stop(&mut self) -> Result<()> {
-        self.tracker
-            .assert_same(self as *const Self as *const (), "audio::Graph");
-        graph_stop(&mut self.inner)
+    pub fn stop(self: Pin<&mut Self>) -> Result<()> {
+        Error::from_code(unsafe { bindings::ove_audio_graph_stop(self.inner.get()) })
     }
 
     /// Process one cycle (app-driven mode).
     ///
-    /// Fails with `NotSupported`, skipping the cycle, on a graph that is not
-    /// built or while a stop or deinit waits for a running cycle.
-    pub fn process(&mut self) -> Result<()> {
-        self.tracker
-            .assert_same(self as *const Self as *const (), "audio::Graph");
-        graph_process(&mut self.inner)
+    /// Returns `NotSupported` before build or while a device sink drives the graph.
+    pub fn process(self: Pin<&mut Self>) -> Result<()> {
+        if self.has_sink.get() && self.state() == bindings::OVE_AUDIO_GRAPH_RUNNING {
+            return Err(Error::NotSupported);
+        }
+        Error::from_code(unsafe { bindings::ove_audio_graph_process(self.inner.get()) })
     }
 }
 
 impl Drop for Graph {
     fn drop(&mut self) {
-        graph_deinit(&mut self.inner);
+        // SAFETY: Deinit joins the device thread before storage is released.
+        unsafe { bindings::ove_audio_graph_deinit(self.inner.get()) };
     }
 }
 
-// SAFETY: the C-side graph object is safe to hand off between threads once
-// built — a cycle writes only the graph's buffers and stats, which no `&self`
-// method reads, `stop` and drop wait for a running cycle, and control APIs
-// (`connect`, `start`, `stop`) are serialised by the caller.  Required
-// so `Graph` can live inside `InitCell` / `InitMut` for FreeRTOS main-stack
-// survival (see the hiroic apps' `GRAPH` static).
+// SAFETY: Only a pinned exclusive handle can control the graph and access
+// has_sink. Transferring that handle leaves native storage in place.
+// Stop and drop wait for the device thread before releasing its resources.
 unsafe impl Send for Graph {}
 unsafe impl Sync for Graph {}
 
@@ -615,15 +540,15 @@ pub trait AudioProcessor {
 /// // SAFETY: single owner — `MY_PROC` is only ever handed to the audio
 /// // graph; no other code touches it.
 /// let p: &'static mut MyProc = unsafe { MY_PROC.get_mut() };
-/// graph.add_processor(p, "my")?;
+/// graph.as_mut().add_processor(p, "my")?;
 ///
 /// // Heap-only:
 /// let p: &'static mut MyProc = Box::leak(Box::new(MyProc::new()));
-/// graph.add_processor(p, "my")?;
+/// graph.as_mut().add_processor(p, "my")?;
 ///
 /// // Older style, no allocator dependency:
 /// static mut PROC: MyProc = MyProc::new();
-/// graph.add_processor(unsafe { &mut PROC }, "my")?;
+/// graph.as_mut().add_processor(unsafe { &mut PROC }, "my")?;
 /// ```
 ///
 /// ## Anti-patterns (compile but break the contract)
@@ -632,13 +557,14 @@ pub trait AudioProcessor {
 ///   into `'static` to satisfy the bound:
 ///
 ///   ```ignore
-///   fn install(g: &mut Graph, p: &mut MyProc) -> Result<u32, Error> {
+///   fn install(g: Pin<&mut Graph>, p: &mut MyProc) -> Result<u32, Error> {
 ///       // WRONG — `p` likely dies before the audio thread next runs:
 ///       g.add_processor(unsafe { core::mem::transmute(p) }, "p")
 ///   }
 ///   let mut local = MyProc::new();
-///   install(&mut g, &mut local)?;          // `local` drops at scope end
-///   g.build()?; g.start()?;                // audio thread → dangling pointer
+///   install(g.as_mut(), &mut local)?; // `local` drops at scope end
+///   g.as_mut().build()?;
+///   g.start()?; // audio thread → dangling pointer
 ///   ```
 ///
 /// - **Re-initialising an `InitMut` while registered.** The cell's
@@ -667,6 +593,16 @@ pub fn graph_add_processor<T: AudioProcessor>(
     processor: &'static mut T,
     name: &'static str,
 ) -> core::result::Result<i32, Error> {
+    // SAFETY: The caller supplies exclusive access to the graph.
+    unsafe { add_processor(graph, processor, name) }
+}
+
+// SAFETY: graph must point to a live graph with serialized control operations.
+unsafe fn add_processor<T: AudioProcessor>(
+    graph: *mut bindings::ove_audio_graph,
+    processor: &'static mut T,
+    name: &'static str,
+) -> Result<i32> {
     unsafe extern "C" fn configure_trampoline(
         _ctx: *mut c_void,
         in_fmt: *const bindings::ove_audio_fmt,
