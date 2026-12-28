@@ -355,7 +355,7 @@ impl<W: Word> Controller<W> {
                 cs,
                 transfers.as_ptr().cast(),
                 count,
-                crate::time::dur_to_ns(timeout),
+                crate::duration::dur_to_ns(timeout),
             )
         };
         Error::from_code(rc)

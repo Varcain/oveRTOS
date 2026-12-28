@@ -191,6 +191,7 @@ int ove_hal_spi_transfer(ove_spi_t spi, const void *tx, void *rx, size_t len, ui
 	}
 	return OVE_OK;
 }
+#ifdef CONFIG_OVE_ASYNC
 int ove_hal_spi_async_prepare(void)
 {
 	return OVE_OK;
@@ -207,6 +208,7 @@ int ove_hal_spi_transfer_async(ove_spi_t spi, const void *tx, void *rx, size_t l
 	(void)len;
 	return OVE_ERR_NOT_SUPPORTED;
 }
+#endif
 void spi_test_gate_start(void)
 {
 	gate = 1;

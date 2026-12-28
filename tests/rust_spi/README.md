@@ -1,10 +1,14 @@
 # Synchronous Rust SPI tests
 
 Run `make test-rust-spi` for heap and zero-heap coverage with actual generated
-bindings and measured native storage. The fixture links `src/ove_spi.c` and the
-real POSIX mutex implementation. Forwarding spies observe their dependencies;
-the test HAL copies actual bounded data and records pointers, lengths, native
-word sizes, timeout values and lock/CS ordering. These tests require no device.
+bindings and measured native storage. Each heap mode runs with the standard
+host fixture and a minimal POSIX configuration enabling only SPI, SYNC and
+GPIO, so synchronous transfers must work without TIME or ASYNC.
+
+The fixture links `src/ove_spi.c` and the real POSIX mutex implementation.
+Forwarding spies observe their dependencies. The test HAL copies bounded
+data and records pointers, lengths, native word sizes, timeout values and
+lock/CS ordering. These tests require no device.
 
 The suite exercises unequal/equal/empty transfers, both word types and actual
 embedded-hal methods, arbitrary sequences, native errors and resource cleanup.

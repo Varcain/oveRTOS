@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 
 from .. import download
@@ -1263,11 +1264,12 @@ def test_rust_infer_sanitize(ove_dir, output_dir):
 def test_rust_spi(ove_dir, output_dir):
     """Exercise typed Rust SPI against the production C frontend and POSIX locks."""
     result = TestResults(suite="rust-spi")
-    for zero_heap in (False, True):
-        suffix = "_zh" if zero_heap else ""
+    for minimal, zero_heap in product((False, True), repeat=2):
+        suffix = ("_zh" if zero_heap else "") + ("_minimal" if minimal else "")
         native = os.path.join(output_dir, "tests", "rust_spi_c" + suffix)
         _cmake_build(os.path.join(ove_dir, "tests", "rust_spi"), native,
-                     extra_args=["-DOVE_ZERO_HEAP=" + ("ON" if zero_heap else "OFF")])
+                     extra_args=["-DOVE_ZERO_HEAP=" + ("ON" if zero_heap else "OFF"),
+                                 "-DOVE_MINIMAL=" + ("ON" if minimal else "OFF")])
         env = dict(os.environ)
         env.pop("DOCS_RS", None)
         env.update({
