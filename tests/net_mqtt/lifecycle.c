@@ -20,6 +20,9 @@ enum failure_stage {
 	FAIL_SEND,
 	FAIL_RECV,
 	FAIL_SHORT,
+	FAIL_LENGTH,
+	FAIL_SESSION_PRESENT,
+	FAIL_RESERVED,
 	FAIL_REFUSED,
 	FAIL_ZERO_SEND,
 	FAIL_PARTIAL_SEND
@@ -229,6 +232,10 @@ static int scripted_recv(void *data, size_t size, size_t *received)
 		return OVE_OK;
 	}
 	uint8_t connack[4] = {0x20, 0x02, 0, probe.failure == FAIL_REFUSED ? 5 : 0};
+	if (probe.failure == FAIL_LENGTH)
+		connack[1] = 1;
+	if (probe.failure == FAIL_SESSION_PRESENT || probe.failure == FAIL_RESERVED)
+		connack[2] = probe.failure == FAIL_SESSION_PRESENT ? 1 : 2;
 	size_t count = probe.failure == FAIL_SHORT ? 3 : 4;
 	*received = count < size ? count : size;
 	memcpy(data, connack, *received);
@@ -720,7 +727,7 @@ static void test_failure_stage_recovery(void **state)
 		ove_mqtt_client_deinit(c);
 		int expected = stage == FAIL_TLS_INIT	 ? OVE_ERR_NO_MEMORY
 			       : stage == FAIL_ZERO_SEND ? OVE_ERR_NET_CLOSED
-			       : stage == FAIL_SHORT || stage == FAIL_REFUSED
+			       : stage >= FAIL_SHORT && stage <= FAIL_REFUSED
 				       ? OVE_ERR_NOT_SUPPORTED
 				       : OVE_ERR_NET_RESET;
 		assert_int_equal(rc, expected);
@@ -729,6 +736,169 @@ static void test_failure_stage_recovery(void **state)
 		assert_int_equal(retry, OVE_OK);
 		assert_clean();
 	}
+}
+
+static ove_mqtt_client_t connected_client(ove_mqtt_client_storage_t *storage)
+{
+	ove_mqtt_client_t c = NULL;
+	OVE_TEST_ASSERT_OK(ove_mqtt_client_init(&c, storage));
+	ove_mqtt_config_t cfg = config();
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	return c;
+}
+
+static void reply(const uint8_t *bytes, size_t count)
+{
+	probe.sent_size = 0;
+	memcpy(probe.incoming, bytes, count);
+	probe.incoming_size = count;
+}
+
+static void test_stale_acks(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	c->pkt_id = 0x101;
+	reply((uint8_t[]){0x40, 2, 0, 1}, 4);
+	int pub = ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1);
+	reply((uint8_t[]){0x90, 3, 1, 1, 0}, 5);
+	int sub = ove_mqtt_subscribe(c, "other", OVE_MQTT_QOS0);
+	assert_int_equal(c->sub_count, 0);
+	reply((uint8_t[]){0x90, 3, 1, 2, 0x80, 0x90, 3, 1, 3, 1}, 10);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS1));
+	reply((uint8_t[]){0xb0, 2, 1, 3}, 4);
+	int unsub = ove_mqtt_unsubscribe(c, "t");
+	assert_int_equal(c->sub_count, 1);
+	assert_int_equal(pub, OVE_ERR_TIMEOUT);
+	assert_int_equal(sub, OVE_ERR_TIMEOUT);
+	assert_int_equal(unsub, OVE_ERR_TIMEOUT);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_invalid_acks(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	reply((uint8_t[]){0x41, 2, 0, 1}, 4);
+	assert_int_equal(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1), OVE_ERR_NOT_SUPPORTED);
+	reply((uint8_t[]){0xb0, 0}, 2);
+	assert_int_equal(ove_mqtt_unsubscribe(c, "t"), OVE_ERR_NOT_SUPPORTED);
+	reply((uint8_t[]){0x90, 3, 0, 0, 0}, 5);
+	assert_int_equal(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0), OVE_ERR_NOT_SUPPORTED);
+	reply((uint8_t[]){0x90, 2, 0, 4}, 4);
+	assert_int_equal(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0), OVE_ERR_NOT_SUPPORTED);
+	assert_int_equal(c->sub_count, 0);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_subscription_grants(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	c->pkt_id = UINT16_MAX;
+	credential[64] = 0;
+	const char *filter = credential + 1;
+	reply((uint8_t[]){0x90, 3, 255, 255, 0}, 5);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, filter, OVE_MQTT_QOS1));
+	assert_int_equal(c->pkt_id, 1);
+	assert_string_equal(c->sub_filters[0], filter);
+	reply((uint8_t[]){0x90, 3, 0, 1, 1}, 5);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, filter, OVE_MQTT_QOS1));
+	assert_int_equal(c->sub_count, 1);
+	reply((uint8_t[]){0x90, 3, 0, 1, 0, 0x90, 3, 0, 2, 0x80}, 10);
+	assert_int_equal(ove_mqtt_subscribe(c, filter, OVE_MQTT_QOS0), OVE_ERR_NOT_SUPPORTED);
+	for (uint8_t grant = 1; grant <= 2; ++grant) {
+		reply((uint8_t[]){0x90, 3, 0, 2 + grant, grant}, 5);
+		assert_int_equal(ove_mqtt_subscribe(c, "other", OVE_MQTT_QOS0),
+				 OVE_ERR_NOT_SUPPORTED);
+	}
+	assert_int_equal(c->sub_count, 1);
+	assert_string_equal(c->sub_filters[0], filter);
+	reply((uint8_t[]){0xb0, 2, 0, 5}, 4);
+	assert_int_equal(ove_mqtt_unsubscribe(c, credential), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(c->sub_count, 1);
+	OVE_TEST_ASSERT_OK(ove_mqtt_unsubscribe(c, filter));
+	assert_int_equal(c->sub_count, 0);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_operation_preflight(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	unsigned int before = probe.io_calls;
+	credential[64] = 0;
+	assert_int_equal(ove_mqtt_publish(c, "", NULL, 0, OVE_MQTT_QOS0), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_mqtt_publish(c, "t", NULL, 0, 2), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_mqtt_publish(c, "t", NULL, 1, OVE_MQTT_QOS1), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_mqtt_subscribe(c, "t", 2), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_mqtt_subscribe(c, credential, OVE_MQTT_QOS0), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_mqtt_subscribe(c, "", OVE_MQTT_QOS0), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_mqtt_unsubscribe(c, ""), OVE_ERR_INVALID_PARAM);
+	c->rx_size = 4;
+	assert_int_equal(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(probe.io_calls, before);
+	assert_int_equal(c->pkt_id, 1);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_filter_capacity(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	for (unsigned int i = 0; i < CONFIG_OVE_NET_MQTT_MAX_SUBS; ++i)
+		c->sub_filters[i][0] = 'a' + i;
+	c->sub_count = CONFIG_OVE_NET_MQTT_MAX_SUBS;
+	unsigned int before = probe.io_calls;
+	assert_int_equal(ove_mqtt_subscribe(c, "new", OVE_MQTT_QOS0), OVE_ERR_NO_SPACE);
+	assert_int_equal(probe.io_calls, before);
+	assert_int_equal(c->pkt_id, 1);
+	reply((uint8_t[]){0x90, 3, 0, 1, 0}, 5);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, "a", OVE_MQTT_QOS0));
+	assert_true(probe.sent_size > 0 && !probe.incoming_size);
+	assert_int_equal(c->sub_count, CONFIG_OVE_NET_MQTT_MAX_SUBS);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void change_filter(const char *topic, size_t tlen, const void *payload, size_t plen,
+			  void *data)
+{
+	(void)topic;
+	(void)tlen;
+	(void)payload;
+	(void)plen;
+	*(char *)data = 'x';
+}
+
+static void test_filter_changed_in_callback(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	char filter[] = "t";
+	c->on_message = change_filter;
+	c->user_data = filter;
+	reply((uint8_t[]){0x30, 4, 0, 1, 't', 'v', 0x90, 3, 0, 1, 0}, 11);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, filter, OVE_MQTT_QOS0));
+	assert_string_equal(filter, "x");
+	assert_string_equal(c->sub_filters[0], "t");
+	filter[0] = 't';
+	reply((uint8_t[]){0x30, 4, 0, 1, 't', 'v', 0xb0, 2, 0, 2}, 10);
+	OVE_TEST_ASSERT_OK(ove_mqtt_unsubscribe(c, filter));
+	assert_string_equal(filter, "x");
+	assert_int_equal(c->sub_count, 0);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
 }
 
 static void test_fresh_session_clears_filters(void **state)
@@ -818,6 +988,12 @@ int main(int argc, char **argv)
 		cmocka_unit_test_setup_teardown(test_unavailable_tls_preflight, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_partial_buffer_allocation, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_failure_stage_recovery, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_stale_acks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_invalid_acks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_subscription_grants, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_operation_preflight, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_filter_capacity, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_filter_changed_in_callback, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_fresh_session_clears_filters, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_callback_disconnect_keeps_packet, setup,
 						teardown),

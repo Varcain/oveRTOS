@@ -126,6 +126,7 @@ class Client
 	 * An established client returns Busy with its original callback and
 	 * session unchanged. Failed attempts release transport, retain one reusable
 	 * buffer pair, and preserve callback ownership. Success starts a clean session.
+	 * A refused or malformed CONNACK returns NotSupported.
 	 * Credentials and the entire encoded CONNECT must fit configured bounds;
 	 * RX must hold at least four bytes. Calls require caller serialization.
 	 *
@@ -167,6 +168,9 @@ class Client
 
 	/**
 	 * @brief Publishes a message (raw pointer + length).
+	 * InvalidParam for empty topics, null nonempty payloads or QoS outside
+	 * 0 and 1. QoS 1 requires a matching PUBACK. A malformed complete
+	 * acknowledgement returns NotSupported.
 	 * @param[in] topic   Topic string (NUL-terminated).
 	 * @param[in] payload Message payload.
 	 * @param[in] len     Payload length in bytes.
@@ -196,6 +200,10 @@ class Client
 
 	/**
 	 * @brief Subscribes to a topic.
+	 * InvalidParam unless the filter is 1 to 63 bytes, QoS is 0 or 1 and
+	 * RX holds five bytes. A new filter at capacity returns NoSpace.
+	 * Resubscribing reuses the slot. Only a matching grant at or below
+	 * the requested QoS succeeds. Invalid grants and refusals return NotSupported.
 	 * @param[in] topic Topic filter (NUL-terminated).
 	 * @param[in] qos   Maximum QoS level (default: AtMostOnce).
 	 * @return Empty `Result<void>` on success; `unexpected`
@@ -209,6 +217,9 @@ class Client
 
 	/**
 	 * @brief Unsubscribes from a topic.
+	 * InvalidParam for filters outside 1 to 63 bytes. Only a matching
+	 * UNSUBACK removes the exact filter. Malformed complete replies
+	 * return NotSupported.
 	 * @param[in] topic Topic filter (NUL-terminated).
 	 * @return Empty `Result<void>` on success; `unexpected`
 	 *         @ref Error on failure.

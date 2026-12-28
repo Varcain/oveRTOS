@@ -441,6 +441,20 @@ void mqtt_demo(void)
 | `ove_mqtt_unsubscribe` | Unsubscribe from a topic |
 | `ove_mqtt_loop` | Process packets and send keep-alive |
 
+Publish requires a nonempty topic and a payload pointer for nonzero lengths.
+Publish and subscribe accept QoS 0 or 1. Subscribe and unsubscribe take
+filters of 1 to 63 bytes. Subscribe requires at least five RX bytes.
+Invalid arguments return `OVE_ERR_INVALID_PARAM` before I/O. A new filter at
+`CONFIG_OVE_NET_MQTT_MAX_SUBS` returns `OVE_ERR_NO_SPACE` before I/O.
+Resubscribing sends a fresh request and reuses the existing slot.
+
+Connect requires a successful clean-session CONNACK. QoS 1 publish,
+subscribe and unsubscribe wait for a matching packet identifier. The client
+ignores stale acknowledgements. A malformed complete expected reply, refusal
+or grant above the requested QoS returns `OVE_ERR_NOT_SUPPORTED`. A lower
+grant succeeds. Local filters change only after a successful matching reply.
+A timeout leaves the broker's state uncertain.
+
 ## HTTP Server
 
 Requires `CONFIG_OVE_NET_HTTPD`. Single-threaded HTTP/1.1 server with path-based routing and a built-in Tasmota-style web dashboard. Handlers, WebSocket ones included, run one at a time on the server's single `httpd` thread (8 KiB stack), so a slow handler delays every client. Routes may be registered before or after `ove_httpd_start()`, from any thread.

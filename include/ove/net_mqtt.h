@@ -116,6 +116,8 @@ void ove_mqtt_client_deinit(ove_mqtt_client_t client);
 /**
  * @brief Connect to an MQTT broker.
  *
+ * A refused or malformed clean-session CONNACK returns OVE_ERR_NOT_SUPPORTED.
+ *
  * An established client returns OVE_ERR_BUSY without changing its connection,
  * callback, subscriptions or packet sequence. Disconnect before reconnecting.
  * Each credential must fit its 16-bit wire length, the whole CONNECT packet must
@@ -149,6 +151,10 @@ void ove_mqtt_disconnect(ove_mqtt_client_t client);
 /**
  * @brief Publish a message.
  *
+ * An empty topic, NULL payload with nonzero length or QoS outside 0 and 1
+ * returns OVE_ERR_INVALID_PARAM before I/O. QoS 1 requires a matching PUBACK.
+ * A malformed complete PUBACK returns OVE_ERR_NOT_SUPPORTED.
+ *
  * @param[in] client      MQTT client handle.
  * @param[in] topic       Topic string (NUL-terminated).
  * @param[in] payload     Message payload.
@@ -162,6 +168,13 @@ OVE_NODISCARD int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, 
 /**
  * @brief Subscribe to a topic.
  *
+ * Filters must be 1 to 63 bytes, QoS must be 0 or 1 and RX must hold five
+ * bytes. Violations return OVE_ERR_INVALID_PARAM before I/O. A new filter
+ * at CONFIG_OVE_NET_MQTT_MAX_SUBS returns OVE_ERR_NO_SPACE before I/O.
+ * Resubscribing reuses the slot. Only a matching SUBACK granting at most
+ * the requested QoS updates local filters. Refusal, excessive grants and
+ * malformed complete SUBACKs return OVE_ERR_NOT_SUPPORTED.
+ *
  * @param[in] client MQTT client handle.
  * @param[in] topic  Topic filter (NUL-terminated).
  * @param[in] qos    Maximum QoS level.
@@ -172,6 +185,10 @@ OVE_NODISCARD int ove_mqtt_subscribe(ove_mqtt_client_t client, const char *topic
 
 /**
  * @brief Unsubscribe from a topic.
+ *
+ * Filters outside 1 to 63 bytes return OVE_ERR_INVALID_PARAM before I/O.
+ * Only a matching UNSUBACK removes the exact local filter. A malformed
+ * complete UNSUBACK returns OVE_ERR_NOT_SUPPORTED.
  *
  * @param[in] client MQTT client handle.
  * @param[in] topic  Topic filter (NUL-terminated).

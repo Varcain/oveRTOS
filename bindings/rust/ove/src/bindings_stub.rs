@@ -3934,7 +3934,7 @@ unsafe extern "C" {
     pub fn ove_mqtt_client_deinit(client: ove_mqtt_client_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Connect to an MQTT broker.\n\n An established client returns OVE_ERR_BUSY without changing its connection,\n callback, subscriptions or packet sequence. Disconnect before reconnecting.\n Each credential must fit its 16-bit wire length, the whole CONNECT packet must\n fit CONFIG_OVE_NET_MQTT_TX_BUF, and CONFIG_OVE_NET_MQTT_RX_BUF must be at least\n four bytes. Invalid capacity/length is OVE_ERR_INVALID_PARAM; requesting TLS\n when unavailable is OVE_ERR_NOT_SUPPORTED. Preflight errors have no allocation\n or network effects. Later failures release the attempt's transport and keep\n at most one reachable buffer pair for reuse. Success starts a clean session,\n with a fresh callback/configuration and no old local subscription filters.\n The serialization and callback rules of ove_mqtt_client_init() apply.\n\n @param[in] client MQTT client handle.\n @param[in] cfg    Connection configuration.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Connect to an MQTT broker.\n\n A refused or malformed clean-session CONNACK returns OVE_ERR_NOT_SUPPORTED.\n\n An established client returns OVE_ERR_BUSY without changing its connection,\n callback, subscriptions or packet sequence. Disconnect before reconnecting.\n Each credential must fit its 16-bit wire length, the whole CONNECT packet must\n fit CONFIG_OVE_NET_MQTT_TX_BUF, and CONFIG_OVE_NET_MQTT_RX_BUF must be at least\n four bytes. Invalid capacity/length is OVE_ERR_INVALID_PARAM; requesting TLS\n when unavailable is OVE_ERR_NOT_SUPPORTED. Preflight errors have no allocation\n or network effects. Later failures release the attempt's transport and keep\n at most one reachable buffer pair for reuse. Success starts a clean session,\n with a fresh callback/configuration and no old local subscription filters.\n The serialization and callback rules of ove_mqtt_client_init() apply.\n\n @param[in] client MQTT client handle.\n @param[in] cfg    Connection configuration.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_connect(
         client: ove_mqtt_client_t,
         cfg: *const ove_mqtt_config_t,
@@ -3945,7 +3945,7 @@ unsafe extern "C" {
     pub fn ove_mqtt_disconnect(client: ove_mqtt_client_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Publish a message.\n\n @param[in] client      MQTT client handle.\n @param[in] topic       Topic string (NUL-terminated).\n @param[in] payload     Message payload.\n @param[in] payload_len Payload length in bytes.\n @param[in] qos         QoS level.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Publish a message.\n\n An empty topic, NULL payload with nonzero length or QoS outside 0 and 1\n returns OVE_ERR_INVALID_PARAM before I/O. QoS 1 requires a matching PUBACK.\n A malformed complete PUBACK returns OVE_ERR_NOT_SUPPORTED.\n\n @param[in] client      MQTT client handle.\n @param[in] topic       Topic string (NUL-terminated).\n @param[in] payload     Message payload.\n @param[in] payload_len Payload length in bytes.\n @param[in] qos         QoS level.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_publish(
         client: ove_mqtt_client_t,
         topic: *const core::ffi::c_char,
@@ -3955,7 +3955,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Subscribe to a topic.\n\n @param[in] client MQTT client handle.\n @param[in] topic  Topic filter (NUL-terminated).\n @param[in] qos    Maximum QoS level.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Subscribe to a topic.\n\n Filters must be 1 to 63 bytes, QoS must be 0 or 1 and RX must hold five\n bytes. Violations return OVE_ERR_INVALID_PARAM before I/O. A new filter\n at CONFIG_OVE_NET_MQTT_MAX_SUBS returns OVE_ERR_NO_SPACE before I/O.\n Resubscribing reuses the slot. Only a matching SUBACK granting at most\n the requested QoS updates local filters. Refusal, excessive grants and\n malformed complete SUBACKs return OVE_ERR_NOT_SUPPORTED.\n\n @param[in] client MQTT client handle.\n @param[in] topic  Topic filter (NUL-terminated).\n @param[in] qos    Maximum QoS level.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_subscribe(
         client: ove_mqtt_client_t,
         topic: *const core::ffi::c_char,
@@ -3963,7 +3963,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Unsubscribe from a topic.\n\n @param[in] client MQTT client handle.\n @param[in] topic  Topic filter (NUL-terminated).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Unsubscribe from a topic.\n\n Filters outside 1 to 63 bytes return OVE_ERR_INVALID_PARAM before I/O.\n Only a matching UNSUBACK removes the exact local filter. A malformed\n complete UNSUBACK returns OVE_ERR_NOT_SUPPORTED.\n\n @param[in] client MQTT client handle.\n @param[in] topic  Topic filter (NUL-terminated).\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_unsubscribe(
         client: ove_mqtt_client_t,
         topic: *const core::ffi::c_char,

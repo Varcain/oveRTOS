@@ -55,6 +55,13 @@ fn fillConfig(cfg: Config) c.ove_mqtt_config_t {
 /// preflight rejects oversized credentials/CONNECT or RX below four bytes before
 /// allocation/network effects. Later failures release transport and retain one
 /// reusable buffer pair. A successful reconnect starts a clean session.
+/// Refused or malformed CONNACKs return NotSupported. Publish requires a
+/// nonempty topic and QoS 1 waits for a matching PUBACK. Filters must be
+/// 1 to 63 bytes and subscribe requires five RX bytes. Violations return
+/// InvalidParam. A new filter at capacity returns NoSpace. Resubscribing
+/// reuses the slot. Only matching grants at or below the requested QoS
+/// or matching UNSUBACKs update local filters. Malformed complete replies,
+/// excessive grants and refusals return NotSupported.
 ///
 /// Heap mode (value-returning):
 ///

@@ -315,6 +315,7 @@ impl ClientImpl<'_> {
     /// Each credential and the whole encoded CONNECT must fit configured
     /// bounds; RX must hold at least four bytes. Successful reconnect starts
     /// a clean session with no previous local subscriptions.
+    /// A refused or malformed CONNACK returns `NotSupported`.
     pub fn connect(&mut self, cfg: &Config, on_message: MessageFn) -> Result<()> {
         let user_data = on_message as *mut core::ffi::c_void;
 
@@ -359,6 +360,8 @@ impl ClientImpl<'_> {
     ///
     /// # Errors
     /// Returns an error if the publish fails.
+    /// Empty topics return `InvalidParam`. QoS 1 requires a matching PUBACK.
+    /// A malformed complete PUBACK returns `NotSupported`.
     pub fn publish(&mut self, topic: &core::ffi::CStr, payload: &[u8], qos: Qos) -> Result<()> {
         let rc = unsafe {
             bindings::ove_mqtt_publish(
@@ -384,6 +387,10 @@ impl ClientImpl<'_> {
     ///
     /// # Errors
     /// Returns an error if the subscribe fails.
+    /// Filters outside 1 to 63 bytes or RX below five bytes return `InvalidParam`.
+    /// A new filter at capacity returns `NoSpace`. Resubscribing reuses the slot.
+    /// Only a matching grant at or below the requested QoS succeeds.
+    /// Invalid grants and refusals return `NotSupported`.
     pub fn subscribe(&mut self, topic: &core::ffi::CStr, qos: Qos) -> Result<()> {
         let rc = unsafe {
             bindings::ove_mqtt_subscribe(
@@ -407,6 +414,9 @@ impl ClientImpl<'_> {
     ///
     /// # Errors
     /// Returns an error if the unsubscribe fails.
+    /// Filters outside 1 to 63 bytes return `InvalidParam`. Only a matching
+    /// UNSUBACK removes the exact filter. A malformed complete reply returns
+    /// `NotSupported`.
     pub fn unsubscribe(&mut self, topic: &core::ffi::CStr) -> Result<()> {
         let rc = unsafe { bindings::ove_mqtt_unsubscribe(self.handle, topic.as_ptr() as *const _) };
         Error::from_code(rc)

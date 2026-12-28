@@ -230,11 +230,12 @@ static size_t mqtt_packet_len(const uint8_t *buf, size_t buflen)
 }
 
 /*
- * Read packets until the expected type arrives (or timeout).
+ * Read packets until the expected acknowledgement arrives (or timeout).
  * Dispatches any incoming PUBLISH messages to the callback.
  * Handles multiple MQTT packets arriving in a single TCP read.
  */
-static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint64_t timeout_ns)
+static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint16_t id,
+			 ove_mqtt_qos_t qos, uint64_t timeout_ns)
 {
 	for (int attempts = 0; attempts < 10; attempts++) {
 		size_t got = 0;
@@ -253,9 +254,22 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint6
 			if (pkt_len == 0)
 				break;
 
-			uint8_t pkt_type = c->rx_buf[offset] & 0xF0;
-			if (pkt_type == expected_type)
-				return OVE_OK;
+			const uint8_t *pkt = c->rx_buf + offset;
+			uint8_t pkt_type = pkt[0] & 0xF0;
+			if (pkt_type == expected_type) {
+				size_t remaining = pkt_type == MQTT_SUBACK ? 3 : 2;
+				if (pkt[0] != expected_type || pkt_len != 2 + remaining ||
+				    pkt[1] != remaining || get_u16(pkt + 2) == 0)
+					return OVE_ERR_NOT_SUPPORTED;
+				if (pkt_type == MQTT_SUBACK && pkt[4] > 2 && pkt[4] != 0x80)
+					return OVE_ERR_NOT_SUPPORTED;
+				if (get_u16(pkt + 2) == id) {
+					/* A refusal (0x80) also exceeds either supported QoS. */
+					if (pkt_type == MQTT_SUBACK && pkt[4] > qos)
+						return OVE_ERR_NOT_SUPPORTED;
+					return OVE_OK;
+				}
+			}
 
 			if (pkt_type == MQTT_PUBLISH) {
 				dispatch_publish(c, c->rx_buf + offset, pkt_len);
@@ -485,7 +499,8 @@ int ove_mqtt_connect(ove_mqtt_client_t client, const ove_mqtt_config_t *cfg)
 	ret = mqtt_recv(c, c->rx_buf, 4, &got, OVE_MS(10000));
 	if (ret != OVE_OK)
 		goto fail;
-	if (got < 4 || c->rx_buf[0] != MQTT_CONNACK || c->rx_buf[3] != 0) {
+	const uint8_t accepted[] = {MQTT_CONNACK, 2, 0, 0};
+	if (got != sizeof(accepted) || memcmp(c->rx_buf, accepted, sizeof(accepted)) != 0) {
 		ret = OVE_ERR_NOT_SUPPORTED;
 		goto fail;
 	}
@@ -519,6 +534,14 @@ void ove_mqtt_disconnect(ove_mqtt_client_t client)
 	mqtt_release_transport(c);
 }
 
+static uint16_t mqtt_next_id(struct ove_mqtt_client *c)
+{
+	uint16_t id = c->pkt_id++;
+	if (c->pkt_id == 0)
+		c->pkt_id = 1;
+	return id;
+}
+
 int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, const void *payload,
 		     size_t payload_len, ove_mqtt_qos_t qos)
 {
@@ -527,7 +550,8 @@ int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, const void *pa
 	struct ove_mqtt_client *c = client;
 
 	size_t topic_len = strlen(topic);
-	if (topic_len > 0xFFFF) /* uint16 topic length on the wire */
+	if (!topic_len || topic_len > 0xFFFF || (!payload && payload_len) ||
+	    (qos != OVE_MQTT_QOS0 && qos != OVE_MQTT_QOS1))
 		return OVE_ERR_INVALID_PARAM;
 	/* Reject a payload that can't fit the TX buffer up front — this also
 	 * keeps `remaining` below from overflowing size_t (topic_len <= 0xFFFF,
@@ -555,14 +579,14 @@ int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, const void *pa
 	memcpy(p, topic, topic_len);
 	p += topic_len;
 
+	uint16_t id = 0;
 	if (qos == OVE_MQTT_QOS1) {
-		put_u16(p, c->pkt_id++);
+		id = mqtt_next_id(c);
+		put_u16(p, id);
 		p += 2;
-		if (c->pkt_id == 0)
-			c->pkt_id = 1;
 	}
 
-	if (payload && payload_len > 0) {
+	if (payload_len > 0) {
 		memcpy(p, payload, payload_len);
 		p += payload_len;
 	}
@@ -573,12 +597,20 @@ int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, const void *pa
 
 	/* Wait for PUBACK on QoS 1 */
 	if (qos == OVE_MQTT_QOS1) {
-		ret = mqtt_wait_for(c, MQTT_PUBACK, OVE_MS(5000));
+		ret = mqtt_wait_for(c, MQTT_PUBACK, id, qos, OVE_MS(5000));
 		if (ret != OVE_OK)
 			return ret;
 	}
 
 	return OVE_OK;
+}
+
+static unsigned int mqtt_filter_slot(const struct ove_mqtt_client *c, const char *topic)
+{
+	unsigned int slot = 0;
+	while (slot < c->sub_count && strcmp(c->sub_filters[slot], topic) != 0)
+		++slot;
+	return slot;
 }
 
 int ove_mqtt_subscribe(ove_mqtt_client_t client, const char *topic, ove_mqtt_qos_t qos)
@@ -588,23 +620,28 @@ int ove_mqtt_subscribe(ove_mqtt_client_t client, const char *topic, ove_mqtt_qos
 	struct ove_mqtt_client *c = client;
 
 	size_t topic_len = strlen(topic);
-	if (topic_len > 0xFFFF) /* uint16 topic length on the wire */
+	if (!topic_len || topic_len >= sizeof(c->sub_filters[0]) || c->rx_size < 5 ||
+	    (qos != OVE_MQTT_QOS0 && qos != OVE_MQTT_QOS1))
 		return OVE_ERR_INVALID_PARAM;
 	size_t remaining = 2 + 2 + topic_len + 1; /* pkt_id + topic + qos */
 	if (!mqtt_tx_frame_fits(c->tx_size, remaining))
 		return OVE_ERR_INVALID_PARAM;
 
+	unsigned int slot = mqtt_filter_slot(c, topic);
+	if (slot == CONFIG_OVE_NET_MQTT_MAX_SUBS)
+		return OVE_ERR_NO_SPACE;
+
 	uint8_t *p = c->tx_buf;
 	*p++ = MQTT_SUBSCRIBE;
 	p += encode_remaining_length(p, remaining);
 
-	put_u16(p, c->pkt_id++);
+	uint16_t id = mqtt_next_id(c);
+	put_u16(p, id);
 	p += 2;
-	if (c->pkt_id == 0)
-		c->pkt_id = 1;
 
 	put_u16(p, (uint16_t)topic_len);
 	p += 2;
+	const uint8_t *sent_filter = p;
 	/* NOLINTNEXTLINE(bugprone-not-null-terminated-result): length-prefixed on the wire */
 	memcpy(p, topic, topic_len);
 	p += topic_len;
@@ -615,14 +652,14 @@ int ove_mqtt_subscribe(ove_mqtt_client_t client, const char *topic, ove_mqtt_qos
 		return ret;
 
 	/* Wait for SUBACK */
-	ret = mqtt_wait_for(c, MQTT_SUBACK, OVE_MS(5000));
+	ret = mqtt_wait_for(c, MQTT_SUBACK, id, qos, OVE_MS(5000));
 	if (ret != OVE_OK)
 		return ret;
 
-	/* Store filter for wildcard matching */
-	if (c->sub_count < CONFIG_OVE_NET_MQTT_MAX_SUBS) {
-		strncpy(c->sub_filters[c->sub_count], topic, 63);
-		c->sub_filters[c->sub_count][63] = '\0';
+	/* Keep the bytes sent even if a callback changed the caller's string. */
+	if (slot == c->sub_count) {
+		memcpy(c->sub_filters[slot], sent_filter, topic_len);
+		c->sub_filters[slot][topic_len] = '\0';
 		c->sub_count++;
 	}
 
@@ -636,20 +673,20 @@ int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *topic)
 	struct ove_mqtt_client *c = client;
 
 	size_t topic_len = strlen(topic);
-	if (topic_len > 0xFFFF) /* uint16 topic length on the wire */
+	if (!topic_len || topic_len >= sizeof(c->sub_filters[0]))
 		return OVE_ERR_INVALID_PARAM;
 	size_t remaining = 2 + 2 + topic_len; /* pkt_id + topic */
 	if (!mqtt_tx_frame_fits(c->tx_size, remaining))
 		return OVE_ERR_INVALID_PARAM;
 
+	unsigned int slot = mqtt_filter_slot(c, topic);
 	uint8_t *p = c->tx_buf;
 	*p++ = MQTT_UNSUBSCRIBE;
 	p += encode_remaining_length(p, remaining);
 
-	put_u16(p, c->pkt_id++);
+	uint16_t id = mqtt_next_id(c);
+	put_u16(p, id);
 	p += 2;
-	if (c->pkt_id == 0)
-		c->pkt_id = 1;
 
 	put_u16(p, (uint16_t)topic_len);
 	p += 2;
@@ -662,19 +699,15 @@ int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *topic)
 		return ret;
 
 	/* Wait for UNSUBACK */
-	ret = mqtt_wait_for(c, MQTT_UNSUBACK, OVE_MS(2000));
+	ret = mqtt_wait_for(c, MQTT_UNSUBACK, id, OVE_MQTT_QOS0, OVE_MS(2000));
 	if (ret != OVE_OK)
 		return ret;
 
 	/* Remove filter from subscription table */
-	for (unsigned int i = 0; i < c->sub_count; i++) {
-		if (strncmp(c->sub_filters[i], topic, 63) == 0) {
-			/* Shift remaining entries down */
-			for (unsigned int j = i; j + 1 < c->sub_count; j++)
-				memcpy(c->sub_filters[j], c->sub_filters[j + 1], 64);
-			c->sub_count--;
-			break;
-		}
+	if (slot < c->sub_count) {
+		for (unsigned int j = slot; j + 1 < c->sub_count; j++)
+			memcpy(c->sub_filters[j], c->sub_filters[j + 1], sizeof(c->sub_filters[j]));
+		c->sub_count--;
 	}
 
 	return OVE_OK;
