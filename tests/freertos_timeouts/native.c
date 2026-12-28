@@ -10,6 +10,7 @@
 #include <task.h>
 #include <event_groups.h>
 #include <lwip/dns.h>
+#include <lwip/sys.h>
 
 /* All RTOS entries below are inert observers of initialized byte objects.
  * The task token is a model type, never a native TCB. No kernel, scheduler,
@@ -319,6 +320,8 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *data, TickType_t ticks)
 {
 	struct resource *r = find(q);
 	record(ticks);
+	if (wake)
+		wake();
 	if (native_result != pdPASS || !r->count)
 		return pdFALSE;
 	memcpy(data, r->buffer + r->tail * r->item_size, r->item_size);
@@ -620,6 +623,81 @@ static void stream_cases(void)
 	}
 #endif
 }
+static void set_clock(__uint128_t ticks)
+{
+	now = (TickType_t)ticks;
+	wraps = (UBaseType_t)(ticks >> OVE_TICK_BITS);
+}
+static __uint128_t wake_time;
+static void clock_wake(void)
+{
+	set_clock(wake_time);
+}
+static void lwip_wait(__uint128_t start, __uint128_t duration, uint32_t timeout, bool success)
+{
+	reset();
+	StaticSemaphore_t semaphore;
+	StaticQueue_t queue;
+	uint8_t buffer[sizeof(void *)];
+	sys_sem_t sem = xSemaphoreCreateCountingStatic(1, success, &semaphore);
+	sys_mbox_t mbox = xQueueCreateStatic(1, sizeof(void *), buffer, &queue);
+	void *payload = &queue, *received = NULL;
+	if (success) {
+		native_result = pdTRUE;
+		check(xQueueSend(mbox, &payload, 0) == pdPASS, "mailbox has a message");
+		native_calls = 0;
+	}
+	__uint128_t ms = duration * 1000 / configTICK_RATE_HZ;
+	uint32_t result = SYS_ARCH_TIMEOUT;
+	if (success)
+		result = ms >= SYS_ARCH_TIMEOUT ? SYS_ARCH_TIMEOUT - 1 : (uint32_t)ms;
+	wake_time = start + duration;
+	wake = clock_wake;
+	set_clock(start);
+	check(sys_arch_sem_wait(&sem, timeout) == result, "lwIP semaphore elapsed or timeout");
+	set_clock(start);
+	check(sys_arch_mbox_fetch(&mbox, &received, timeout) == result,
+	      "lwIP mailbox elapsed or timeout");
+	check(received == (success ? payload : NULL), "mailbox delivers only on success");
+	TickType_t budget = timeout ? expected((uint64_t)timeout * 1000000) : portMAX_DELAY;
+	check(native_calls == 2 && arguments[0] == budget && arguments[1] == budget,
+	      "lwIP waits preserve finite and indefinite tick budgets");
+	vQueueDelete(mbox);
+	vSemaphoreDelete(sem);
+}
+static void lwip_clock_cases(void)
+{
+	const __uint128_t cycle = (__uint128_t)1 << OVE_TICK_BITS;
+	const __uint128_t sentinel = ((uint64_t)UINT32_MAX * configTICK_RATE_HZ + 999) / 1000;
+	const __uint128_t samples[] = {
+		0,
+		1,
+		configTICK_RATE_HZ,
+		cycle - 1,
+		cycle,
+		cycle + 1,
+		7 * cycle + 13,
+		sentinel - 1,
+		sentinel,
+		sentinel + configTICK_RATE_HZ,
+		INT32_MAX * cycle + 17,
+	};
+	for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+		set_clock(samples[i]);
+		uint32_t ms = (uint32_t)(samples[i] * 1000 / configTICK_RATE_HZ);
+		check(sys_now() == ms && sys_now() == ms, "lwIP clock modulo 32-bit milliseconds");
+	}
+	__uint128_t start = 3 * cycle - 1;
+	lwip_wait(start, 0, 1, true);
+	lwip_wait(start, 1, 2, true);
+	lwip_wait(start, configTICK_RATE_HZ, 0, true);
+	lwip_wait(start, 2 * cycle + 7, 0, true);
+	lwip_wait(start, sentinel - 1, 0, true);
+	lwip_wait(start, sentinel, 0, true);
+	lwip_wait(start, sentinel + configTICK_RATE_HZ, 0, true);
+	lwip_wait(start, expected(1000000), 1, false);
+	lwip_wait(start, expected((uint64_t)UINT32_MAX * 1000000), UINT32_MAX, false);
+}
 static void dns_cases(void)
 {
 	dns_active = true;
@@ -675,6 +753,7 @@ int main(void)
 	sync_cases();
 	group_cases();
 	stream_cases();
+	lwip_clock_cases();
 	dns_cases();
 	socket_cases(check);
 	check(depth == 0 && live == 2, "only inert DNS static state remains after public cleanup");

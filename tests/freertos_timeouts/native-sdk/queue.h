@@ -2,6 +2,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 #include "FreeRTOS.h"
+QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t);
+#define xQueueSendToBack xQueueSend
+#define xQueueSendToBackFromISR xQueueSendFromISR
 QueueHandle_t xQueueCreateStatic(UBaseType_t, UBaseType_t, uint8_t *, StaticQueue_t *);
 void vQueueDelete(QueueHandle_t);
 BaseType_t xQueueSend(QueueHandle_t, const void *, TickType_t);

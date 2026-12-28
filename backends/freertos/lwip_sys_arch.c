@@ -84,9 +84,43 @@ void sys_init(void)
 
 /* ---------- Time ---------- */
 
+/* Task context only. Sample the tick and overflow count together, then
+ * convert outside the kernel critical section. A null start requests the
+ * wrapping clock. Successful waits reserve SYS_ARCH_TIMEOUT for failure. */
+static u32_t clock_ms(const TimeOut_t *start)
+{
+	TimeOut_t end;
+	vTaskSetTimeOutState(&end);
+	uint32_t wraps = (uint32_t)end.xOverflowCount;
+	TickType_t ticks = end.xTimeOnEntering;
+	if (start) {
+		wraps -= (uint32_t)start->xOverflowCount;
+		if (ticks < start->xTimeOnEntering)
+			--wraps;
+		ticks -= start->xTimeOnEntering;
+		/* Even at UINT32_MAX Hz a full 64-bit cycle exceeds the cap. */
+		if (sizeof(TickType_t) == sizeof(uint64_t) && wraps)
+			return SYS_ARCH_TIMEOUT - 1;
+	}
+
+	/* A cycle is portMAX_DELAY + 1 ticks. Split it before adding one
+	 * so even a 64-bit cycle contributes its fractional seconds. With
+	 * 32-bit rates and wrap counts the remainders fit in uint64_t. */
+	const uint64_t hz = configTICK_RATE_HZ;
+	const uint64_t cycle_remainder = portMAX_DELAY % hz + 1;
+	uint64_t remainder = wraps * cycle_remainder + ticks % hz;
+	uint64_t seconds = wraps * (portMAX_DELAY / hz) + ticks / hz + remainder / hz;
+	if (start && seconds > UINT32_MAX / 1000)
+		return SYS_ARCH_TIMEOUT - 1;
+
+	/* Only the clock can overflow here, and it needs just the low 32 bits. */
+	uint64_t ms = seconds * 1000 + (remainder % hz) * 1000 / hz;
+	return start && ms >= SYS_ARCH_TIMEOUT ? SYS_ARCH_TIMEOUT - 1 : (u32_t)ms;
+}
+
 u32_t sys_now(void)
 {
-	return (u32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+	return clock_ms(NULL);
 }
 
 /* ---------- Semaphores ---------- */
@@ -137,11 +171,10 @@ void sys_sem_signal(sys_sem_t *sem)
 u32_t sys_arch_sem_wait(sys_sem_t *sem, u32_t timeout)
 {
 	TickType_t ticks = ove_lwip_wait_ticks(timeout);
-	TickType_t start = xTaskGetTickCount();
-	if (xSemaphoreTake(*sem, ticks) == pdTRUE) {
-		TickType_t elapsed = (xTaskGetTickCount() - start) * portTICK_PERIOD_MS;
-		return (u32_t)elapsed;
-	}
+	TimeOut_t start;
+	vTaskSetTimeOutState(&start);
+	if (xSemaphoreTake(*sem, ticks) == pdTRUE)
+		return clock_ms(&start);
 	return SYS_ARCH_TIMEOUT;
 }
 
@@ -282,12 +315,12 @@ u32_t sys_arch_mbox_fetch(sys_mbox_t *mbox, void **msg, u32_t timeout)
 {
 	void *tmp = NULL;
 	TickType_t ticks = ove_lwip_wait_ticks(timeout);
-	TickType_t start = xTaskGetTickCount();
+	TimeOut_t start;
+	vTaskSetTimeOutState(&start);
 	if (xQueueReceive(*mbox, &tmp, ticks) == pdTRUE) {
 		if (msg)
 			*msg = tmp;
-		TickType_t elapsed = (xTaskGetTickCount() - start) * portTICK_PERIOD_MS;
-		return (u32_t)elapsed;
+		return clock_ms(&start);
 	}
 	return SYS_ARCH_TIMEOUT;
 }

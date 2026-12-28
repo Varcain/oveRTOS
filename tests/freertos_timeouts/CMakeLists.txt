@@ -31,7 +31,7 @@ if(NOT EXISTS "${OVE_LWIP_DIR}/src/include/lwip/dns.h" OR
     message(FATAL_ERROR "Set OVE_LWIP_DIR to the pinned lwIP checkout")
 endif()
 foreach(bits 16 32 64)
-    foreach(rate 1000 3000 20000)
+    foreach(rate 100 750 1000 1500 2000 3000 20000)
         foreach(mode heap zero)
             set(name "native_${bits}_${rate}_${mode}")
             set(folder "${CMAKE_BINARY_DIR}/configs/${name}")
@@ -47,6 +47,7 @@ foreach(bits 16 32 64)
                 "${OVE_ROOT}/backends/freertos/freertos_stream.c"
                 "${OVE_ROOT}/backends/freertos/freertos_eventgroup.c"
                 "${OVE_ROOT}/backends/freertos/freertos_net.c"
+                "${OVE_ROOT}/backends/freertos/lwip_sys_arch.c"
                 "${OVE_ROOT}/src/ove_queue.c" "${OVE_ROOT}/src/ove_sync.c"
                 "${OVE_ROOT}/src/ove_stream.c" "${OVE_ROOT}/src/ove_eventgroup.c")
             add_test(NAME ${name} COMMAND ${name})
