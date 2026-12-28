@@ -11,11 +11,16 @@
 //! (same as [`crate::timer::Timer`]) converts the C callback into a safe
 //! Rust function call.
 //!
-//! Works in both heap and zero-heap modes. Cleanup closes a live transport;
-//! heap buffers are retained/reused until client cleanup. Serialize operations
-//! on one client. Message views remain valid until callback return; callbacks
-//! may disconnect but must not reconnect, destroy the client or start another
-//! packet operation on the same client before returning.
+//! Cleanup closes a live transport and releases any retained heap buffers.
+//!
+//! ## Packet operations in both modes
+//!
+//! `publish`, `subscribe`, `unsubscribe` and `poll` now require `&mut Client`.
+//! Bind the client with `let mut` and pass it to helpers by mutable reference.
+//! Each call can receive a message, including while waiting for an ACK. The
+//! exclusive borrow prevents a nested call from overwriting the topic and
+//! payload while the callback borrows them. Defer any further operations on
+//! that client, including disconnect, until the outer call returns.
 //!
 //! ## Zero-heap migration
 //!
@@ -346,9 +351,15 @@ impl ClientImpl<'_> {
     ///
     /// `topic` is passed as a `&CStr`; `payload` is raw bytes.
     ///
+    /// ```compile_fail,E0596
+    /// fn shared(client: &ove::net_mqtt::Client) {
+    ///     let _ = client.publish(c"topic", b"data", ove::net_mqtt::Qos::AtLeastOnce);
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Returns an error if the publish fails.
-    pub fn publish(&self, topic: &core::ffi::CStr, payload: &[u8], qos: Qos) -> Result<()> {
+    pub fn publish(&mut self, topic: &core::ffi::CStr, payload: &[u8], qos: Qos) -> Result<()> {
         let rc = unsafe {
             bindings::ove_mqtt_publish(
                 self.handle,
@@ -365,9 +376,15 @@ impl ClientImpl<'_> {
     ///
     /// `topic` is passed as a `&CStr`.
     ///
+    /// ```compile_fail,E0596
+    /// fn shared(client: &ove::net_mqtt::Client) {
+    ///     let _ = client.subscribe(c"topic", ove::net_mqtt::Qos::AtMostOnce);
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Returns an error if the subscribe fails.
-    pub fn subscribe(&self, topic: &core::ffi::CStr, qos: Qos) -> Result<()> {
+    pub fn subscribe(&mut self, topic: &core::ffi::CStr, qos: Qos) -> Result<()> {
         let rc = unsafe {
             bindings::ove_mqtt_subscribe(
                 self.handle,
@@ -382,9 +399,15 @@ impl ClientImpl<'_> {
     ///
     /// `topic` is passed as a `&CStr`.
     ///
+    /// ```compile_fail,E0596
+    /// fn shared(client: &ove::net_mqtt::Client) {
+    ///     let _ = client.unsubscribe(c"topic");
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Returns an error if the unsubscribe fails.
-    pub fn unsubscribe(&self, topic: &core::ffi::CStr) -> Result<()> {
+    pub fn unsubscribe(&mut self, topic: &core::ffi::CStr) -> Result<()> {
         let rc = unsafe { bindings::ove_mqtt_unsubscribe(self.handle, topic.as_ptr() as *const _) };
         Error::from_code(rc)
     }
@@ -393,9 +416,15 @@ impl ClientImpl<'_> {
     ///
     /// Must be called periodically (in a loop or from a timer callback).
     ///
+    /// ```compile_fail,E0596
+    /// fn shared(client: &ove::net_mqtt::Client) {
+    ///     let _ = client.poll(core::time::Duration::ZERO);
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// Returns an error if the poll encounters a protocol or transport error.
-    pub fn poll(&self, timeout: core::time::Duration) -> Result<()> {
+    pub fn poll(&mut self, timeout: core::time::Duration) -> Result<()> {
         let rc = unsafe { bindings::ove_mqtt_loop(self.handle, crate::time::dur_to_ns(timeout)) };
         Error::from_code(rc)
     }

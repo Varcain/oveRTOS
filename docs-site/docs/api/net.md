@@ -592,10 +592,17 @@ Preflight errors precede allocation/network effects. Later connection errors
 release transport while keeping the reusable buffer pair reachable.
 
 Serialize operations on one client. Callbacks run synchronously inside the
-receiving operation, and their views last until callback return. A callback may
-disconnect; reconnect, deinit/destroy or another packet operation on that same
-client must wait until it returns. Disconnect releases transport even if its
-best-effort farewell fails, and retains callback packet backing until cleanup.
+receiving operation, and their views last until callback return. In C, C++
+and Zig, a callback may disconnect its client. It must return before reconnect,
+deinit/destroy or another packet operation on that client. Disconnect releases
+the transport even if its best-effort farewell fails and retains the packet
+buffers until cleanup.
+
+In **safe Rust**, `publish`, `subscribe`, `unsubscribe` and `poll` now require a
+mutable client in both heap and zero-heap modes. Use `let mut` and change
+helpers to take `&mut Client`. The outer call holds the mutable borrow through
+the callback. Wait for that call to return before using the same client again,
+even to call `disconnect`.
 
 ### MQTT Callback Patterns
 

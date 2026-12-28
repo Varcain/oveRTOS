@@ -613,11 +613,16 @@ close; a handle cannot be reused once its storage holds another session.
   restores the previous callback, and clients route independently. Rust stores
   a function pointer in the C user data; Zig uses a comptime trampoline or typed
   context. Owning cleanup in every binding releases an active transport.
-- All operations on one client must be serialized by the caller. A synchronous
-  callback may disconnect without losing its packet views, but must return
-  before reconnect, destructive cleanup or another packet operation on that
-  client. Views cannot escape the callback. Raw C destroy invalidates the
-  handle; destroying through a stale handle is not supported.
+- Serialize operations on one client. Message views last only until the
+  synchronous callback returns. In C, C++ and Zig, a callback may disconnect
+  its client without losing those views. It must return before reconnect,
+  destructive cleanup or another packet operation on that client. Raw C
+  destroy invalidates the handle. Never destroy through a stale handle.
+- In safe Rust, `publish`, `subscribe`, `unsubscribe` and `poll` now require
+  `&mut Client` in both heap and zero-heap modes. Bind the client with
+  `let mut` and pass it to helpers by mutable reference. The exclusive borrow
+  spans callback dispatch, so defer all work on that client, including
+  `disconnect`, until the outer operation returns.
 
 ---
 
