@@ -9,8 +9,8 @@
 //! The API splits the thread surface into three types so ownership,
 //! observation, and configuration each have a clear home:
 //!
-//!   - [`Thread`] is a **non-owning** handle.  Returned by
-//!     [`Thread::current`] and by [`JoinHandle::thread`].  Carries the
+//!   - [`Thread`] is a **non-owning** handle.  Available via
+//!     [`Thread::with_current`] and by [`JoinHandle::thread`].  Carries the
 //!     read-only and signal operations (`get_state`,
 //!     `get_stack_headroom`, `set_priority`, `suspend`/`resume`,
 //!     `request_stop`, …).  Dropping a `Thread` value does nothing.
@@ -69,7 +69,8 @@ const _: () = assert!(
     "ove::thread: fn() and *mut c_void must be the same size for FFI round-trip"
 );
 const _: () = assert!(
-    core::mem::size_of::<fn(StopToken)>() == core::mem::size_of::<*mut core::ffi::c_void>(),
+    core::mem::size_of::<for<'a> fn(StopToken<'a>)>()
+        == core::mem::size_of::<*mut core::ffi::c_void>(),
     "ove::thread: fn(StopToken) and *mut c_void must be the same size for FFI round-trip"
 );
 
@@ -221,7 +222,8 @@ pub struct ThreadStats {
 /// their entry argument and poll [`StopToken::is_stopped`] to break
 /// cleanly out of their loop.  Tokens can be cloned and passed to
 /// helper functions that need to bail out without being handed the
-/// owning [`JoinHandle`].
+/// owning [`JoinHandle`]. A token borrows its owner or is scoped to the
+/// worker entry or current-thread callback that supplied it.
 ///
 /// ```ignore
 /// use ove::{Thread, StopToken, Priority};
@@ -239,23 +241,25 @@ pub struct ThreadStats {
 /// // h goes out of scope -> Drop calls request_stop + join.
 /// ```
 #[derive(Debug, Clone, Copy)]
-pub struct StopToken {
+pub struct StopToken<'a> {
     handle: bindings::ove_thread_t,
+    _scope: PhantomData<&'a ()>,
 }
 
 // SAFETY: the handle is an opaque RTOS pointer.  Access through it
 // goes via __atomic_* primitives in the substrate; the handle itself
 // is shareable across threads.
-unsafe impl Send for StopToken {}
-unsafe impl Sync for StopToken {}
+unsafe impl Send for StopToken<'_> {}
+unsafe impl Sync for StopToken<'_> {}
 
-impl StopToken {
+impl StopToken<'_> {
     /// Construct an empty token that never signals stop.  Useful as a
     /// default for fields filled in later.
     #[inline]
     pub const fn empty() -> Self {
         Self {
             handle: core::ptr::null_mut(),
+            _scope: PhantomData,
         }
     }
 
@@ -286,7 +290,7 @@ impl StopToken {
 // ---------------------------------------------------------------------------
 
 #[cfg(all(not(zero_heap), feature = "alloc"))]
-type ClosureBox = alloc::boxed::Box<dyn FnOnce(StopToken) + Send + 'static>;
+type ClosureBox = alloc::boxed::Box<dyn for<'a> FnOnce(StopToken<'a>) + Send + 'static>;
 
 #[cfg(all(not(zero_heap), feature = "alloc"))]
 struct ThunkGuard {
@@ -333,9 +337,10 @@ unsafe extern "C" fn fn_simple_trampoline(arg: *mut core::ffi::c_void) {
 }
 
 unsafe extern "C" fn fn_cooperative_trampoline(arg: *mut core::ffi::c_void) {
-    let entry: fn(StopToken) = unsafe { core::mem::transmute(arg) };
+    let entry: for<'a> fn(StopToken<'a>) = unsafe { core::mem::transmute(arg) };
     entry(StopToken {
         handle: spawned_self(),
+        _scope: PhantomData,
     });
 }
 
@@ -346,6 +351,7 @@ unsafe extern "C" fn box_cooperative_trampoline(arg: *mut core::ffi::c_void) {
         unsafe { alloc::boxed::Box::from_raw(arg as *mut ClosureBox) };
     (*boxed)(StopToken {
         handle: spawned_self(),
+        _scope: PhantomData,
     });
 }
 
@@ -355,21 +361,22 @@ unsafe extern "C" fn box_cooperative_trampoline(arg: *mut core::ffi::c_void) {
 
 /// Non-owning handle to an RTOS thread.
 ///
-/// Returned by [`Thread::current`] and [`JoinHandle::thread`].  Dropping
+/// Available via [`Thread::with_current`] and [`JoinHandle::thread`].  Dropping
 /// a `Thread` does **not** destroy the underlying RTOS thread — use
 /// [`JoinHandle`] for that.  Carries the read-only and signal-only
 /// operations (`get_state`, `suspend`/`resume`, `request_stop`, …).
 #[derive(Clone, Copy)]
-pub struct Thread {
+pub struct Thread<'a> {
     handle: bindings::ove_thread_t,
+    _scope: PhantomData<&'a ()>,
 }
 
 // SAFETY: RTOS thread handles are shareable across threads once created.
 // Access to the handle is synchronized by the RTOS itself.
-unsafe impl Send for Thread {}
-unsafe impl Sync for Thread {}
+unsafe impl Send for Thread<'_> {}
+unsafe impl Sync for Thread<'_> {}
 
-impl Thread {
+impl<'a> Thread<'a> {
     /// Sleep the current thread for `ms` milliseconds.  Returns
     /// immediately from an ISR.
     #[inline]
@@ -383,16 +390,36 @@ impl Thread {
         unsafe { bindings::ove_thread_yield() }
     }
 
-    /// Get a non-owning handle to the currently running thread.
+    /// Run `f` with a view of the current thread and return its result.
+    /// The view and its stop token cannot escape the callback.
     ///
     /// Returns `None` on a thread oveRTOS did not create (the startup or
     /// main thread, idle, RTOS service threads, or native pthread workers).
     /// Native workers do not inherit their creator's identity. Task context
     /// only; returns `None` from an ISR.
+    ///
+    /// ```compile_fail,E0521
+    /// # fn example() {
+    /// fn save<T: 'static>(_: T) {}
+    /// ove::Thread::with_current(|t| save(t));
+    /// # }
+    /// ```
+    ///
+    /// ```compile_fail,E0521
+    /// # fn example() {
+    /// fn save<T: 'static>(_: T) {}
+    /// ove::Thread::with_current(|t| save(t.stop_token()));
+    /// # }
+    /// ```
     #[inline]
-    pub fn current() -> Option<Self> {
+    pub fn with_current<R>(f: impl for<'scope> FnOnce(Thread<'scope>) -> R) -> Option<R> {
         let handle = unsafe { bindings::ove_thread_get_self() };
-        (!handle.is_null()).then_some(Self { handle })
+        (!handle.is_null()).then(|| {
+            f(Thread {
+                handle,
+                _scope: PhantomData,
+            })
+        })
     }
 
     /// Begin spawning a new thread.  Returns a fluent [`Builder`].
@@ -504,10 +531,19 @@ impl Thread {
     }
 
     /// Get a [`StopToken`] referencing this thread's cancellation flag.
+    ///
+    /// ```compile_fail,E0505
+    /// # fn example(h: ove::JoinHandle) {
+    /// let view = h.thread().stop_token();
+    /// drop(h);
+    /// let _ = view.is_stopped();
+    /// # }
+    /// ```
     #[inline]
-    pub fn stop_token(&self) -> StopToken {
+    pub fn stop_token(&self) -> StopToken<'a> {
         StopToken {
             handle: self.handle,
+            _scope: PhantomData,
         }
     }
 
@@ -524,7 +560,7 @@ impl Thread {
     }
 }
 
-impl fmt::Debug for Thread {
+impl fmt::Debug for Thread<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Thread")
             .field("handle", &format_args!("{:p}", self.handle))
@@ -604,10 +640,17 @@ impl Builder {
     /// # Errors
     /// Returns [`Error::NoMemory`] on allocation failure or another
     /// error if the RTOS rejects the descriptor.
+    ///
+    /// ```compile_fail,E0521
+    /// # fn example() {
+    /// fn save<T: 'static>(_: T) {}
+    /// let _ = ove::Thread::builder().spawn(|tok| save(tok));
+    /// # }
+    /// ```
     #[cfg(all(not(zero_heap), feature = "alloc"))]
     pub fn spawn<F>(self, f: F) -> Result<JoinHandle<()>>
     where
-        F: FnOnce(StopToken) + Send + 'static,
+        F: for<'a> FnOnce(StopToken<'a>) + Send + 'static,
     {
         let boxed: ClosureBox = alloc::boxed::Box::new(f);
         let outer = alloc::boxed::Box::new(boxed);
@@ -638,8 +681,15 @@ impl Builder {
     ///
     /// # Errors
     /// See [`Builder::spawn`].
+    ///
+    /// ```compile_fail,E0521
+    /// # fn example() {
+    /// fn save<T: 'static>(_: T) {}
+    /// let _ = ove::Thread::builder().spawn_cooperative(|tok| save(tok));
+    /// # }
+    /// ```
     #[cfg(not(zero_heap))]
-    pub fn spawn_cooperative(self, entry: fn(StopToken)) -> Result<JoinHandle<()>> {
+    pub fn spawn_cooperative(self, entry: for<'a> fn(StopToken<'a>)) -> Result<JoinHandle<()>> {
         let mut handle: bindings::ove_thread_t = core::ptr::null_mut();
         let rc = unsafe {
             bindings::ove_thread_create(
@@ -708,11 +758,19 @@ impl Builder {
     /// core::mem::forget(h);
     /// # }
     /// ```
+    ///
+    /// ```compile_fail,E0521
+    /// # fn example() {
+    /// fn save<T: 'static>(_: T) {}
+    /// static SLOT: ove::ThreadStorage<4096> = ove::ThreadStorage::new();
+    /// let _ = ove::Thread::builder().spawn_static(&SLOT, |tok| save(tok));
+    /// # }
+    /// ```
     #[cfg(zero_heap)]
     pub fn spawn_static<const N: usize>(
         self,
         storage: &'static ThreadStorage<N>,
-        entry: fn(StopToken),
+        entry: for<'a> fn(StopToken<'a>),
     ) -> Result<JoinHandle<()>> {
         // SAFETY: this trampoline expects a fn(StopToken).
         unsafe { self.init_static(storage, fn_cooperative_trampoline, entry as *mut _) }
@@ -937,11 +995,20 @@ impl<'storage, T> JoinHandleBorrowed<'storage, T> {
 
     /// Get a non-owning [`Thread`] view of the running thread.  Use for
     /// signalling (`suspend`, `set_priority`, …) without giving away
-    /// the owning handle.
+    /// the owning handle. The view borrows this handle until its last use.
+    ///
+    /// ```compile_fail,E0505
+    /// # fn example(h: ove::JoinHandle) {
+    /// let view = h.thread();
+    /// h.join().unwrap();
+    /// let _ = view.stop_requested();
+    /// # }
+    /// ```
     #[inline]
-    pub fn thread(&self) -> Thread {
+    pub fn thread(&self) -> Thread<'_> {
         Thread {
             handle: self.handle,
+            _scope: PhantomData,
         }
     }
 
@@ -954,11 +1021,17 @@ impl<'storage, T> JoinHandleBorrowed<'storage, T> {
     }
 
     /// Get a [`StopToken`] referencing this thread's cancellation flag.
+    ///
+    /// ```compile_fail,E0505
+    /// # fn example(h: ove::JoinHandle) {
+    /// let view = h.stop_token();
+    /// h.join().unwrap();
+    /// let _ = view.is_stopped();
+    /// # }
+    /// ```
     #[inline]
-    pub fn stop_token(&self) -> StopToken {
-        StopToken {
-            handle: self.handle,
-        }
+    pub fn stop_token(&self) -> StopToken<'_> {
+        self.thread().stop_token()
     }
 
     /// `true` if [`request_stop`](Self::request_stop) has been called.

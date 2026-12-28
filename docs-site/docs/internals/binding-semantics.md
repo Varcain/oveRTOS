@@ -111,7 +111,7 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 | Cancellation flag | `stop_token::stop_requested()` | `StopToken::is_stopped()` | `StopToken.isStopped()` |
 | Request stop | `Thread::request_stop()` | `Thread::request_stop()` | `Thread.requestStop()` |
 | Suspend / resume | `suspend()` / `resume()` → `Result<void>` | `suspend()` / `resume()` → `Result<()>` on `Thread` and `JoinHandle` | `suspendThread()` / `resumeThread()` → `Error!void` |
-| Current thread | `this_thread::self()` / `get_id()` (null handle on a thread oveRTOS did not create, or from an ISR) | `Thread::current() -> Option<Thread>` (`None` there) | `getSelf()` (null there) |
+| Current thread | `this_thread::self()` / `get_id()` (null handle on a thread oveRTOS did not create, or from an ISR) | `Thread::with_current(f) -> Option<R>` (`None` there) | `getSelf()` (null there) |
 | From an ISR | `thread_list` → `Error::WouldBlock`; sleeps return at once | `spawn_cooperative` / `spawn_simple` / `spawn_static[_simple]` / `thread_list` → `Error::WouldBlock` (claimed static storage returns `Error::Busy` first); `sleep_ms` returns at once | `threadList` → `error.WouldBlock`; `sleepMs` returns at once |
 | Priority | `ove_prio_t` (C enum) + `ove::prio_above`/`prio_below` | `Priority` newtype (`u8` level, anchor consts, `above`/`below`) | `Priority` non-exhaustive `enum(c_uint)` (`above`/`below`) |
 | State | `ove_thread_state_t` (C enum) | `ThreadState` enum | `State` `enum(c_uint)` |
@@ -122,6 +122,13 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   cooperative stop, then joins/destroys. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
+- Rust `Thread<'a>` and `StopToken<'a>` are copyable views. A view from
+  `h.thread()`, `h.stop_token()` or `h.thread().stop_token()` borrows `h`.
+  Finish using all copies before joining, dropping or detaching the owner.
+  Use `StopToken<'_>` in helpers and keep worker tokens within the entry
+  call. Replace `Thread::current().map(|t| t.get_state())` with
+  `Thread::with_current(|t| t.get_state())`. The callback can return data
+  such as the state. Its thread and stop token cannot escape.
 - Rust zero-heap builders now require `&'static ThreadStorage<N>`. Move local
   storage to a `static` and use one slot per concurrent worker. Both builders
   return `Error::Busy` for a claimed slot. Successful join or drop permits

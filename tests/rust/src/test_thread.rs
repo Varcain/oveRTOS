@@ -66,7 +66,7 @@ fn test_yield_no_crash() {
 }
 
 fn test_get_self() {
-    let _t = Thread::current();
+    let _ = Thread::with_current(|t| t.get_state());
 }
 
 fn test_set_priority() {
@@ -419,17 +419,10 @@ fn test_priority_between_anchors() {
     drop(th);
 }
 
-/* ── Thread::current() from a foreign thread ─────────────────────── */
-
-/// The harness main thread was not created through ove, so the substrate
-/// has no handle for it (`ove_thread_get_self()` returns NULL).
-/// `Thread::current()` must not hand back a `Thread` wrapping that NULL:
-/// every method on it (suspend, get_state, get_runtime_stats, ...)
-/// forwards the handle to the backend, and FreeRTOS dereferenced it.
+/// The native harness thread has no oveRTOS handle. Never invoke the
+/// callback with a null thread, as some backends dereference it.
 fn test_current_foreign_thread_is_none() {
-    let t = Thread::current();
-    println!("    Thread::current() on the foreign harness thread: {:?}", t);
-    assert!(t.is_none(), "Thread::current() on a foreign thread returned {:?}", t);
+    assert_eq!(Thread::with_current(|_| ()), None);
 }
 
 /* ── ThreadState derive exercise ────────────────────────────────── */

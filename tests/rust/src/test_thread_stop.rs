@@ -39,7 +39,7 @@ fn wait_flag(flag: &AtomicI32, expected: i32, timeout_ms: u32) -> bool {
     flag.load(Ordering::Acquire) == expected
 }
 
-fn cooperative_worker(tok: StopToken) {
+fn cooperative_worker(tok: StopToken<'_>) {
     if !tok.is_stopped() {
         OBSERVED_FALSE_BEFORE.store(1, Ordering::Release);
     }
@@ -89,7 +89,7 @@ fn test_explicit_request_stop() {
 }
 
 /// 3. stop_token() returns a Send + Sync handle that flows into helpers.
-fn helper_checks_token(tok: StopToken) -> bool {
+fn helper_checks_token(tok: StopToken<'_>) -> bool {
     tok.stop_possible() && tok.is_stopped()
 }
 
@@ -102,10 +102,13 @@ fn test_stop_token_shareable() {
         .spawn_cooperative(cooperative_worker)
         .expect("spawn_cooperative");
     let tok = h.stop_token();
+    let via_thread = h.thread().stop_token();
+    assert_eq!(tok.raw_handle(), via_thread.raw_handle());
     assert!(tok.stop_possible());
     assert!(!helper_checks_token(tok));
     h.request_stop();
     assert!(helper_checks_token(tok));
+    assert!(helper_checks_token(via_thread));
 }
 
 /// 4. Stateful spawn (FnOnce(StopToken)) — captures flow in via heap-boxed closure.
@@ -121,7 +124,7 @@ fn test_spawn_captures() {
             .name(c"coopw")
             .priority(Priority::Normal)
             .stack_size(4096)
-            .spawn(move |tok: StopToken| {
+            .spawn(move |tok: StopToken<'_>| {
                 while !tok.is_stopped() {
                     counter_clone.fetch_add(1, Ordering::Relaxed);
                     Thread::sleep_ms(2);
@@ -204,8 +207,11 @@ fn test_spawn_static_borrowed() {
 /// `fn(StopToken)` and the boxed-closure trampolines.
 static TOKEN_HANDLE: AtomicUsize = AtomicUsize::new(0);
 
-fn token_handle_worker(tok: StopToken) {
-    TOKEN_HANDLE.store(tok.raw_handle() as usize, Ordering::Release);
+fn token_handle_worker(tok: StopToken<'_>) {
+    let current = Thread::with_current(|t| t.stop_token().raw_handle());
+    if current == Some(tok.raw_handle()) {
+        TOKEN_HANDLE.store(tok.raw_handle() as usize, Ordering::Release);
+    }
     while !tok.is_stopped() {
         Thread::sleep_ms(2);
     }
@@ -239,7 +245,7 @@ fn test_token_is_spawned_handle() {
             .name(c"tokcl")
             .priority(prio)
             .stack_size(4096)
-            .spawn(|tok: StopToken| token_handle_worker(tok))
+            .spawn(|tok: StopToken<'_>| token_handle_worker(tok))
             .expect("spawn");
         let seen2 = wait_nonzero(&TOKEN_HANDLE, 1000);
         assert_eq!(seen2, h2.raw_handle() as usize, "closure token handle ({:?})", prio);
