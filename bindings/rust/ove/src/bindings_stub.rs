@@ -3854,7 +3854,7 @@ pub const OVE_MQTT_QOS1: ove_mqtt_qos_t = 1;
 pub const OVE_MQTT_QOS_MAX_ENUM: ove_mqtt_qos_t = 2147483647;
 #[doc = " @brief MQTT QoS level."]
 pub type ove_mqtt_qos_t = core::ffi::c_uint;
-#[doc = " @brief MQTT message callback.\n\n Invoked synchronously by the MQTT API call that receives the packet\n (usually @ref ove_mqtt_loop, but also an operation waiting for an ACK).\n The client does not create a background callback thread. Topic/payload views\n remain valid until this callback returns. The callback may disconnect its\n client; it must not reconnect, deinit/destroy it, or start another packet\n operation on that client before returning.\n\n @param[in] topic       Topic string (not NUL-terminated).\n @param[in] topic_len   Topic length in bytes.\n @param[in] payload     Message payload.\n @param[in] payload_len Payload length in bytes.\n @param[in] user_data   Opaque pointer supplied at connect time."]
+#[doc = " @brief MQTT message callback.\n\n Invoked synchronously by the MQTT API call that receives the packet\n (usually @ref ove_mqtt_loop, but also an operation waiting for an ACK).\n The client does not create a background callback thread. Topic/payload views\n remain valid until this callback returns. The callback may disconnect its\n client; it must not reconnect, deinit/destroy it, or start another packet\n operation on that client before returning.\n Each matching PUBLISH triggers at most one callback. With no stored\n filters, all topics match.\n\n @param[in] topic       Topic string (not NUL-terminated).\n @param[in] topic_len   Topic length in bytes.\n @param[in] payload     Message payload.\n @param[in] payload_len Payload length in bytes.\n @param[in] user_data   Opaque pointer supplied at connect time."]
 pub type ove_mqtt_msg_cb = Option<
     unsafe extern "C" fn(
         topic: *const core::ffi::c_char,
@@ -3955,7 +3955,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Subscribe to a topic.\n\n Filters must be 1 to 63 bytes, QoS must be 0 or 1 and RX must hold five\n bytes. Violations return OVE_ERR_INVALID_PARAM before I/O. A new filter\n at CONFIG_OVE_NET_MQTT_MAX_SUBS returns OVE_ERR_NO_SPACE before I/O.\n Resubscribing reuses the slot. Only a matching SUBACK granting at most\n the requested QoS updates local filters. Refusal, excessive grants and\n malformed complete SUBACKs return OVE_ERR_NOT_SUPPORTED.\n\n @param[in] client MQTT client handle.\n @param[in] topic  Topic filter (NUL-terminated).\n @param[in] qos    Maximum QoS level.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Subscribe to a topic.\n\n Filters must be 1 to 63 bytes, QoS must be 0 or 1 and RX must hold five\n bytes. Violations return OVE_ERR_INVALID_PARAM before I/O. A new filter\n at CONFIG_OVE_NET_MQTT_MAX_SUBS returns OVE_ERR_NO_SPACE before I/O.\n Resubscribing reuses the slot. Only a matching SUBACK granting at most\n the requested QoS updates local filters. Refusal, excessive grants and\n malformed complete SUBACKs return OVE_ERR_NOT_SUPPORTED.\n Packets begun after SUBSCRIBE may match the pending filter before\n SUBACK. A later refusal cannot undo callbacks already delivered.\n\n @param[in] client MQTT client handle.\n @param[in] topic  Topic filter (NUL-terminated).\n @param[in] qos    Maximum QoS level.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_subscribe(
         client: ove_mqtt_client_t,
         topic: *const core::ffi::c_char,
@@ -3970,7 +3970,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Process incoming packets and send keep-alive pings.\n\n Call periodically. Drain complete buffered packets or read once and drain\n the resulting batch. Partial packets survive timeouts. ACK waits retain\n bytes after the reply. During either operation a malformed Remaining\n Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the\n transport and returns OVE_ERR_NOT_SUPPORTED.\n\n @param[in] client     MQTT client handle.\n @param[in] timeout_ns Maximum time to wait for incoming data.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Process incoming packets and send keep-alive pings.\n\n Call periodically. Drain complete buffered packets or read once and drain\n the resulting batch. Partial packets survive timeouts. ACK waits retain\n bytes after the reply. During either operation a malformed Remaining\n Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the\n transport and returns OVE_ERR_NOT_SUPPORTED.\n A truncated or empty topic, missing or zero QoS 1 packet ID or QoS\n above 1 has the same effect. The client sends PUBACK for inbound QoS 1\n before delivery, even without a callback or matching filter. A failed\n PUBACK closes the transport and returns the send error without delivery.\n\n @param[in] client     MQTT client handle.\n @param[in] timeout_ns Maximum time to wait for incoming data.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_loop(client: ove_mqtt_client_t, timeout_ns: u64) -> core::ffi::c_int;
 }
 unsafe extern "C" {

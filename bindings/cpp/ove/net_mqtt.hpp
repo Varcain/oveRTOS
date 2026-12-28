@@ -122,7 +122,9 @@ class Client
 	 * @brief Connects to an MQTT broker.
 	 *
 	 * Optionally registers a stateless message callback that is invoked
-	 * for every incoming PUBLISH. Each instance retains its own callback.
+	 * synchronously. Each instance retains its own callback.
+	 * Each matching PUBLISH triggers at most one callback. With no stored
+	 * filters, all topics match.
 	 * An established client returns Busy with its original callback and
 	 * session unchanged. Failed attempts release transport, retain one reusable
 	 * buffer pair, and preserve callback ownership. Success starts a clean session.
@@ -204,6 +206,8 @@ class Client
 	 * RX holds five bytes. A new filter at capacity returns NoSpace.
 	 * Resubscribing reuses the slot. Only a matching grant at or below
 	 * the requested QoS succeeds. Invalid grants and refusals return NotSupported.
+	 * Packets begun after SUBSCRIBE may match the pending filter before
+	 * SUBACK. A later refusal cannot undo callbacks already delivered.
 	 * @param[in] topic Topic filter (NUL-terminated).
 	 * @param[in] qos   Maximum QoS level (default: AtMostOnce).
 	 * @return Empty `Result<void>` on success; `unexpected`
@@ -237,6 +241,10 @@ class Client
 	 * bytes after the reply. During either operation a malformed Remaining
 	 * Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
 	 * transport and returns `Error::NotSupported`.
+	 * A truncated or empty topic, missing or zero QoS 1 packet ID or QoS
+	 * above 1 has the same effect. The client sends PUBACK for inbound QoS 1
+	 * before delivery, even without a callback or matching filter. A failed
+	 * PUBACK closes the transport and returns the send error without delivery.
 	 *
 	 * @param[in] timeout Maximum time to wait for incoming data (any
 	 *                    `std::chrono::duration` unit; defaults to

@@ -165,43 +165,48 @@ static int mqtt_any_sub_matches(struct ove_mqtt_client *c, const char *topic, si
 
 /* ---------- Internal: dispatch incoming PUBLISH ---------- */
 
-static void dispatch_publish(struct ove_mqtt_client *c, const uint8_t *pkt, size_t hdr_bytes,
-			     size_t pkt_len)
-{
-	if (!c->on_message)
-		return;
+struct pending_filter {
+	const char *bytes;
+	size_t len;
+};
 
+static int dispatch_publish(struct ove_mqtt_client *c, const uint8_t *pkt, size_t hdr_bytes,
+			    size_t pkt_len, const struct pending_filter *pending)
+{
 	/* The complete frame is buffered. Check every field against its end. */
 	const uint8_t *ptr = pkt + hdr_bytes;
 	const uint8_t *end = pkt + pkt_len;
 
 	if ((size_t)(end - ptr) < 2)
-		return;
+		return OVE_ERR_NOT_SUPPORTED;
 	uint16_t tlen = get_u16(ptr);
 	ptr += 2;
 
-	if ((size_t)(end - ptr) < tlen)
-		return;
+	if (!tlen || (size_t)(end - ptr) < tlen)
+		return OVE_ERR_NOT_SUPPORTED;
 	const char *topic = (const char *)ptr;
 	ptr += tlen;
 
 	uint8_t qos = (pkt[0] >> 1) & 0x03;
-	if (qos >= 1) {
-		if ((size_t)(end - ptr) < 2)
-			return;
-		uint16_t pkt_id = get_u16(ptr);
+	if (qos > 1)
+		return OVE_ERR_NOT_SUPPORTED;
+	if (qos == 1) {
+		if ((size_t)(end - ptr) < 2 || !get_u16(ptr))
+			return OVE_ERR_NOT_SUPPORTED;
+		uint8_t ack[4] = {MQTT_PUBACK, 0x02, ptr[0], ptr[1]};
 		ptr += 2;
-		if (qos == 1) {
-			uint8_t ack[4] = {MQTT_PUBACK, 0x02, 0, 0};
-			put_u16(ack + 2, pkt_id);
-			mqtt_send(c, ack, 4);
-		}
+		int ret = mqtt_send(c, ack, sizeof(ack));
+		if (ret != OVE_OK)
+			return ret;
 	}
 
 	size_t payload_len = (size_t)(end - ptr);
 
-	if (mqtt_any_sub_matches(c, topic, tlen))
+	if (c->on_message &&
+	    (mqtt_any_sub_matches(c, topic, tlen) ||
+	     (pending && ove_mqtt_topic_matches(pending->bytes, pending->len, topic, tlen))))
 		c->on_message(topic, tlen, ptr, payload_len, c->user_data);
+	return OVE_OK;
 }
 
 static void mqtt_release_transport(struct ove_mqtt_client *c);
@@ -216,9 +221,10 @@ static int mqtt_consume(struct ove_mqtt_client *c, size_t count, int result)
 
 /* A zero expected type drains buffered packets or reads one batch for loop. */
 static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint16_t id,
-			 ove_mqtt_qos_t qos, uint64_t timeout_ns)
+			 ove_mqtt_qos_t qos, uint64_t timeout_ns,
+			 const struct pending_filter *pending)
 {
-	/* A packet begun before this request cannot acknowledge it. */
+	/* A packet begun before this request cannot acknowledge it or use its filter. */
 	size_t stale = c->rx_used;
 	int attempts = 0;
 	int received = 0;
@@ -256,7 +262,12 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 			}
 
 			if (pkt_type == MQTT_PUBLISH) {
-				dispatch_publish(c, pkt, 1 + width, pkt_len);
+				int ret = dispatch_publish(c, pkt, 1 + width, pkt_len,
+							   eligible ? pending : NULL);
+				if (ret != OVE_OK) {
+					mqtt_release_transport(c);
+					return ret;
+				}
 				if (!c->connected)
 					return expected_type ? OVE_ERR_NET_CLOSED : OVE_OK;
 			}
@@ -602,7 +613,7 @@ int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, const void *pa
 
 	/* Wait for PUBACK on QoS 1 */
 	if (qos == OVE_MQTT_QOS1) {
-		ret = mqtt_wait_for(c, MQTT_PUBACK, id, qos, OVE_MS(5000));
+		ret = mqtt_wait_for(c, MQTT_PUBACK, id, qos, OVE_MS(5000), NULL);
 		if (ret != OVE_OK)
 			return ret;
 	}
@@ -656,8 +667,9 @@ int ove_mqtt_subscribe(ove_mqtt_client_t client, const char *topic, ove_mqtt_qos
 	if (ret != OVE_OK)
 		return ret;
 
-	/* Wait for SUBACK */
-	ret = mqtt_wait_for(c, MQTT_SUBACK, id, qos, OVE_MS(5000));
+	/* The broker can publish to this filter before sending SUBACK. */
+	const struct pending_filter pending = {(const char *)sent_filter, topic_len};
+	ret = mqtt_wait_for(c, MQTT_SUBACK, id, qos, OVE_MS(5000), &pending);
 	if (ret != OVE_OK)
 		return ret;
 
@@ -704,7 +716,7 @@ int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *topic)
 		return ret;
 
 	/* Wait for UNSUBACK */
-	ret = mqtt_wait_for(c, MQTT_UNSUBACK, id, OVE_MQTT_QOS0, OVE_MS(2000));
+	ret = mqtt_wait_for(c, MQTT_UNSUBACK, id, OVE_MQTT_QOS0, OVE_MS(2000), NULL);
 	if (ret != OVE_OK)
 		return ret;
 
@@ -724,8 +736,8 @@ int ove_mqtt_loop(ove_mqtt_client_t client, uint64_t timeout_ns)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_mqtt_client *c = client;
 
-	int ret = mqtt_wait_for(c, 0, 0, OVE_MQTT_QOS0, timeout_ns);
-	if (ret == OVE_ERR_TIMEOUT) {
+	int ret = mqtt_wait_for(c, 0, 0, OVE_MQTT_QOS0, timeout_ns, NULL);
+	if (ret == OVE_ERR_TIMEOUT && c->connected) {
 		/* Send PINGREQ on timeout (keepalive) */
 		uint8_t ping[2] = {MQTT_PINGREQ, 0x00};
 		return mqtt_send(c, ping, 2);

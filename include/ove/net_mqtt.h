@@ -47,6 +47,8 @@ typedef enum {
  * remain valid until this callback returns. The callback may disconnect its
  * client; it must not reconnect, deinit/destroy it, or start another packet
  * operation on that client before returning.
+ * Each matching PUBLISH triggers at most one callback. With no stored
+ * filters, all topics match.
  *
  * @param[in] topic       Topic string (not NUL-terminated).
  * @param[in] topic_len   Topic length in bytes.
@@ -174,6 +176,8 @@ OVE_NODISCARD int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, 
  * Resubscribing reuses the slot. Only a matching SUBACK granting at most
  * the requested QoS updates local filters. Refusal, excessive grants and
  * malformed complete SUBACKs return OVE_ERR_NOT_SUPPORTED.
+ * Packets begun after SUBSCRIBE may match the pending filter before
+ * SUBACK. A later refusal cannot undo callbacks already delivered.
  *
  * @param[in] client MQTT client handle.
  * @param[in] topic  Topic filter (NUL-terminated).
@@ -204,6 +208,10 @@ OVE_NODISCARD int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *top
  * bytes after the reply. During either operation a malformed Remaining
  * Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the
  * transport and returns OVE_ERR_NOT_SUPPORTED.
+ * A truncated or empty topic, missing or zero QoS 1 packet ID or QoS
+ * above 1 has the same effect. The client sends PUBACK for inbound QoS 1
+ * before delivery, even without a callback or matching filter. A failed
+ * PUBACK closes the transport and returns the send error without delivery.
  *
  * @param[in] client     MQTT client handle.
  * @param[in] timeout_ns Maximum time to wait for incoming data.

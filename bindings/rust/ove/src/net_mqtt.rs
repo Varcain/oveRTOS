@@ -306,7 +306,9 @@ use Client as ClientImpl;
 impl ClientImpl<'_> {
     /// Connect to an MQTT broker.
     ///
-    /// `on_message` is called for each incoming publish (topic + payload).
+    /// `on_message` receives the topic and payload synchronously.
+    /// Each matching PUBLISH triggers at most one callback. With no stored
+    /// filters, all topics match.
     ///
     /// # Errors
     /// Returns `Busy` for an established client, preserving its session and
@@ -391,6 +393,8 @@ impl ClientImpl<'_> {
     /// A new filter at capacity returns `NoSpace`. Resubscribing reuses the slot.
     /// Only a matching grant at or below the requested QoS succeeds.
     /// Invalid grants and refusals return `NotSupported`.
+    /// Packets begun after SUBSCRIBE may match the pending filter before
+    /// SUBACK. A later refusal cannot undo callbacks already delivered.
     pub fn subscribe(&mut self, topic: &core::ffi::CStr, qos: Qos) -> Result<()> {
         let rc = unsafe {
             bindings::ove_mqtt_subscribe(
@@ -429,6 +433,10 @@ impl ClientImpl<'_> {
     /// bytes after the reply. During either operation a malformed Remaining
     /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
     /// transport and returns `Error::NotSupported`.
+    /// A truncated or empty topic, missing or zero QoS 1 packet ID or QoS
+    /// above 1 has the same effect. The client sends PUBACK for inbound QoS 1
+    /// before delivery, even without a callback or matching filter. A failed
+    /// PUBACK closes the transport and returns the send error without delivery.
     ///
     /// ```compile_fail,E0596
     /// fn shared(client: &ove::net_mqtt::Client) {

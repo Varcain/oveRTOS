@@ -51,6 +51,8 @@ fn fillConfig(cfg: Config) c.ove_mqtt_config_t {
 /// client cleanup. Serialize calls on one client. Callback views remain valid
 /// until return: disconnect is permitted, while reconnect, deinit and another
 /// packet operation on the same client must wait for the callback to return.
+/// Each matching PUBLISH triggers at most one callback. With no stored
+/// filters, all topics match.
 /// An established connect returns Busy without changing session or callback;
 /// preflight rejects oversized credentials/CONNECT or RX below four bytes before
 /// allocation/network effects. Later failures release transport and retain one
@@ -62,6 +64,8 @@ fn fillConfig(cfg: Config) c.ove_mqtt_config_t {
 /// reuses the slot. Only matching grants at or below the requested QoS
 /// or matching UNSUBACKs update local filters. Malformed complete replies,
 /// excessive grants and refusals return NotSupported.
+/// Packets begun after SUBSCRIBE may match the pending filter before
+/// SUBACK. A later refusal cannot undo callbacks already delivered.
 ///
 /// Heap mode (value-returning):
 ///
@@ -174,6 +178,10 @@ const HeapClient = struct {
     /// bytes after the reply. During either operation a malformed Remaining
     /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
     /// transport and returns `Error.NotSupported`.
+    /// A truncated or empty topic, missing or zero QoS 1 packet ID or QoS
+    /// above 1 has the same effect. The client sends PUBACK for inbound QoS 1
+    /// before delivery, even without a callback or matching filter. A failed
+    /// PUBACK closes the transport and returns the send error without delivery.
     pub fn pollOnce(self: *Client, timeout_ns: u64) Error!void {
         try err.fromCode(c.ove_mqtt_loop(self.handle, timeout_ns));
     }
@@ -283,6 +291,10 @@ const ZeroHeapClient = struct {
     /// bytes after the reply. During either operation a malformed Remaining
     /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
     /// transport and returns `Error.NotSupported`.
+    /// A truncated or empty topic, missing or zero QoS 1 packet ID or QoS
+    /// above 1 has the same effect. The client sends PUBACK for inbound QoS 1
+    /// before delivery, even without a callback or matching filter. A failed
+    /// PUBACK closes the transport and returns the send error without delivery.
     pub fn pollOnce(self: *Client, timeout_ns: u64) Error!void {
         self.tracker.assertSame(self, "ove.MqttClient");
         try err.fromCode(c.ove_mqtt_loop(self.handle, timeout_ns));

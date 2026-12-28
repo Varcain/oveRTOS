@@ -455,13 +455,24 @@ or grant above the requested QoS returns `OVE_ERR_NOT_SUPPORTED`. A lower
 grant succeeds. Local filters change only after a successful matching reply.
 A timeout leaves the broker's state uncertain.
 
+With no stored filters, the client accepts all topics. Otherwise, each
+PUBLISH matching one or more filters triggers at most one callback. A packet
+that starts after SUBSCRIBE can also match the pending filter before SUBACK.
+A later refusal cannot undo callbacks already delivered.
+
 Call `ove_mqtt_loop` periodically. It drains complete buffered packets or
 reads once and drains the resulting batch. One call can invoke several
 callbacks. Partial packets survive timeouts. ACK waits keep bytes after
 the reply for later processing. During either operation a malformed
 Remaining Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF`
 (including headers) closes the transport and returns `OVE_ERR_NOT_SUPPORTED`.
-Reconnect before resuming packet operations.
+The same applies to a truncated or empty topic, a missing or zero QoS 1
+packet identifier, or an inbound QoS above 1.
+
+The client sends PUBACK for inbound QoS 1 before delivery, even without
+a matching filter or callback. If that send fails, the receiving operation
+closes the transport, skips delivery and returns the send error. Reconnect
+before resuming packet operations. A clean session cannot guarantee redelivery.
 
 ## HTTP Server
 
