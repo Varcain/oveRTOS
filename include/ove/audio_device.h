@@ -84,6 +84,10 @@ struct ove_audio_device_cfg {
  * With the native I2S drivers, a source for another graph returns
  * @c OVE_ERR_BUSY while a graph holding the device sink exists (see
  * ove_audio_device_sink()).
+ * Simulators allow one source and one sink on a single graph. Duplicate
+ * directions and requests from other graphs return @c OVE_ERR_BUSY.
+ * Keep the graph at a fixed address and serialize its control calls
+ * from registration through deinit. Stopping retains ownership.
  *
  * @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] cfg   Device configuration describing the transport and format.
@@ -106,6 +110,10 @@ OVE_NODISCARD int ove_audio_device_source(struct ove_audio_graph *g,
  * from its upstream connection and delivers it to the selected transport
  * each processing cycle.  The native I2S drivers drive one sink: until the
  * graph that holds it is deinitialised, another returns @c OVE_ERR_BUSY.
+ * Simulators allow one source and one sink on a single graph. Duplicate
+ * directions and requests from other graphs return @c OVE_ERR_BUSY.
+ * Keep the graph at a fixed address and serialize its control calls
+ * from registration through deinit. Stopping retains ownership.
  *
  * @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] cfg   Device configuration describing the transport and format.
@@ -121,12 +129,14 @@ OVE_NODISCARD int ove_audio_device_sink(struct ove_audio_graph *g,
 					const struct ove_audio_device_cfg *cfg, const char *name);
 
 /** Counted device factory variants. The graph retains the validated name
- * span until deinit; it need not have a trailing NUL. */
+ * span until deinit; it need not have a trailing NUL.
+ * The same ownership rules apply as for ove_audio_device_source(). */
 OVE_NODISCARD int ove_audio_device_source_n(struct ove_audio_graph *g,
 					    const struct ove_audio_device_cfg *cfg,
 					    const char *name, size_t name_len);
 /** @brief Counted sink factory; same retained-name contract as
- * ove_audio_device_source_n(). Empty names are allowed; NUL is invalid. */
+ * ove_audio_device_source_n(). Empty names are allowed; NUL is invalid.
+ * The same ownership rules apply as for ove_audio_device_sink(). */
 OVE_NODISCARD int ove_audio_device_sink_n(struct ove_audio_graph *g,
 					  const struct ove_audio_device_cfg *cfg, const char *name,
 					  size_t name_len);

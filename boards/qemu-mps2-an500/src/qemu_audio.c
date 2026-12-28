@@ -25,10 +25,11 @@
 #include "ove/audio_device.h"
 #include "semihosting.h"
 #include "qemu_audio_shm.h"
-#include <stdlib.h>
 #include <string.h>
 
 #ifdef CONFIG_OVE_AUDIO
+
+#include "ove_sim_audio_owner.h"
 
 /* ── Ring-buffer helpers (semihosting I/O) ─────────────────────────── */
 
@@ -139,9 +140,24 @@ static int qemu_source_process(void *ctx, const struct ove_audio_buf *in, struct
 	return OVE_OK;
 }
 
+static void qemu_shm_close(void)
+{
+	if (g_sh_fd >= 0) {
+		sh_close(g_sh_fd);
+		g_sh_fd = -1;
+	}
+}
+
+static void qemu_source_destroy(void *ctx)
+{
+	memset(ctx, 0, sizeof(g_qemu_source));
+	sim_audio_release(OVE_AUDIO_NODE_SOURCE, qemu_shm_close);
+}
+
 static const struct ove_audio_node_ops qemu_source_ops = {
 	.configure = qemu_source_configure,
 	.process = qemu_source_process,
+	.destroy = qemu_source_destroy,
 };
 
 /* ── QEMU Sink Node ─────────────────────────────────────────────── */
@@ -234,13 +250,9 @@ static int qemu_sink_stop(void *ctx)
 
 static void qemu_sink_destroy(void *ctx)
 {
-	struct qemu_sink_ctx *sc = (struct qemu_sink_ctx *)ctx;
 	qemu_sink_stop(ctx);
-	if (g_sh_fd >= 0) {
-		sh_close(g_sh_fd);
-		g_sh_fd = -1;
-	}
-	memset(sc, 0, sizeof(*sc));
+	memset(ctx, 0, sizeof(g_qemu_sink));
+	sim_audio_release(OVE_AUDIO_NODE_SINK, qemu_shm_close);
 }
 
 static const struct ove_audio_node_ops qemu_sink_ops = {
@@ -306,15 +318,15 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 	if (cfg->transport != OVE_AUDIO_TRANSPORT_I2S)
 		return OVE_ERR_NOT_SUPPORTED;
 
-	qemu_shm_init_once(&cfg->fmt, g->frames_per_period);
-
 	struct qemu_source_ctx *ctx = &g_qemu_source;
-	memset(ctx, 0, sizeof(*ctx));
+	int idx = sim_audio_add(g, &qemu_source_ops, ctx, name, name_len, OVE_AUDIO_NODE_SOURCE);
+	if (idx < 0)
+		return idx;
+
 	ctx->fmt = cfg->fmt;
 	ctx->graph = g;
-
-	return ove_audio_graph_add_node_n(g, &qemu_source_ops, ctx, name, name_len,
-					  OVE_AUDIO_NODE_SOURCE);
+	qemu_shm_init_once(&cfg->fmt, g->frames_per_period);
+	return idx;
 }
 
 int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_device_cfg *cfg,
@@ -325,16 +337,16 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	if (cfg->transport != OVE_AUDIO_TRANSPORT_I2S)
 		return OVE_ERR_NOT_SUPPORTED;
 
-	qemu_shm_init_once(&cfg->fmt, g->frames_per_period);
-
 	struct qemu_sink_ctx *ctx = &g_qemu_sink;
-	memset(ctx, 0, sizeof(*ctx));
+	int idx = sim_audio_add(g, &qemu_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
+	if (idx < 0)
+		return idx;
+
 	ctx->fmt = cfg->fmt;
 	ctx->graph = g;
 	ctx->frames_per_period = g->frames_per_period;
-
-	return ove_audio_graph_add_node_n(g, &qemu_sink_ops, ctx, name, name_len,
-					  OVE_AUDIO_NODE_SINK);
+	qemu_shm_init_once(&cfg->fmt, g->frames_per_period);
+	return idx;
 }
 
 /* Stub for sim_board.c which calls this during init.  On QEMU the audio

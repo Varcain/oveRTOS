@@ -183,6 +183,10 @@ class Graph
 
 	/// Add an audio input device as a source node.  Fails with Error::Busy
 	/// while another graph holds the native I2S sink (see device_sink()).
+	/// Simulators allow one source and one sink on one graph. Duplicate
+	/// directions or requests from other graphs fail with Error::Busy.
+	/// Keep the graph address fixed and serialize control calls from
+	/// registration through deinit. Stopping retains ownership.
 	/// @return On success, the assigned node index.
 	[[nodiscard]] Result<int> device_source(const struct ove_audio_device_cfg *cfg,
 						const char *name) noexcept
@@ -196,6 +200,10 @@ class Graph
 	/// Add an audio output device as a sink node.  The native I2S drivers
 	/// drive one sink: until the graph holding it is deinitialised, another
 	/// fails with Error::Busy.
+	/// Simulators allow one source and one sink on one graph. Duplicate
+	/// directions or requests from other graphs fail with Error::Busy.
+	/// Keep the graph address fixed and serialize control calls from
+	/// registration through deinit. Stopping retains ownership.
 	/// @return On success, the assigned node index.
 	[[nodiscard]] Result<int> device_sink(const struct ove_audio_device_cfg *cfg,
 					      const char *name) noexcept

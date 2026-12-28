@@ -18,12 +18,13 @@
 
 #ifdef CONFIG_OVE_AUDIO
 
+#include "ove_sim_audio_owner.h"
+
 #include "ove/sim/ove_sim_audio.h"
 #include "ove/sim/ove_sim_plugin.h"
 #include "ove/sim/ove_sim_transport.h"
 #include "ove_sim_audio_ring.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 /* ── Audio plugin context ──────────────────────────────────────────── */
@@ -108,12 +109,7 @@ struct sim_source_ctx {
 	struct ove_sim_audio_fmt sim_fmt;
 };
 
-#ifdef CONFIG_OVE_ZERO_HEAP
-/* Zero-heap mode: picolibc / Zephyr / NuttX zh disable malloc/calloc.
- * One sim source per app; destroy frees the slot for the next graph. */
 static struct sim_source_ctx g_source_storage;
-static int g_source_used;
-#endif
 
 static int sim_source_configure(void *ctx, const struct ove_audio_fmt *in,
 				struct ove_audio_fmt *out)
@@ -136,12 +132,8 @@ static int sim_source_process(void *ctx, const struct ove_audio_buf *in, struct 
 
 static void sim_source_destroy(void *ctx)
 {
-#ifdef CONFIG_OVE_ZERO_HEAP
-	(void)ctx;
-	g_source_used = 0;
-#else
-	free(ctx);
-#endif
+	memset(ctx, 0, sizeof(g_source_storage));
+	sim_audio_release(OVE_AUDIO_NODE_SOURCE, NULL);
 }
 
 static const struct ove_audio_node_ops sim_source_ops = {
@@ -164,10 +156,8 @@ struct sim_sink_ctx {
 	int running;
 };
 
-#ifdef CONFIG_OVE_ZERO_HEAP
-/* See g_source_storage. */
 static struct sim_sink_ctx g_sink_storage;
-static int g_sink_used;
+#ifdef CONFIG_OVE_ZERO_HEAP
 static ove_thread_storage_t g_pump_th_storage;
 static uint8_t __attribute__((aligned(8))) g_pump_th_stack[4096];
 #endif
@@ -250,11 +240,8 @@ static int sim_sink_process(void *ctx, const struct ove_audio_buf *in, struct ov
 static void sim_sink_destroy(void *ctx)
 {
 	(void)sim_sink_stop(ctx);
-#ifdef CONFIG_OVE_ZERO_HEAP
-	g_sink_used = 0;
-#else
-	free(ctx);
-#endif
+	memset(ctx, 0, sizeof(g_sink_storage));
+	sim_audio_release(OVE_AUDIO_NODE_SINK, NULL);
 }
 
 static const struct ove_audio_node_ops sim_sink_ops = {
@@ -284,32 +271,13 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 	if (!g || !cfg || !name || memchr(name, 0, name_len))
 		return OVE_ERR_INVALID_PARAM;
 
-		/* Accept both sim and I2S transport -- sim handles both. */
-
-#ifdef CONFIG_OVE_ZERO_HEAP
-	if (g_source_used)
-		return OVE_ERR_NO_MEMORY;
 	struct sim_source_ctx *ctx = &g_source_storage;
-	memset(ctx, 0, sizeof(*ctx));
-	g_source_used = 1;
-#else
-	struct sim_source_ctx *ctx = calloc(1, sizeof(*ctx));
-	if (!ctx)
-		return OVE_ERR_NO_MEMORY;
-#endif
+	int idx = sim_audio_add(g, &sim_source_ops, ctx, name, name_len, OVE_AUDIO_NODE_SOURCE);
+	if (idx < 0)
+		return idx;
 
 	ctx->fmt = cfg->fmt;
 	ctx->sim_fmt = fmt_from_ove(&cfg->fmt);
-
-	int idx = ove_audio_graph_add_node_n(g, &sim_source_ops, ctx, name, name_len,
-					     OVE_AUDIO_NODE_SOURCE);
-	if (idx < 0) {
-#ifdef CONFIG_OVE_ZERO_HEAP
-		g_source_used = 0;
-#else
-		free(ctx);
-#endif
-	}
 	return idx;
 }
 
@@ -319,32 +287,15 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	if (!g || !cfg || !name || memchr(name, 0, name_len))
 		return OVE_ERR_INVALID_PARAM;
 
-#ifdef CONFIG_OVE_ZERO_HEAP
-	if (g_sink_used)
-		return OVE_ERR_NO_MEMORY;
 	struct sim_sink_ctx *ctx = &g_sink_storage;
-	memset(ctx, 0, sizeof(*ctx));
-	g_sink_used = 1;
-#else
-	struct sim_sink_ctx *ctx = calloc(1, sizeof(*ctx));
-	if (!ctx)
-		return OVE_ERR_NO_MEMORY;
-#endif
+	int idx = sim_audio_add(g, &sim_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
+	if (idx < 0)
+		return idx;
 
 	ctx->fmt = cfg->fmt;
 	ctx->sim_fmt = fmt_from_ove(&cfg->fmt);
 	ctx->graph = g;
 	ctx->frames_per_period = g->frames_per_period;
-
-	int idx = ove_audio_graph_add_node_n(g, &sim_sink_ops, ctx, name, name_len,
-					     OVE_AUDIO_NODE_SINK);
-	if (idx < 0) {
-#ifdef CONFIG_OVE_ZERO_HEAP
-		g_sink_used = 0;
-#else
-		free(ctx);
-#endif
-	}
 	return idx;
 }
 

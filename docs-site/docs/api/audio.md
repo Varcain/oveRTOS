@@ -145,6 +145,13 @@ int ove_audio_device_sink(struct ove_audio_graph *g,
 
 The native I2S drivers drive one sink: until the graph holding it is deinitialised, another device sink, or a device source for another graph, returns `OVE_ERR_BUSY`.
 
+The simulator shares one audio transport between capture and playback.
+Register up to one device source and one device sink on the same graph, in
+either order. Duplicate directions and requests from other graphs return
+`OVE_ERR_BUSY`. Keep the graph at a fixed address and serialize its control
+calls from registration through deinit. Stopping retains ownership for restart.
+Deinitializing the graph releases the transport.
+
 ## Custom Nodes
 
 Implement the `ove_audio_node_ops` vtable to create custom processing nodes:

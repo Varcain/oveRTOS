@@ -1949,7 +1949,7 @@ const _: () = {
         [core::mem::offset_of!(ove_audio_device_cfg, thread_stack_size) - 24usize];
 };
 unsafe extern "C" {
-    #[doc = " @brief Add a hardware audio source node to the graph.\n\n Creates a source node backed by the hardware device described in\n @p cfg and registers it with the graph.  The node captures audio\n from the selected transport and exposes it as graph output each cycle.\n With the native I2S drivers, a source for another graph returns\n @c OVE_ERR_BUSY while a graph holding the device sink exists (see\n ove_audio_device_sink()).\n\n @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.\n @param[in] cfg   Device configuration describing the transport and format.\n @param[in] name  Human-readable node name for diagnostics.  The graph keeps\n                  the pointer, not a copy: it must stay valid until the\n                  graph is deinitialised (a string literal, typically).\n @return Non-negative node index on success, negative error code on failure.\n\n @note Requires @c CONFIG_OVE_AUDIO.\n @see ove_audio_device_sink, ove_audio_graph_connect"]
+    #[doc = " @brief Add a hardware audio source node to the graph.\n\n Creates a source node backed by the hardware device described in\n @p cfg and registers it with the graph.  The node captures audio\n from the selected transport and exposes it as graph output each cycle.\n With the native I2S drivers, a source for another graph returns\n @c OVE_ERR_BUSY while a graph holding the device sink exists (see\n ove_audio_device_sink()).\n Simulators allow one source and one sink on a single graph. Duplicate\n directions and requests from other graphs return @c OVE_ERR_BUSY.\n Keep the graph at a fixed address and serialize its control calls\n from registration through deinit. Stopping retains ownership.\n\n @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.\n @param[in] cfg   Device configuration describing the transport and format.\n @param[in] name  Human-readable node name for diagnostics.  The graph keeps\n                  the pointer, not a copy: it must stay valid until the\n                  graph is deinitialised (a string literal, typically).\n @return Non-negative node index on success, negative error code on failure.\n\n @note Requires @c CONFIG_OVE_AUDIO.\n @see ove_audio_device_sink, ove_audio_graph_connect"]
     pub fn ove_audio_device_source(
         g: *mut ove_audio_graph,
         cfg: *const ove_audio_device_cfg,
@@ -1957,7 +1957,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Add a hardware audio sink node to the graph.\n\n Creates a sink node backed by the hardware device described in\n @p cfg and registers it with the graph.  The node consumes audio\n from its upstream connection and delivers it to the selected transport\n each processing cycle.  The native I2S drivers drive one sink: until the\n graph that holds it is deinitialised, another returns @c OVE_ERR_BUSY.\n\n @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.\n @param[in] cfg   Device configuration describing the transport and format.\n @param[in] name  Human-readable node name for diagnostics.  The graph keeps\n                  the pointer, not a copy: it must stay valid until the\n                  graph is deinitialised (a string literal, typically).\n @return Non-negative node index on success, negative error code on failure.\n\n @note Requires @c CONFIG_OVE_AUDIO.\n @see ove_audio_device_source, ove_audio_graph_connect"]
+    #[doc = " @brief Add a hardware audio sink node to the graph.\n\n Creates a sink node backed by the hardware device described in\n @p cfg and registers it with the graph.  The node consumes audio\n from its upstream connection and delivers it to the selected transport\n each processing cycle.  The native I2S drivers drive one sink: until the\n graph that holds it is deinitialised, another returns @c OVE_ERR_BUSY.\n Simulators allow one source and one sink on a single graph. Duplicate\n directions and requests from other graphs return @c OVE_ERR_BUSY.\n Keep the graph at a fixed address and serialize its control calls\n from registration through deinit. Stopping retains ownership.\n\n @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.\n @param[in] cfg   Device configuration describing the transport and format.\n @param[in] name  Human-readable node name for diagnostics.  The graph keeps\n                  the pointer, not a copy: it must stay valid until the\n                  graph is deinitialised (a string literal, typically).\n @return Non-negative node index on success, negative error code on failure.\n\n @note Requires @c CONFIG_OVE_AUDIO.\n @see ove_audio_device_source, ove_audio_graph_connect"]
     pub fn ove_audio_device_sink(
         g: *mut ove_audio_graph,
         cfg: *const ove_audio_device_cfg,
@@ -1965,7 +1965,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " Counted device factory variants. The graph retains the validated name\n span until deinit; it need not have a trailing NUL."]
+    #[doc = " Counted device factory variants. The graph retains the validated name\n span until deinit; it need not have a trailing NUL.\n The same ownership rules apply as for ove_audio_device_source()."]
     pub fn ove_audio_device_source_n(
         g: *mut ove_audio_graph,
         cfg: *const ove_audio_device_cfg,
@@ -1974,7 +1974,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Counted sink factory; same retained-name contract as\n ove_audio_device_source_n(). Empty names are allowed; NUL is invalid."]
+    #[doc = " @brief Counted sink factory; same retained-name contract as\n ove_audio_device_source_n(). Empty names are allowed; NUL is invalid.\n The same ownership rules apply as for ove_audio_device_sink()."]
     pub fn ove_audio_device_sink_n(
         g: *mut ove_audio_graph,
         cfg: *const ove_audio_device_cfg,

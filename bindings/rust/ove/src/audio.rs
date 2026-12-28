@@ -293,6 +293,10 @@ impl Graph {
     /// while another graph holds the native I2S sink (see
     /// [`Graph::device_sink`]).
     ///
+    /// Simulators allow one source and one sink on one graph. Duplicate
+    /// directions or requests from other graphs fail with `Error::Busy`.
+    /// Stopping retains ownership until the graph is dropped.
+    ///
     /// Registration requires a pinned graph.
     /// ```compile_fail
     /// fn register(graph: &mut ove::audio::Graph) {
@@ -338,6 +342,10 @@ impl Graph {
     /// The graph keeps `name`, hence `'static`.  The native I2S drivers
     /// drive one sink: until the graph holding it is dropped, another fails
     /// with `Error::Busy`.
+    ///
+    /// Simulators allow one source and one sink on one graph. Duplicate
+    /// directions or requests from other graphs fail with `Error::Busy`.
+    /// Stopping retains ownership until the graph is dropped.
     ///
     /// Registration requires a pinned graph.
     /// ```compile_fail
@@ -427,7 +435,7 @@ impl Graph {
 
 impl Drop for Graph {
     fn drop(&mut self) {
-        // SAFETY: Deinit joins the device thread before storage is released.
+        // SAFETY: Deinit waits until the driver stops accessing graph storage.
         unsafe { bindings::ove_audio_graph_deinit(self.inner.get()) };
     }
 }

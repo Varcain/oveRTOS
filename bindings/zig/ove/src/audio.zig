@@ -102,6 +102,10 @@ pub const Graph = struct {
 
     /// Fails with `error.Busy` while another graph holds the native I2S sink
     /// (see `deviceSink`).
+    /// Simulators allow one source and one sink on one graph. Duplicate
+    /// directions or requests from other graphs fail with `error.Busy`.
+    /// Keep the graph address fixed and serialize control calls from
+    /// registration through deinit. Stopping retains ownership.
     pub fn deviceSource(
         self: *Graph,
         cfg: *const c.struct_ove_audio_device_cfg,
@@ -114,6 +118,10 @@ pub const Graph = struct {
 
     /// The native I2S drivers drive one sink: until the graph holding it is
     /// deinitialised, another fails with `error.Busy`.
+    /// Simulators allow one source and one sink on one graph. Duplicate
+    /// directions or requests from other graphs fail with `error.Busy`.
+    /// Keep the graph address fixed and serialize control calls from
+    /// registration through deinit. Stopping retains ownership.
     pub fn deviceSink(
         self: *Graph,
         cfg: *const c.struct_ove_audio_device_cfg,

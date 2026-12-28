@@ -250,6 +250,24 @@ target_include_directories(ove_test_sim_shm_backpressure PRIVATE
     ${cmocka_SOURCE_DIR}/include
 )
 target_link_libraries(ove_test_sim_shm_backpressure PRIVATE cmocka-static)
+# Exercise each simulator audio driver with the real graph and POSIX threads.
+foreach(driver IN ITEMS qemu sim)
+    set(target ove_test_${driver}_audio)
+    add_executable(${target} obs/test_sim_audio.c
+        ${OVE_ROOT}/backends/common/ove_audio_graph.c
+        ${POSIX_CORE_DIR}/posix_thread.c
+        ${POSIX_CORE_DIR}/posix_time.c
+        ${POSIX_CORE_DIR}/posix_irq.c)
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${POSIX_CORE_DIR}/include ${OVE_INCLUDE}
+        ${OVE_ROOT}/backends/common ${OVE_ROOT}/sim/include ${OVE_ROOT}/sim/src
+        ${cmocka_SOURCE_DIR}/include)
+    target_link_libraries(${target} PRIVATE cmocka-static pthread)
+endforeach()
+target_compile_definitions(ove_test_qemu_audio PRIVATE TEST_QEMU_AUDIO)
+target_include_directories(ove_test_qemu_audio PRIVATE ${OVE_ROOT}/boards/qemu-mps2-an500/src)
+target_sources(ove_test_sim_audio PRIVATE ${OVE_ROOT}/sim/hal/sim_audio.c
+    ${OVE_ROOT}/sim/src/ove_sim_registry.c)
 # Thread snapshots calculate CPU load from consecutive running-time samples.
 add_executable(ove_test_sim_debug_cpu obs/test_sim_debug_cpu.c)
 target_include_directories(ove_test_sim_debug_cpu PRIVATE
@@ -524,6 +542,9 @@ add_test(NAME ove_arm_backtrace COMMAND ove_test_arm_backtrace)
 add_test(NAME ove_systick_q32 COMMAND ove_test_systick_q32)
 add_test(NAME ove_state_track_read COMMAND ove_test_state_track_read)
 add_test(NAME ove_sim_shm_backpressure COMMAND ove_test_sim_shm_backpressure)
+add_test(NAME ove_qemu_audio COMMAND ove_test_qemu_audio)
+add_test(NAME ove_sim_audio COMMAND ove_test_sim_audio)
+set_tests_properties(ove_qemu_audio ove_sim_audio PROPERTIES TIMEOUT 15)
 add_test(NAME ove_sim_debug_cpu COMMAND ove_test_sim_debug_cpu)
 add_test(NAME ove_sim_profiler_refused COMMAND ove_test_sim_profiler_refused)
 add_test(NAME ove_sim_trace_refused COMMAND ove_test_sim_trace_refused)
