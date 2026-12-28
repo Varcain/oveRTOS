@@ -150,26 +150,55 @@ void SysTick_Handler(void)
 #endif
 }
 
-int main(void)
+extern void *__aeabi_read_tp(void);
+extern char __tls_base[];
+
+static void test_dormant_teardown(TaskHandle_t expected)
 {
+	void *boot_tp = __aeabi_read_tp();
 	ove_thread_t thread = NULL;
 	if (ove_thread_init(&thread, &pre_scheduler_thread_storage, "pre-sched",
 			    pre_scheduler_thread, NULL, OVE_PRIO_NORMAL,
 			    sizeof(pre_scheduler_thread_storage_stack),
 			    pre_scheduler_thread_storage_stack) != OVE_OK ||
-	    ove_thread_deinit(thread) != OVE_OK || pre_scheduler_thread_ran) {
+	    xTaskGetCurrentTaskHandle() != thread->task || ove_thread_deinit(thread) != OVE_OK ||
+	    xTaskGetCurrentTaskHandle() != expected || __aeabi_read_tp() != boot_tp ||
+	    pre_scheduler_thread_ran) {
 		printf("pre-scheduler thread teardown failed\n");
 		semihosting_exit(1);
 	}
+#ifdef OVE_HEAP_THREAD
+	if (ove_thread_create(&thread, "pre-heap", pre_scheduler_thread, NULL, OVE_PRIO_NORMAL,
+			      1024) != OVE_OK ||
+	    xTaskGetCurrentTaskHandle() != thread->task || ove_thread_destroy(thread) != OVE_OK ||
+	    xTaskGetCurrentTaskHandle() != expected || __aeabi_read_tp() != boot_tp ||
+	    pre_scheduler_thread_ran) {
+		printf("pre-scheduler heap thread teardown failed\n");
+		semihosting_exit(1);
+	}
+#endif
+}
+
+int main(void)
+{
+	test_dormant_teardown(NULL);
+	TaskHandle_t runner = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
 	static StaticTask_t runner_tcb;
 	static StackType_t runner_stack[RUNNER_STACK_DEPTH];
-	xTaskCreateStatic(test_runner_task, "tests", RUNNER_STACK_DEPTH, NULL, tskIDLE_PRIORITY + 1,
-			  runner_stack, &runner_tcb);
+	runner = xTaskCreateStatic(test_runner_task, "tests", RUNNER_STACK_DEPTH, NULL,
+				   tskIDLE_PRIORITY + 1, runner_stack, &runner_tcb);
 #else
 	xTaskCreate(test_runner_task, "tests", RUNNER_STACK_DEPTH, NULL, tskIDLE_PRIORITY + 1,
-		    NULL);
+		    &runner);
 #endif
+	if (!runner)
+		semihosting_exit(1);
+	/* Exercise both the reset context and an initialized startup TLS block. */
+	test_dormant_teardown(runner);
+	_init_tls(__tls_base);
+	_set_tls(__tls_base);
+	test_dormant_teardown(runner);
 	vTaskStartScheduler();
 	return 0;
 }

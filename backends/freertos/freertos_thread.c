@@ -140,10 +140,23 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
  * read on the typical (worker-already-done) path. */
 static void wait_for_worker_exit(ove_thread_t handle)
 {
-	/* Before ove_run(), the worker cannot have entered and no task can receive
-	 * its exit notification.  The caller may safely delete that dormant task. */
-	if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
+	if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
+		/* Before startup vTaskDelete leaves the selected TCB unchanged.
+		 * Suspend it first so FreeRTOS selects another task or clears it. */
+		if (xTaskGetCurrentTaskHandle() == handle->task) {
+#if configUSE_PICOLIBC_TLS
+			/* Reselection installs the survivor's TLS. Preserve the raw
+			 * Cortex-M thread pointer, which can still be NULL at boot. */
+			extern void *__tls[];
+			void *boot_tp = __tls[0];
+#endif
+			vTaskSuspend(handle->task);
+#if configUSE_PICOLIBC_TLS
+			__tls[0] = boot_tp;
+#endif
+		}
 		return;
+	}
 	handle->destroyer = xTaskGetCurrentTaskHandle();
 	OVE_DMB();
 	if (handle->exited) {

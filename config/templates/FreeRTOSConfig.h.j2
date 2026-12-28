@@ -284,8 +284,13 @@ extern void ove_backend_trace_task_deleted(uintptr_t task_tag, uintptr_t task);
 /* In tasks.c, pxCurrentTCB is set before scheduler startup and holds the
  * outgoing or newly selected task during a switch. Read its tag directly
  * to avoid MPU API wrappers in PendSV. */
+/* Suspending the selected task before startup can reselect a dormant task. */
 #define traceTASK_SWITCHED_IN() \
-	ove_backend_trace_task_switched_in((uintptr_t)pxCurrentTCB->pxTaskTag, (uintptr_t)pxCurrentTCB)
+	do { \
+		if (xSchedulerRunning != pdFALSE) \
+			ove_backend_trace_task_switched_in((uintptr_t)pxCurrentTCB->pxTaskTag, \
+							   (uintptr_t)pxCurrentTCB); \
+	} while (0)
 #define traceTASK_SWITCHED_OUT() \
 	ove_backend_trace_task_switched_out((uintptr_t)pxCurrentTCB->pxTaskTag, (uintptr_t)pxCurrentTCB)
 /* Running task is about to block (task context, before the yield). */
