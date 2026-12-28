@@ -52,7 +52,7 @@ tools:
   buildroot:
     url: "https://github.com/Varcain/buildroot.git"
     branch: "lxp"
-    version: "0c45f7c395e3ed60762dbc2341048488c9fc14f5"
+    version: "00c4c4d2b0f46b4c9bf719b4b574e466f8a997c5"
 
 rtos:
   freertos:
@@ -124,4 +124,4 @@ libraries:
   lxp:
     url: "https://github.com/Varcain/lxp.git"
     branch: "main"
-    version: "5b39e276f96799443ce9465aca482f6c8708cc11"
+    version: "3a959034bfa6880f38747b623c82e7a85ad119b4"

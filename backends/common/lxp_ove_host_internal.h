@@ -32,7 +32,7 @@ typedef struct OVE_LXP_HOST_MAY_ALIAS_ ove_lxp_host_impl {
 
 #undef OVE_LXP_HOST_MAY_ALIAS_
 
-_Static_assert(sizeof(lxp_file_t) == 4u * sizeof(uintptr_t),
+_Static_assert(sizeof(lxp_file_t) == 4u * sizeof(uintptr_t) + 2u * sizeof(uint32_t),
 	       "update the OVE LXP rootfs-entry storage ABI");
 _Static_assert(LXP_HOST_STORAGE_WORDS == 72u, "update the OVE LXP host storage ABI");
 _Static_assert(sizeof(ove_lxp_host_impl_t) == OVE_LXP_HOST_STORAGE_SIZE,

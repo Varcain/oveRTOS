@@ -54,12 +54,13 @@ typedef struct ove_lxp_host_config {
 } ove_lxp_host_config_t;
 
 /* Keep this caller-owned object exactly sized without exposing canonical LXP
- * types. One rootfs entry occupies four pointer-width words on the supported
- * ABIs, and the LXP host reserves LXP_HOST_STORAGE_WORDS of them; private
- * compile-time assertions fail if either storage ABI changes. */
+ * types. Each rootfs entry occupies four pointer-width words plus a 32-bit
+ * UID and a 32-bit GID on supported ABIs. The LXP core reserves
+ * LXP_HOST_STORAGE_WORDS pointer-width words. Private assertions check both sizes. */
 #define OVE_LXP_ALIGN_UP_(value, alignment) \
 	(((value) + (alignment) - 1u) / (alignment) * (alignment))
-#define OVE_LXP_ROOTFS_STORAGE_BYTES_ (OVE_LXP_ROOTFS_FILE_CAPACITY * 4u * sizeof(uintptr_t))
+#define OVE_LXP_ROOTFS_STORAGE_BYTES_ \
+	(OVE_LXP_ROOTFS_FILE_CAPACITY * (4u * sizeof(uintptr_t) + 2u * sizeof(uint32_t)))
 #define OVE_LXP_CORE_STORAGE_BYTES_ (72u * sizeof(uintptr_t))
 #define OVE_LXP_CORE_OFFSET_                                                            \
 	OVE_LXP_ALIGN_UP_(OVE_LXP_ROOTFS_STORAGE_BYTES_ + OVE_LXP_ROOTFS_NAME_CAPACITY, \
@@ -81,6 +82,9 @@ enum {
 #undef OVE_LXP_ALIGN_UP_
 
 /** Opaque oveRTOS-owned rootfs workspace, native resources, and LXP host.
+ *
+ * When the storage layout changes, rebuild the adapter and all callers that
+ * allocate this object with matching headers and configuration.
  *
  * The pointer-width member supplies the alignment required by the private
  * representation. Runtime reset deliberately does not clear the large rootfs
