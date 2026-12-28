@@ -232,6 +232,14 @@ CONFIG_NET_LOOPBACK=y
 CONFIG_NET_STATISTICS=y
 CONFIG_NET_ETH_PKTSIZE=1518
 CONFIG_IOB_BUFSIZE={{ config.get("CONFIG_OVE_NUTTX_IOB_BUFSIZE", 196) }}
+{% if config.get("CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD") == True and config.get("CONFIG_OVE_BOARD_STM32F746G_DISCO") == True and config.get("CONFIG_OVE_ZERO_HEAP") != True %}
+# ── Hard-float SRAM reclaim (STM32F746) ──
+# CONFIG_ARCH_FPU adds the per-task FPU register context (s0-s31 + FPSCR) across the run-loop's
+# parked-context + signal-save arrays, which pushes .bss past the already-tight SRAM1. Reclaim it
+# from the network IOB pool: 12 instead of NuttX's 36 frame-sized (1534-byte) buffers, ~18 KB
+# instead of ~54 KB. Zero-heap builds size the pool with CONFIG_OVE_NUTTX_IOB_NBUFFERS instead.
+CONFIG_IOB_NBUFFERS=12
+{% endif %}
 CONFIG_NETDB_DNSCLIENT=y
 CONFIG_NETDB_DNSCLIENT_NAMESIZE=64
 CONFIG_NETDB_DNSSERVER_IPv4=y
@@ -254,13 +262,4 @@ CONFIG_NETDEV_LPWORK_THREAD=y
 {% if config.get("CONFIG_OVE_LVGL") == True %}
 # LVGL — built externally from dl/lvgl; config via board lv_conf.h.
 # NuttX no longer builds LVGL itself (CONFIG_GRAPHICS_LVGL removed).
-{% endif %}
-
-{% if config.get("CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD") == True and config.get("CONFIG_OVE_BOARD_STM32F746G_DISCO") == True and config.get("CONFIG_OVE_ZERO_HEAP") != True %}
-# ── Hard-float SRAM reclaim (STM32F746) ──
-# CONFIG_ARCH_FPU adds the per-task FPU register context (s0-s31 + FPSCR) across the run-loop's
-# parked-context + signal-save arrays, which pushes .bss past the already-tight SRAM1. Reclaim it
-# from the network IOB pool: 12 instead of NuttX's 36 frame-sized (1534-byte) buffers, ~18 KB
-# instead of ~54 KB. Zero-heap builds size the pool with CONFIG_OVE_NUTTX_IOB_NBUFFERS instead.
-CONFIG_IOB_NBUFFERS=12
 {% endif %}

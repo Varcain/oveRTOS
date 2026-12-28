@@ -243,12 +243,12 @@ class ConsoleTest(unittest.TestCase):
         self.assertIn("CONFIG_USART1_RXBUFSIZE=1024\n", text)
 
 
-def _render_nuttx_defconfig(board):
+def _render_nuttx_defconfig(board, config=None):
     from jinja2 import Environment, FileSystemLoader
 
     env = Environment(loader=FileSystemLoader(os.path.join(TREE, "config", "templates")),
                       trim_blocks=True, lstrip_blocks=True)
-    env.globals.update(config={}, get_bool=lambda k, d=False: d,
+    env.globals.update(config=config or {}, get_bool=lambda k, d=False: d,
                        get_int=lambda k, d=0: d, get_str=lambda k, d="": d, board=board)
     return env.get_template("nuttx_defconfig.j2").render()
 
@@ -257,6 +257,19 @@ DISPLAY = {"width": 480, "height": 272, "color_format": "RGB565"}
 
 
 class MemoryTest(unittest.TestCase):
+    def test_f746_hard_float_iob_pool(self):
+        config = {"CONFIG_OVE_BOARD_STM32F746G_DISCO": True,
+                  "CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD": True}
+        self.assertNotIn("CONFIG_IOB_NBUFFERS=", _render_nuttx_defconfig({}, config))
+
+        config["CONFIG_OVE_NET"] = True
+        self.assertIn("CONFIG_IOB_NBUFFERS=12\n", _render_nuttx_defconfig({}, config))
+
+        config.update(CONFIG_OVE_ZERO_HEAP=True, CONFIG_OVE_NUTTX_IOB_NBUFFERS=16)
+        text = _render_nuttx_defconfig({}, config)
+        self.assertIn("CONFIG_IOB_NBUFFERS=16\n", text)
+        self.assertNotIn("CONFIG_IOB_NBUFFERS=12\n", text)
+
     def test_board_desc_places_flash_and_ram(self):
         from ove.configure.board_desc import _generate_board_desc_header
 
