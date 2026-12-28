@@ -1953,6 +1953,20 @@ fn testWorkqueueRaiiDrop() !void {
     }
 }
 
+fn testSpiTransferRxCapacity() !void {
+    const tx = [_]u8{ 1, 2 };
+    var rx: [3]u8 = undefined;
+
+    try expectErrorIs(ove.spi.transfer(null, null, &tx, rx[0..1], 0), error.InvalidParam);
+    try expectErrorIs(ove.spi.transfer(null, null, &tx, rx[0..0], 0), error.InvalidParam);
+
+    // SPI is disabled here, so forwarded calls reach the NotSupported stub.
+    try expectErrorIs(ove.spi.transfer(null, null, &tx, rx[0..2], 0), error.NotSupported);
+    try expectErrorIs(ove.spi.transfer(null, null, &tx, &rx, 0), error.NotSupported);
+    try expectErrorIs(ove.spi.transfer(null, null, &tx, null, 0), error.NotSupported);
+    try expectErrorIs(ove.spi.transfer(null, null, null, &rx, 0), error.NotSupported);
+}
+
 // ---------------------------------------------------------------------------
 // Errors — property-randomized tests of error.zig mapping logic
 // ---------------------------------------------------------------------------
@@ -2341,6 +2355,10 @@ pub fn main() void {
         .{ .name = "is_pending", .func = testWorkIsPending },
         .{ .name = "raii_drop", .func = testWorkqueueRaiiDrop },
         .{ .name = "context_per_item", .func = testWorkContextPerItem },
+    });
+
+    runSuite("SPI", &.{
+        .{ .name = "transfer_rx_capacity", .func = testSpiTransferRxCapacity },
     });
 
     runSuite("Errors", &.{

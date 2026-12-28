@@ -30,9 +30,14 @@ const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
 
-/// Full-duplex SPI transfer. Pass null for tx or rx for half-duplex.
+/// Full-duplex transfers use tx.len bytes. A shorter rx returns
+/// error.InvalidParam. A longer rx keeps its unused tail unchanged.
+/// Pass null for either slice to transfer the other slice alone.
 pub fn transfer(spi: c.ove_spi_t, cs: ?*const c.ove_spi_cs, tx: ?[]const u8, rx: ?[]u8, timeout_ns: u64) Error!void {
     const len = if (tx) |t| t.len else if (rx) |r| r.len else 0;
+    if (rx) |r| {
+        if (r.len < len) return error.InvalidParam;
+    }
     const tx_ptr = if (tx) |t| t.ptr else null;
     const rx_ptr = if (rx) |r| r.ptr else null;
     try err.fromCode(c.ove_spi_transfer(spi, cs, tx_ptr, rx_ptr, len, timeout_ns));

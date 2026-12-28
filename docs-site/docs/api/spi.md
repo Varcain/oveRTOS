@@ -125,6 +125,14 @@ if (ove_spi_transfer_seq(spi, &cs, xfers, 2, OVE_WAIT_FOREVER) == OVE_OK) {
 }
 ```
 
+## Zig synchronous transfers
+
+With both slices present, `ove.spi.transfer` transfers `tx.len` bytes. If
+`rx.len < tx.len`, it returns `error.InvalidParam` before calling C. A longer
+RX slice receives data only in its first `tx.len` bytes. Pass `null` for TX
+or RX to transfer the full length of the other slice. An empty slice still
+counts as present. Zero-length transfers follow the native API rules.
+
 ## Rust synchronous ownership and transfers
 
 `Spi` owns an 8-bit controller and `Spi16` owns a 16-bit controller. In heap
@@ -171,8 +179,7 @@ be migrated to the public typed descriptions.
 These are blocking thread-context operations. Reserve the physical bus against
 other handles and native/async users externally. Hardware CS, filler and timeout
 limits remain as described above. STM32 currently uses a fixed prescaler;
-NuttX does not apply the requested bit order. Zig slice adaptation remains
-separate work.
+NuttX does not apply the requested bit order.
 
 ### Asynchronous Rust
 
