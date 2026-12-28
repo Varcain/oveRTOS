@@ -169,6 +169,17 @@ target_link_options(context_timer PRIVATE -Wl,--wrap=posix_irq_enter_isr
     -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join)
 instrument(context_timer)
 file(WRITE "${CMAKE_BINARY_DIR}/ove_config.h" "${config}")
+add_executable(posix_join posix_join.c "${OVE_POSIX_IRQ_SOURCE}")
+target_compile_definitions(posix_join PRIVATE _GNU_SOURCE)
+target_include_directories(posix_join PRIVATE "${CMAKE_BINARY_DIR}"
+    "${OVE_ROOT}/include" "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
+target_link_libraries(posix_join PRIVATE pthread)
+instrument(posix_join)
+set(cases_posix_join deinit)
+if(NOT OVE_ZERO_HEAP)
+    list(APPEND cases_posix_join destroy)
+endif()
+
 add_executable(outcome_posix "${OVE_CONDVAR_OUTCOME_SOURCE}")
 target_compile_definitions(outcome_posix PRIVATE _GNU_SOURCE
     OVE_SYNC_BACKEND_SOURCE="${OVE_POSIX_SYNC_SOURCE}")

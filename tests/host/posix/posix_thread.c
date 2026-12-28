@@ -274,13 +274,24 @@ int ove_thread_deinit(ove_thread_t handle)
 		return ret;
 
 	struct ove_thread *t = handle;
-	if (__atomic_load_n(&t->started, __ATOMIC_ACQUIRE)) {
-		if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == OVE_THREAD_STATE_SUSPENDED) {
-			SET_STATE(t, OVE_THREAD_STATE_READY);
-			sem_post(&t->suspend_sem);
-		}
-		pthread_join(t->tid, NULL);
+	/* A worker can run before its creator publishes tid and started. */
+	if (t == tls_current)
+		return OVE_ERR_WOULD_BLOCK;
+	if (!__atomic_load_n(&t->started, __ATOMIC_ACQUIRE))
+		return OVE_ERR_BUSY;
+
+	if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == OVE_THREAD_STATE_SUSPENDED) {
+		SET_STATE(t, OVE_THREAD_STATE_READY);
+		sem_post(&t->suspend_sem);
 	}
+	ret = pthread_join(t->tid, NULL);
+	if (ret == EDEADLK)
+		return OVE_ERR_WOULD_BLOCK;
+	if (ret == ESRCH)
+		return OVE_ERR_BAD_HANDLE;
+	if (ret)
+		return ove_errno_to_ove(ret);
+
 	_unregister_thread(t);
 	sem_destroy(&t->suspend_sem);
 	free(t->stack_base);
@@ -342,26 +353,10 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 #ifndef CONFIG_OVE_ZERO_HEAP
 int ove_thread_destroy(ove_thread_t handle)
 {
-	OVE_RETURN_IF_ISR(OVE_ERR_WOULD_BLOCK);
-	int ret = ove_check_param(handle);
-	if (ret)
-		return ret;
-
-	struct ove_thread *t = handle;
-	if (__atomic_load_n(&t->started, __ATOMIC_ACQUIRE)) {
-		/* Resume if suspended so it can finish */
-		if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == OVE_THREAD_STATE_SUSPENDED) {
-			SET_STATE(t, OVE_THREAD_STATE_READY);
-			sem_post(&t->suspend_sem);
-		}
-		pthread_join(t->tid, NULL);
-	}
-	_unregister_thread(t);
-	sem_destroy(&t->suspend_sem);
-	free(t->stack_base);
-	t->stack_base = NULL;
-	OVE_BACKEND_FREE(t);
-	return OVE_OK;
+	int ret = ove_thread_deinit(handle);
+	if (ret == OVE_OK)
+		OVE_BACKEND_FREE(handle);
+	return ret;
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
