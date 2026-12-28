@@ -112,6 +112,14 @@ foreach(platform freertos zephyr zephyr_core nuttx)
             "${CMAKE_BINARY_DIR}/sdk" "${OVE_ROOT}/include"
             "${OVE_ROOT}/backends/freertos/include" "${OVE_ROOT}/backends/common")
         instrument(contracts_freertos_event)
+        add_executable(contracts_freertos_timer freertos_timer.c)
+        target_compile_definitions(contracts_freertos_timer PRIVATE NDEBUG=1 CONFIG_OVE_TIMER=1
+            OVE_TIMER_BACKEND_SOURCE="${OVE_ROOT}/backends/freertos/freertos_timer.c")
+        target_include_directories(contracts_freertos_timer PRIVATE
+            "${CMAKE_BINARY_DIR}/freertos" "${CMAKE_CURRENT_SOURCE_DIR}/sdk/freertos"
+            "${CMAKE_BINARY_DIR}/sdk" "${OVE_ROOT}/include"
+            "${OVE_ROOT}/backends/freertos/include" "${OVE_ROOT}/backends/common")
+        instrument(contracts_freertos_timer)
     endif()
 endforeach()
 
@@ -246,6 +254,7 @@ set(cases_contracts_cpp_release mutex_init recursive_init sem_init event_init co
     mutex_lock recursive_lock sem_acquire event_wait)
 set(cases_contracts_cpp_hook ${cases_contracts_cpp_release})
 set(cases_contracts_freertos mutex_init recursive_init sem_init count_zero count_order controls)
+set(cases_contracts_freertos_timer rearm interrupted reuse legacy give_fail delete_fail pend_fail)
 set(cases_contracts_freertos_event task_latch task_timeout isr_task_latch isr_task_timeout
     isr_true_latch isr_true_timeout isr_masked_latch isr_masked_timeout no_waiter controls)
 set(cases_contracts_zephyr ${native_constructors} count_zero count_order ${native_errors} controls)
@@ -273,5 +282,8 @@ foreach(binary IN LISTS binaries)
     endforeach()
 endforeach()
 set_tests_properties(context_timer.controls PROPERTIES ENVIRONMENT LD_BIND_NOW=1)
+foreach(case IN LISTS cases_contracts_freertos_timer)
+    set_tests_properties(contracts_freertos_timer.${case} PROPERTIES TIMEOUT 5)
+endforeach()
 set_tests_properties(posix_suspend.resume posix_suspend.teardown posix_suspend.live
     PROPERTIES TIMEOUT 5)

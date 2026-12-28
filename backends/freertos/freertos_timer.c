@@ -7,8 +7,10 @@
  */
 
 #include "ove/timer.h"
+#include "ove/irq.h"
 #include "ove/storage.h"
 #include "FreeRTOS.h"
+#include "task.h"
 #include "timers.h"
 #include "semphr.h"
 static void freertos_timer_callback(TimerHandle_t xTimer)
@@ -17,13 +19,6 @@ static void freertos_timer_callback(TimerHandle_t xTimer)
 	if (ctx != NULL && ctx->callback != NULL) {
 		ctx->callback(ctx, ctx->user_data);
 	}
-}
-
-/* Pended onto the timer daemon by teardown; gives the drain semaphore. */
-static void freertos_timer_drain_done(void *param1, uint32_t param2)
-{
-	(void)param2;
-	xSemaphoreGive((SemaphoreHandle_t)param1);
 }
 
 /* ─── _init / _deinit ────────────────────────────────────────────────── */
@@ -80,30 +75,74 @@ int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_time
 	return OVE_OK;
 }
 
-void ove_timer_deinit(ove_timer_t timer)
+struct timer_drain {
+	ove_timer_t timer;
+	SemaphoreHandle_t done;
+};
+
+static void freertos_timer_drain_done(void *arg, uint32_t unused)
+{
+	(void)unused;
+	if (xSemaphoreGive((SemaphoreHandle_t)arg) != pdTRUE) {
+		__builtin_trap();
+	}
+}
+
+static void freertos_timer_disarm(void *arg, uint32_t unused)
+{
+	struct timer_drain *drain = arg;
+	drain->timer->callback = NULL;
+	/* The waiter may preempt the daemon as soon as the give succeeds. */
+	freertos_timer_drain_done(drain->done, unused);
+}
+
+static void wait_for_drain(SemaphoreHandle_t done)
+{
+	/* A failed wait cannot revoke the daemon's borrowed stack storage. */
+	while (xSemaphoreTake(done, portMAX_DELAY) != pdTRUE) {
+	}
+}
+
+static int timer_deinit_checked(ove_timer_t timer)
 {
 	if (timer == NULL) {
-		return;
+		return OVE_ERR_INVALID_PARAM;
 	}
-
-	/* xTimerDelete only queues a delete command — the timer daemon may be
-	 * mid-callback (pvTimerGetTimerID -> ctx) or have yet to process the
-	 * delete, so freeing the wrapper (which embeds static_timer) here would
-	 * be a use-after-free.  Pend a give onto the daemon after the delete:
-	 * the daemon runs the callback, the delete, and this give serially on
-	 * one task, so taking the semaphore means the timer has fully drained
-	 * and the storage is safe to reuse/free.
-	 *
-	 * Must not be called from the timer's own callback (i.e. the daemon
-	 * task) — that would self-deadlock, same constraint as join-from-self. */
-	xTimerDelete(timer->handle, portMAX_DELAY);
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    xTaskGetCurrentTaskHandle() == xTimerGetTimerDaemonTaskHandle()) {
+		return OVE_ERR_BUSY;
+	}
 
 	StaticSemaphore_t sem_buf;
 	SemaphoreHandle_t done = xSemaphoreCreateBinaryStatic(&sem_buf);
-	if (done != NULL &&
-	    xTimerPendFunctionCall(freertos_timer_drain_done, done, 0, portMAX_DELAY) == pdPASS) {
-		xSemaphoreTake(done, portMAX_DELAY);
+	if (done == NULL) {
+		return OVE_ERR_BUSY;
+	}
+
+	/* Suppress dispatch on the daemon itself. Any running callback will
+	 * have queued its last stop or rearm before we enqueue the delete. */
+	struct timer_drain drain = {.timer = timer, .done = done};
+	if (xTimerPendFunctionCall(freertos_timer_disarm, &drain, 0, portMAX_DELAY) != pdPASS) {
 		vSemaphoreDelete(done);
+		return OVE_ERR_BUSY;
+	}
+	wait_for_drain(done);
+
+	/* After suppression we cannot offer a retry. The second acknowledgement
+	 * proves the daemon processed the delete and all earlier commands. */
+	if (xTimerDelete(timer->handle, portMAX_DELAY) != pdPASS ||
+	    xTimerPendFunctionCall(freertos_timer_drain_done, done, 0, portMAX_DELAY) != pdPASS) {
+		__builtin_trap();
+	}
+	wait_for_drain(done);
+	vSemaphoreDelete(done);
+	return OVE_OK;
+}
+
+void ove_timer_deinit(ove_timer_t timer)
+{
+	if (timer != NULL && timer_deinit_checked(timer) != OVE_OK) {
+		__builtin_trap();
 	}
 }
 
