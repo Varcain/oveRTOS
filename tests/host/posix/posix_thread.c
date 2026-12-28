@@ -6,6 +6,9 @@
  * This file is part of oveRTOS.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "ove/ove.h"
 #include "ove_stack_validate.h"
 #include "ove_backend_common.h"
@@ -17,7 +20,7 @@
 #include <unistd.h>
 #include <sched.h>
 #include <signal.h>
-#include <semaphore.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -42,9 +45,8 @@ uint64_t ove_state_stats_now_us(void)
  * across all C11/C++11 compilers without dragging in <stdatomic.h>.
  *
  * The trace-emit `from` value uses a relaxed load: it is read by the
- * writing thread itself (this macro runs on the worker for state
- * transitions and on the controller for SUSPENDED/READY toggles), so no
- * cross-thread happens-before is needed for the snapshot.
+ * writing thread itself, so no cross-thread happens-before is needed
+ * for the snapshot.
  */
 #define SET_STATE(t, s)                                                                    \
 	do {                                                                               \
@@ -154,36 +156,94 @@ static void _unregister_thread(struct ove_thread *t)
 	pthread_mutex_unlock(&thread_list_lock);
 }
 
+enum { IDLE, REQUESTED, PARKED, WAKING, CLOSED };
+
+_Static_assert(__atomic_always_lock_free(sizeof(int), 0), "signal-safe suspend state");
+_Static_assert(__atomic_always_lock_free(sizeof(struct ove_thread *), 0),
+	       "signal-safe worker pointer");
+
+/* Each successful claim consumes exactly one byte, even if a new request
+ * arrives before the previous read returns. A cancelled request consumes
+ * nothing. Keep state tracking and trace callbacks out of signal context. */
+static void park_if_requested(struct ove_thread *t)
+{
+	int expected = REQUESTED;
+	if (__atomic_compare_exchange_n(&t->suspend_state, &expected, PARKED, false,
+					__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		char byte;
+		while (read(t->wake_pipe[0], &byte, 1) < 0 && errno == EINTR) {
+		}
+	}
+}
+
 static void sigusr1_handler(int sig)
 {
 	(void)sig;
-	struct ove_thread *t = tls_current;
-	if (t) {
-		SET_STATE(t, OVE_THREAD_STATE_SUSPENDED);
-		/* Block until resumed via sem_post — acquire-load pairs with
-		 * SET_STATE's release-store so the resumer's READY transition
-		 * is visible to the suspended thread on wake. */
-		while (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == OVE_THREAD_STATE_SUSPENDED) {
-			sem_wait(&t->suspend_sem);
+	int saved = errno;
+	struct ove_thread *t = __atomic_load_n(&tls_current, __ATOMIC_ACQUIRE);
+	if (t)
+		park_if_requested(t);
+	errno = saved;
+}
+
+static pthread_once_t suspend_once = PTHREAD_ONCE_INIT;
+static int suspend_error;
+
+static void install_suspend_handler(void)
+{
+	struct sigaction sa = {.sa_handler = sigusr1_handler};
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGUSR1, &sa, NULL) < 0)
+		suspend_error = errno;
+}
+
+static void close_wake_pipe(struct ove_thread *t)
+{
+	close(t->wake_pipe[0]);
+	close(t->wake_pipe[1]);
+}
+
+static int cancel_suspend(struct ove_thread *t, int next)
+{
+	int state = __atomic_load_n(&t->suspend_state, __ATOMIC_ACQUIRE);
+	while (state != CLOSED) {
+		if (state == WAKING)
+			return OVE_ERR_BUSY;
+		int desired = state == PARKED ? WAKING : next;
+		if (!__atomic_compare_exchange_n(&t->suspend_state, &state, desired, false,
+						 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			continue;
+		if (state != PARKED)
+			break;
+
+		/* The handler cannot run the tracker. Keep the interrupted
+		 * interval out of subsequent snapshots even after resume. */
+		__atomic_store_n(&t->state_times_invalid, 1, __ATOMIC_RELEASE);
+		ssize_t n;
+		do {
+			n = write(t->wake_pipe[1], "", 1);
+		} while (n < 0 && errno == EINTR);
+		if (n != 1) {
+			__atomic_store_n(&t->suspend_state, PARKED, __ATOMIC_RELEASE);
+			return n < 0 ? ove_errno_to_ove(errno) : OVE_ERR_IO;
 		}
+		/* The woken worker may already have published CLOSED. */
+		__atomic_compare_exchange_n(&t->suspend_state, &desired, next, false,
+					    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		break;
 	}
+	return OVE_OK;
 }
 
 static void *thread_wrapper(void *arg)
 {
 	struct ove_thread *t = arg;
-	tls_current = t;
-
-	/* Install signal handler for suspend */
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = sigusr1_handler;
-	sa.sa_flags = 0;
-	sigemptyset(&sa.sa_mask);
-	sigaction(SIGUSR1, &sa, NULL);
-
+	__atomic_store_n(&tls_current, t, __ATOMIC_RELEASE);
 	SET_STATE(t, OVE_THREAD_STATE_RUNNING);
+	/* SIGUSR1 may already have arrived before TLS was published. */
+	park_if_requested(t);
 	t->entry(t->arg);
+	__atomic_store_n(&t->suspend_state, CLOSED, __ATOMIC_RELEASE);
 	/* A foreign thread cannot scan a live pthread stack without racing its
 	 * ordinary stack writes. Capture the final high-water mark on the owner,
 	 * then publish both the snapshot and all preceding writes by releasing the
@@ -226,7 +286,15 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	ove_state_track_init(&t->st, OVE_THREAD_STATE_READY);
 	t->name = name;
 	t->priority = (uint8_t)priority;
-	sem_init(&t->suspend_sem, 0, 0);
+	pthread_once(&suspend_once, install_suspend_handler);
+	if (suspend_error)
+		return ove_errno_to_ove(suspend_error);
+#ifdef __linux__
+	if (pipe2(t->wake_pipe, O_CLOEXEC) < 0)
+#else
+	if (pipe(t->wake_pipe) < 0)
+#endif
+		return ove_errno_to_ove(errno);
 
 	/* Allocate and paint stack for coloration-based HWM tracking.
 	 * In zero-heap mode aligned_alloc is forbidden; pthread allocates
@@ -247,7 +315,7 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 
 	if (pthread_create(&t->tid, &attr, thread_wrapper, t) != 0) {
 		pthread_attr_destroy(&attr);
-		sem_destroy(&t->suspend_sem);
+		close_wake_pipe(t);
 		free(t->stack_base);
 		t->stack_base = NULL;
 		return OVE_ERR_NO_MEMORY;
@@ -278,10 +346,9 @@ int ove_thread_deinit(ove_thread_t handle)
 	if (!__atomic_load_n(&t->started, __ATOMIC_ACQUIRE))
 		return OVE_ERR_BUSY;
 
-	if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == OVE_THREAD_STATE_SUSPENDED) {
-		SET_STATE(t, OVE_THREAD_STATE_READY);
-		sem_post(&t->suspend_sem);
-	}
+	ret = cancel_suspend(t, CLOSED);
+	if (ret)
+		return ret;
 	ret = pthread_join(t->tid, NULL);
 	if (ret == EDEADLK)
 		return OVE_ERR_WOULD_BLOCK;
@@ -291,7 +358,7 @@ int ove_thread_deinit(ove_thread_t handle)
 		return ove_errno_to_ove(ret);
 
 	_unregister_thread(t);
-	sem_destroy(&t->suspend_sem);
+	close_wake_pipe(t);
 	free(t->stack_base);
 	t->stack_base = NULL;
 	return OVE_OK;
@@ -311,41 +378,10 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 	if (!t) {
 		return OVE_ERR_NO_MEMORY;
 	}
-	memset(t, 0, sizeof(*t));
-	t->generation = ove_thread_next_generation(&g_thread_generation);
-
-	t->entry = entry;
-	t->arg = arg;
-	SET_STATE(t, OVE_THREAD_STATE_READY);
-	ove_state_track_init(&t->st, OVE_THREAD_STATE_READY);
-	t->name = name;
-	t->priority = (uint8_t)priority;
-	sem_init(&t->suspend_sem, 0, 0);
-
-	size_t actual_sz = 0;
-	t->stack_base = _alloc_painted_stack(stack_size, &actual_sz);
-	t->stack_size = actual_sz;
-
-	pthread_attr_t attr;
-	pthread_attr_init(&attr);
-	if (t->stack_base)
-		pthread_attr_setstack(&attr, t->stack_base, actual_sz);
-
-	if (pthread_create(&t->tid, &attr, thread_wrapper, t) != 0) {
-		pthread_attr_destroy(&attr);
-		sem_destroy(&t->suspend_sem);
-		free(t->stack_base);
-		t->stack_base = NULL;
+	int ret = ove_thread_init(handle, t, name, entry, arg, priority, stack_size, NULL);
+	if (ret)
 		OVE_BACKEND_FREE(t);
-		return OVE_ERR_NO_MEMORY;
-	}
-	pthread_attr_destroy(&attr);
-
-	__atomic_store_n(&t->started, 1, __ATOMIC_RELEASE);
-	_register_thread(t);
-
-	*handle = t;
-	return OVE_OK;
+	return ret;
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
@@ -443,7 +479,7 @@ size_t ove_backend_profiler_snapshot_running(pthread_t *out, size_t max)
 	     t = t->next) {
 		if (!__atomic_load_n(&t->started, __ATOMIC_ACQUIRE))
 			continue;
-		int s = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+		int s = ove_thread_get_state(t);
 		if (s != OVE_THREAD_STATE_RUNNING && s != OVE_THREAD_STATE_READY &&
 		    s != OVE_THREAD_STATE_BLOCKED)
 			continue;
@@ -465,7 +501,7 @@ void ove_backend_profiler_mark_sampled(void)
 int ove_backend_thread_current_state(void)
 {
 	struct ove_thread *t = tls_current;
-	return t ? __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) : OVE_THREAD_STATE_UNKNOWN;
+	return ove_thread_get_state(t);
 }
 #endif
 
@@ -506,27 +542,32 @@ int ove_thread_suspend(ove_thread_t handle)
 	struct ove_thread *t = handle;
 	if (!t)
 		return OVE_ERR_INVALID_PARAM;
-	/* The calling thread may suspend itself before its creator has stored
-	 * tid and started (it can run before pthread_create returns). */
-	if (t == tls_current) {
-		pthread_kill(pthread_self(), SIGUSR1);
-	} else if (__atomic_load_n(&t->started, __ATOMIC_ACQUIRE)) {
-		pthread_kill(t->tid, SIGUSR1);
-		posix_sleep_ns(1000000ULL); /* 1 ms for signal delivery */
+	bool self = t == tls_current;
+	if (!self && !__atomic_load_n(&t->started, __ATOMIC_ACQUIRE))
+		return OVE_ERR_BUSY;
+
+	int expected = IDLE;
+	if (!__atomic_compare_exchange_n(&t->suspend_state, &expected, REQUESTED, false,
+					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
+	    !(self && expected == REQUESTED))
+		return expected == WAKING ? OVE_ERR_BUSY : OVE_OK;
+
+	if (self) {
+		/* Self suspension works even with SIGUSR1 masked or before started. */
+		park_if_requested(t);
+	} else {
+		int ret = pthread_kill(t->tid, SIGUSR1);
+		if (ret) {
+			cancel_suspend(t, IDLE);
+			return ove_errno_to_ove(ret);
+		}
 	}
 	return OVE_OK;
 }
 
 int ove_thread_resume(ove_thread_t handle)
 {
-	struct ove_thread *t = handle;
-	if (!t)
-		return OVE_ERR_INVALID_PARAM;
-	if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == OVE_THREAD_STATE_SUSPENDED) {
-		SET_STATE(t, OVE_THREAD_STATE_READY);
-		sem_post(&t->suspend_sem);
-	}
-	return OVE_OK;
+	return handle ? cancel_suspend(handle, IDLE) : OVE_ERR_INVALID_PARAM;
 }
 
 void ove_thread_request_stop(ove_thread_t handle)
@@ -572,6 +613,9 @@ ove_thread_state_t ove_thread_get_state(ove_thread_t handle)
 {
 	struct ove_thread *t = handle;
 	if (t) {
+		int state = __atomic_load_n(&t->suspend_state, __ATOMIC_ACQUIRE);
+		if (state == PARKED || state == WAKING)
+			return OVE_THREAD_STATE_SUSPENDED;
 		return __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
 	}
 	return OVE_THREAD_STATE_UNKNOWN;
@@ -660,8 +704,7 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 		out[count].identity = (uintptr_t)t;
 		out[count].trace_id = (uintptr_t)t;
 		out[count].generation = t->generation;
-		ove_thread_state_t state =
-			(ove_thread_state_t)__atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+		ove_thread_state_t state = ove_thread_get_state(t);
 		out[count].state = state;
 		out[count].priority = t->priority;
 		out[count].native_priority = t->priority; /* the host records the ove priority */
@@ -677,14 +720,16 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 			out[count].valid_fields |= OVE_THREAD_INFO_VALID_STACK_SIZE;
 		if (t->cpu_pct_valid)
 			out[count].valid_fields |= OVE_THREAD_INFO_VALID_CPU_PERCENT;
-#ifdef CONFIG_OVE_THREAD_STATE_STATS
-		out[count].state_times.running_us = t->st.cumul_us[0];
-		out[count].state_times.ready_us = t->st.cumul_us[1];
-		out[count].state_times.blocked_us = t->st.cumul_us[2];
-		out[count].state_times.suspended_us = t->st.cumul_us[3];
-		out[count].valid_fields |= OVE_THREAD_INFO_VALID_STATE_TIMES;
-#else
 		memset(&out[count].state_times, 0, sizeof(out[count].state_times));
+#ifdef CONFIG_OVE_THREAD_STATE_STATS
+		if (state != OVE_THREAD_STATE_SUSPENDED &&
+		    !__atomic_load_n(&t->state_times_invalid, __ATOMIC_ACQUIRE)) {
+			out[count].state_times.running_us = t->st.cumul_us[0];
+			out[count].state_times.ready_us = t->st.cumul_us[1];
+			out[count].state_times.blocked_us = t->st.cumul_us[2];
+			out[count].state_times.suspended_us = t->st.cumul_us[3];
+			out[count].valid_fields |= OVE_THREAD_INFO_VALID_STATE_TIMES;
+		}
 #endif
 		count++;
 		t = t->next;

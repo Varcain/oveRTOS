@@ -216,6 +216,11 @@ FreeRTOS and the host test backend. Zephyr also allows calls from an
 ISR. On Zephyr SMP, an ISR suspending a thread running on another CPU may
 spin until the target halts.
 
+On the host test backend, external suspension is asynchronous. Resume or
+teardown can cancel a pending request before signal delivery. Both controls
+and teardown can return `OVE_ERR_BUSY` while a wake is in progress. A failed
+wake leaves the worker suspended so the caller can retry.
+
 NuttX returns `OVE_ERR_NOT_SUPPORTED` from both calls for a non-NULL handle.
 Its state queries and thread listings never report `SUSPENDED`.
 
@@ -324,8 +329,11 @@ still listed, with its running-time bit clear unless it has a state tracker
 (below).
 
 The flags are deliberately granular. With `CONFIG_OVE_THREAD_STATE_STATS`,
-FreeRTOS, NuttX, Zephyr and the heap-enabled host test backend report all four
-state buckets for live threads created through `ove_thread_*`. Kernel and other
+FreeRTOS, NuttX and Zephyr report all four state buckets for live threads
+created through `ove_thread_*`. The host test backend does too until a thread
+actually suspends. Signal handlers cannot update the tracker safely, so from
+that point the host clears all four flags and counters for that thread, even
+after resume. Its current state remains available. Kernel and other
 native threads have no state tracker: FreeRTOS, NuttX and Zephyr report only
 their cumulative running time, without pretending that `total - running` is
 exact blocked time, since that remainder can also include time spent ready or

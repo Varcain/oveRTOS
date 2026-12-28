@@ -625,8 +625,9 @@ template <size_t StackSize = 0> class Thread
 	/**
 	 * @brief Suspends execution of the thread.
 	 *
-	 * The thread will not be scheduled until `resume()` is called.
+	 * Host suspension requests for another thread are asynchronous.
 	 * See ove_thread_suspend() for backend-specific ISR rules.
+	 * The host returns Error::Busy during a wake.
 	 * NuttX never reports OVE_THREAD_STATE_SUSPENDED.
 	 * @return Success, Error::InvalidParam for an empty thread, or
 	 * Error::NotSupported on NuttX.
@@ -639,6 +640,7 @@ template <size_t StackSize = 0> class Thread
 	/**
 	 * @brief Resumes a previously suspended thread.
 	 * See ove_thread_resume() for backend-specific ISR rules.
+	 * The host returns Error::Busy during a wake.
 	 * @return Success, Error::InvalidParam for an empty thread, or
 	 * Error::NotSupported on NuttX.
 	 */
@@ -862,7 +864,8 @@ struct MemStats {
  * fields the substrate provides (identity, state, priority,
  * stack_used, stack_size, cpu_percent_x100, valid_fields, native_priority,
  * generation, trace_id, state_times, name). Default-initialise with
- * `ThreadInfo info{};` for zero-init.
+ * `ThreadInfo info{};` for zero-init. On the host, state times become
+ * unavailable when this thread first suspends and stay unavailable after resume.
  *
  * Previous versions of the binding defined a C++-only subset struct
  * here and did a per-field copy in @ref thread_list.  That added a

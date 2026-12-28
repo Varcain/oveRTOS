@@ -184,7 +184,7 @@ pub const OVE_SIZEOF_OVE_MUTEX_STORAGE: u32 = 40;
 pub const OVE_SIZEOF_OVE_QUEUE_STORAGE: u32 = 184;
 pub const OVE_SIZEOF_OVE_SEM_STORAGE: u32 = 48;
 pub const OVE_SIZEOF_OVE_STREAM_STORAGE: u32 = 200;
-pub const OVE_SIZEOF_OVE_THREAD_STORAGE: u32 = 152;
+pub const OVE_SIZEOF_OVE_THREAD_STORAGE: u32 = 128;
 pub const OVE_SIZEOF_OVE_TIMER_STORAGE: u32 = 144;
 pub const OVE_SIZEOF_OVE_WATCHDOG_STORAGE: u32 = 16;
 pub const OVE_SIZEOF_OVE_WORKQUEUE_STORAGE: u32 = 616;
@@ -773,11 +773,11 @@ const _: () = {
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_thread_storage_t {
-    pub _opaque: [u8; 152usize],
+    pub _opaque: [u8; 128usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ove_thread_storage_t"][core::mem::size_of::<ove_thread_storage_t>() - 152usize];
+    ["Size of ove_thread_storage_t"][core::mem::size_of::<ove_thread_storage_t>() - 128usize];
     ["Alignment of ove_thread_storage_t"][core::mem::align_of::<ove_thread_storage_t>() - 8usize];
     ["Offset of field: ove_thread_storage_t::_opaque"]
         [core::mem::offset_of!(ove_thread_storage_t, _opaque) - 0usize];
@@ -1090,11 +1090,11 @@ unsafe extern "C" {
     pub fn ove_thread_start_scheduler();
 }
 unsafe extern "C" {
-    #[doc = " @brief Suspend a thread, preventing it from being scheduled.\n\n The thread remains suspended until ove_thread_resume() is called.\n\n Call from thread context on FreeRTOS and the host test backend.\n Zephyr also allows calls from an ISR. On SMP, an ISR may spin until a\n target running on another CPU halts.\n\n NuttX returns OVE_ERR_NOT_SUPPORTED for a non-NULL handle and never\n reports OVE_THREAD_STATE_SUSPENDED.\n\n @param[in] handle  Thread to suspend.  May be the calling thread itself.\n @retval OVE_OK The request was handled.\n @retval OVE_ERR_INVALID_PARAM The handle is NULL.\n @retval OVE_ERR_NOT_SUPPORTED The backend does not support suspension.\n\n @see ove_thread_resume"]
+    #[doc = " @brief Suspend a thread, preventing it from being scheduled.\n\n The thread remains suspended until ove_thread_resume() is called.\n On the host test backend, external requests are asynchronous. Resume\n or teardown can cancel a request before signal delivery.\n\n Call from thread context on FreeRTOS and the host test backend.\n Zephyr also allows calls from an ISR. On SMP, an ISR may spin until a\n target running on another CPU halts.\n\n NuttX returns OVE_ERR_NOT_SUPPORTED for a non-NULL handle and never\n reports OVE_THREAD_STATE_SUSPENDED.\n\n @param[in] handle  Thread to suspend.  May be the calling thread itself.\n @retval OVE_OK The request was handled.\n @retval OVE_ERR_INVALID_PARAM The handle is NULL.\n @retval OVE_ERR_BUSY A host wake is still in progress.\n @retval OVE_ERR_NOT_SUPPORTED The backend does not support suspension.\n\n @see ove_thread_resume"]
     pub fn ove_thread_suspend(handle: ove_thread_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Resume a previously suspended thread.\n\n Call from thread context on FreeRTOS and the host test backend.\n Zephyr also allows calls from an ISR.\n\n NuttX returns OVE_ERR_NOT_SUPPORTED for a non-NULL handle.\n\n @param[in] handle  Thread to resume.  Must have been suspended with\n                    ove_thread_suspend().\n @retval OVE_OK The request was handled.\n @retval OVE_ERR_INVALID_PARAM The handle is NULL.\n @retval OVE_ERR_NOT_SUPPORTED The backend does not support suspension.\n\n @see ove_thread_suspend"]
+    #[doc = " @brief Resume a previously suspended thread.\n\n Call from thread context on FreeRTOS and the host test backend.\n Zephyr also allows calls from an ISR.\n\n NuttX returns OVE_ERR_NOT_SUPPORTED for a non-NULL handle.\n\n @param[in] handle  Thread to resume.  Must have been suspended with\n                    ove_thread_suspend().\n @retval OVE_OK The request was handled.\n @retval OVE_ERR_INVALID_PARAM The handle is NULL.\n @retval OVE_ERR_BUSY A host wake is still in progress.\n @retval OVE_ERR_NOT_SUPPORTED The backend does not support suspension.\n\n @see ove_thread_suspend"]
     pub fn ove_thread_resume(handle: ove_thread_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -1154,7 +1154,7 @@ unsafe extern "C" {
     #[doc = " @brief Query system heap statistics.\n\n @param[out] stats Caller-allocated structure to receive stats.\n @return OVE_OK on success, OVE_ERR_NOT_SUPPORTED if unavailable."]
     pub fn ove_sys_get_mem_stats(stats: *mut ove_mem_stats) -> core::ffi::c_int;
 }
-#[doc = " @brief Cumulative time per thread state (microseconds).\n\n Which fields are filled is reported by the OVE_THREAD_INFO_VALID_*_TIME\n flags: all four for threads tracked under CONFIG_OVE_THREAD_STATE_STATS,\n otherwise at most the kernel's running-time estimate."]
+#[doc = " @brief Cumulative time per thread state (microseconds).\n\n Which fields are filled is reported by the OVE_THREAD_INFO_VALID_*_TIME\n flags: all four for threads tracked under CONFIG_OVE_THREAD_STATE_STATS,\n otherwise at most the kernel's running-time estimate. The host test\n backend clears all four flags and counters from the first actual\n suspension through thread exit."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_thread_state_times {

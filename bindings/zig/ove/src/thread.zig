@@ -608,6 +608,8 @@ pub fn Thread(comptime stack_size: usize) type {
 
         /// Suspend this thread. Zephyr allows calls from an ISR. FreeRTOS and
         /// the host test backend require thread context.
+        /// On the host, external requests are asynchronous. Both controls
+        /// return `error.Busy` while a wake is in progress.
         /// NuttX never reports `State.suspended`.
         /// Returns `error.InvalidParam` for an empty thread or
         /// `error.NotSupported` on NuttX.
@@ -678,7 +680,8 @@ pub fn getMemStats() Error!MemStats {
 /// Raw numeric fields remain visible for FFI-oriented code. Prefer the helper
 /// methods for the name and optional metrics. Keeping this type layout-equal to
 /// the C record lets `threadList` use all caller-provided entries without a
-/// binding-owned temporary array or allocator.
+/// binding-owned temporary array or allocator. Host state times become
+/// unavailable when this thread first suspends and stay unavailable after resume.
 pub const ThreadInfo = extern struct {
     identity: usize,
     state: State,

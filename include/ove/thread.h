@@ -278,6 +278,8 @@ void ove_thread_start_scheduler(void);
  * @brief Suspend a thread, preventing it from being scheduled.
  *
  * The thread remains suspended until ove_thread_resume() is called.
+ * On the host test backend, external requests are asynchronous. Resume
+ * or teardown can cancel a request before signal delivery.
  *
  * Call from thread context on FreeRTOS and the host test backend.
  * Zephyr also allows calls from an ISR. On SMP, an ISR may spin until a
@@ -289,6 +291,7 @@ void ove_thread_start_scheduler(void);
  * @param[in] handle  Thread to suspend.  May be the calling thread itself.
  * @retval OVE_OK The request was handled.
  * @retval OVE_ERR_INVALID_PARAM The handle is NULL.
+ * @retval OVE_ERR_BUSY A host wake is still in progress.
  * @retval OVE_ERR_NOT_SUPPORTED The backend does not support suspension.
  *
  * @see ove_thread_resume
@@ -307,6 +310,7 @@ int ove_thread_suspend(ove_thread_t handle);
  *                    ove_thread_suspend().
  * @retval OVE_OK The request was handled.
  * @retval OVE_ERR_INVALID_PARAM The handle is NULL.
+ * @retval OVE_ERR_BUSY A host wake is still in progress.
  * @retval OVE_ERR_NOT_SUPPORTED The backend does not support suspension.
  *
  * @see ove_thread_suspend
@@ -439,7 +443,9 @@ OVE_NODISCARD int ove_sys_get_mem_stats(struct ove_mem_stats *stats);
  *
  * Which fields are filled is reported by the OVE_THREAD_INFO_VALID_*_TIME
  * flags: all four for threads tracked under CONFIG_OVE_THREAD_STATE_STATS,
- * otherwise at most the kernel's running-time estimate.
+ * otherwise at most the kernel's running-time estimate. The host test
+ * backend clears all four flags and counters from the first actual
+ * suspension through thread exit.
  */
 struct ove_thread_state_times {
 	uint64_t running_us;   /**< Time in RUNNING state. */

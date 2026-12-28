@@ -437,6 +437,8 @@ impl<'a> Thread<'a> {
     }
 
     /// Suspend this thread.
+    /// On the host, external requests are asynchronous. Both controls return
+    /// [`Error::Busy`] while a wake is in progress.
     ///
     /// Zephyr allows calls from an ISR. FreeRTOS and the host test backend
     /// require thread context.
@@ -450,7 +452,7 @@ impl<'a> Thread<'a> {
 
     /// Resume this thread.
     ///
-    /// The context rules of [`Thread::suspend`] apply.
+    /// The context and host busy rules of [`Thread::suspend`] apply.
     /// NuttX returns [`Error::NotSupported`].
     #[inline]
     pub fn resume(&self) -> Result<()> {
@@ -1224,7 +1226,8 @@ pub fn get_mem_stats() -> Result<MemStats> {
 /// This aliases the C record so [`thread_list`] can fill the caller's complete
 /// buffer directly without a binding-owned capacity limit or allocation. Raw
 /// fields remain available for FFI-oriented code; prefer the methods below for
-/// typed states and optional metrics.
+/// typed states and optional metrics. Host state times become unavailable
+/// when this thread first suspends and remain unavailable after resume.
 /// `trace_id` is the thread's tid in trace and profiler data. `generation`
 /// distinguishes starts on reused storage and is zero when unavailable.
 pub type ThreadInfo = bindings::ove_thread_info;
