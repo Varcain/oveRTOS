@@ -424,7 +424,11 @@ impl ClientImpl<'_> {
 
     /// Process incoming packets and send keep-alive pings.
     ///
-    /// Must be called periodically (in a loop or from a timer callback).
+    /// Call periodically. Drain complete buffered packets or read once and drain
+    /// the resulting batch. Partial packets survive timeouts. ACK waits retain
+    /// bytes after the reply. During either operation a malformed Remaining
+    /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
+    /// transport and returns `Error::NotSupported`.
     ///
     /// ```compile_fail,E0596
     /// fn shared(client: &ove::net_mqtt::Client) {

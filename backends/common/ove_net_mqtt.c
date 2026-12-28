@@ -32,8 +32,11 @@
 #define MQTT_UNSUBSCRIBE 0xA2
 #define MQTT_UNSUBACK 0xB0
 #define MQTT_PINGREQ 0xC0
-#define MQTT_PINGRESP 0xD0
 #define MQTT_DISCONNECT 0xE0
+
+#ifndef CONFIG_OVE_NET_MQTT_TX_BUF
+#define CONFIG_OVE_NET_MQTT_TX_BUF 512
+#endif
 
 /* ---------- I/O helpers ---------- */
 
@@ -109,7 +112,7 @@ static int mqtt_tx_frame_fits(size_t capacity, size_t remaining)
 /*
  * Decode an MQTT Remaining Length varint (MQTT 3.1.1 §2.2.3).
  * The spec caps the encoding at 4 bytes (max value 268,435,455).
- * Returns the number of bytes consumed, or 0 on malformed input.
+ * Returns the number of bytes consumed, or 0 for incomplete or malformed input.
  */
 static size_t decode_remaining_length(const uint8_t *buf, size_t buflen, size_t *value)
 {
@@ -162,27 +165,15 @@ static int mqtt_any_sub_matches(struct ove_mqtt_client *c, const char *topic, si
 
 /* ---------- Internal: dispatch incoming PUBLISH ---------- */
 
-static void dispatch_publish(struct ove_mqtt_client *c, const uint8_t *pkt, size_t pkt_len)
+static void dispatch_publish(struct ove_mqtt_client *c, const uint8_t *pkt, size_t hdr_bytes,
+			     size_t pkt_len)
 {
 	if (!c->on_message)
 		return;
-	if (pkt_len < 2)
-		return;
 
-	size_t rem_len = 0;
-	size_t rl_bytes = decode_remaining_length(pkt + 1, pkt_len - 1, &rem_len);
-	if (rl_bytes == 0)
-		return;
-	size_t hdr_bytes = 1 + rl_bytes;
-	if (hdr_bytes > pkt_len || rem_len > pkt_len - hdr_bytes)
-		return;
-
-	/* Cursor bounds: the variable header + payload live in
-	 * [pkt + hdr_bytes, pkt + hdr_bytes + rem_len). Every advance
-	 * below must be checked against `end` — the packet is attacker
-	 * controlled and MQTT field lengths come from the wire. */
+	/* The complete frame is buffered. Check every field against its end. */
 	const uint8_t *ptr = pkt + hdr_bytes;
-	const uint8_t *end = ptr + rem_len;
+	const uint8_t *end = pkt + pkt_len;
 
 	if ((size_t)(end - ptr) < 2)
 		return;
@@ -213,73 +204,88 @@ static void dispatch_publish(struct ove_mqtt_client *c, const uint8_t *pkt, size
 		c->on_message(topic, tlen, ptr, payload_len, c->user_data);
 }
 
-/*
- * Compute the total length of one MQTT packet starting at buf.
- * Returns 0 if the buffer is too short to contain a complete packet.
- */
-static size_t mqtt_packet_len(const uint8_t *buf, size_t buflen)
+static void mqtt_release_transport(struct ove_mqtt_client *c);
+
+static int mqtt_consume(struct ove_mqtt_client *c, size_t count, int result)
 {
-	if (buflen < 2)
-		return 0;
-	size_t rem = 0;
-	size_t hdr = 1 + decode_remaining_length(buf + 1, buflen - 1, &rem);
-	if (hdr <= 1)
-		return 0;
-	size_t total = hdr + rem;
-	return (total <= buflen) ? total : 0;
+	c->rx_used -= count;
+	if (count && c->rx_used)
+		memmove(c->rx_buf, c->rx_buf + count, c->rx_used);
+	return result;
 }
 
-/*
- * Read packets until the expected acknowledgement arrives (or timeout).
- * Dispatches any incoming PUBLISH messages to the callback.
- * Handles multiple MQTT packets arriving in a single TCP read.
- */
+/* A zero expected type drains buffered packets or reads one batch for loop. */
 static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint16_t id,
 			 ove_mqtt_qos_t qos, uint64_t timeout_ns)
 {
-	for (int attempts = 0; attempts < 10; attempts++) {
-		size_t got = 0;
-		int ret = mqtt_recv(c, c->rx_buf, c->rx_size, &got, timeout_ns);
-		if (ret == OVE_ERR_TIMEOUT)
-			continue; /* try again */
-		if (ret != OVE_OK)
-			return ret;
-		if (got == 0)
-			continue;
-
-		/* Scan through all packets in the buffer */
+	/* A packet begun before this request cannot acknowledge it. */
+	size_t stale = c->rx_used;
+	int attempts = 0;
+	int received = 0;
+	for (;;) {
 		size_t offset = 0;
-		while (offset < got) {
-			size_t pkt_len = mqtt_packet_len(c->rx_buf + offset, got - offset);
-			if (pkt_len == 0)
+		while (offset < c->rx_used) {
+			const uint8_t *pkt = c->rx_buf + offset;
+			size_t available = c->rx_used - offset;
+			size_t remaining = 0;
+			size_t width = decode_remaining_length(pkt + 1, available - 1, &remaining);
+			size_t pkt_len = 1 + width + remaining;
+			if ((!width && (available >= 5 || available == c->rx_size)) ||
+			    pkt_len > c->rx_size) {
+				mqtt_release_transport(c);
+				return OVE_ERR_NOT_SUPPORTED;
+			}
+			if (!width || pkt_len > available)
 				break;
 
-			const uint8_t *pkt = c->rx_buf + offset;
 			uint8_t pkt_type = pkt[0] & 0xF0;
-			if (pkt_type == expected_type) {
-				size_t remaining = pkt_type == MQTT_SUBACK ? 3 : 2;
-				if (pkt[0] != expected_type || pkt_len != 2 + remaining ||
-				    pkt[1] != remaining || get_u16(pkt + 2) == 0)
-					return OVE_ERR_NOT_SUPPORTED;
-				if (pkt_type == MQTT_SUBACK && pkt[4] > 2 && pkt[4] != 0x80)
-					return OVE_ERR_NOT_SUPPORTED;
+			int eligible = offset >= stale;
+			offset += pkt_len;
+			if (expected_type && eligible && pkt_type == expected_type) {
+				size_t body = pkt_type == MQTT_SUBACK ? 3 : 2;
+				if (pkt[0] != expected_type || width != 1 || remaining != body ||
+				    get_u16(pkt + 2) == 0 ||
+				    (pkt_type == MQTT_SUBACK && pkt[4] > 2 && pkt[4] != 0x80))
+					return mqtt_consume(c, offset, OVE_ERR_NOT_SUPPORTED);
 				if (get_u16(pkt + 2) == id) {
-					/* A refusal (0x80) also exceeds either supported QoS. */
-					if (pkt_type == MQTT_SUBACK && pkt[4] > qos)
-						return OVE_ERR_NOT_SUPPORTED;
-					return OVE_OK;
+					int refused = pkt_type == MQTT_SUBACK && pkt[4] > qos;
+					return mqtt_consume(c, offset,
+							    refused ? OVE_ERR_NOT_SUPPORTED
+								    : OVE_OK);
 				}
 			}
 
 			if (pkt_type == MQTT_PUBLISH) {
-				dispatch_publish(c, c->rx_buf + offset, pkt_len);
+				dispatch_publish(c, pkt, 1 + width, pkt_len);
 				if (!c->connected)
-					return OVE_ERR_NET_CLOSED;
+					return expected_type ? OVE_ERR_NET_CLOSED : OVE_OK;
 			}
-			offset += pkt_len;
 		}
+
+		mqtt_consume(c, offset, OVE_OK);
+		stale = stale > offset ? stale - offset : 0;
+		if (!expected_type && (offset || received))
+			return OVE_OK;
+		/* Count batches with complete packets and timeouts. Fragments
+		 * make progress bounded by the RX capacity. */
+		if (offset && received)
+			attempts++;
+		if (attempts >= 10)
+			return OVE_ERR_TIMEOUT;
+		size_t got = 0;
+		int ret = mqtt_recv(c, c->rx_buf + c->rx_used, c->rx_size - c->rx_used, &got,
+				    timeout_ns);
+		if (expected_type && ret == OVE_ERR_TIMEOUT) {
+			attempts++;
+			continue;
+		}
+		if (ret != OVE_OK)
+			return ret;
+		if (!got)
+			return OVE_ERR_NET_CLOSED;
+		c->rx_used += got;
+		received = 1;
 	}
-	return OVE_ERR_TIMEOUT;
 }
 
 /* Transport ownership is independent of receiving CONNACK. Buffers remain
@@ -287,6 +293,7 @@ static int mqtt_wait_for(struct ove_mqtt_client *c, uint8_t expected_type, uint1
 static void mqtt_release_transport(struct ove_mqtt_client *c)
 {
 	c->connected = 0;
+	c->rx_used = 0;
 #ifdef CONFIG_OVE_NET_TLS
 	if (c->tls) {
 		ove_tls_deinit(c->tls);
@@ -370,19 +377,14 @@ int ove_mqtt_connect(ove_mqtt_client_t client, const ove_mqtt_config_t *cfg)
 
 #ifdef CONFIG_OVE_ZERO_HEAP
 	size_t rx_size = sizeof(c->_rx_buf);
-	size_t tx_size = sizeof(c->_tx_buf);
 #else
 #ifdef CONFIG_OVE_NET_MQTT_RX_BUF
 	size_t rx_size = CONFIG_OVE_NET_MQTT_RX_BUF;
 #else
 	size_t rx_size = 1024;
 #endif
-#ifdef CONFIG_OVE_NET_MQTT_TX_BUF
+#endif
 	size_t tx_size = CONFIG_OVE_NET_MQTT_TX_BUF;
-#else
-	size_t tx_size = 512;
-#endif
-#endif
 	/* Include every prefix and the variable-width fixed header before any
 	 * allocation or transport operation. Each bounded field fits size_t. */
 	size_t remaining = 10 + 2 + cid_len;
@@ -416,7 +418,6 @@ int ove_mqtt_connect(ove_mqtt_client_t client, const ove_mqtt_config_t *cfg)
 	}
 #endif
 	c->rx_size = rx_size;
-	c->tx_size = tx_size;
 	uint16_t keep_alive_s = cfg->keep_alive_s ? cfg->keep_alive_s : 60;
 
 	/* DNS resolve */
@@ -494,15 +495,19 @@ int ove_mqtt_connect(ove_mqtt_client_t client, const ove_mqtt_config_t *cfg)
 	if (ret != OVE_OK)
 		goto fail;
 
-	/* Read CONNACK */
-	size_t got = 0;
-	ret = mqtt_recv(c, c->rx_buf, 4, &got, OVE_MS(10000));
-	if (ret != OVE_OK)
-		goto fail;
 	const uint8_t accepted[] = {MQTT_CONNACK, 2, 0, 0};
-	if (got != sizeof(accepted) || memcmp(c->rx_buf, accepted, sizeof(accepted)) != 0) {
-		ret = OVE_ERR_NOT_SUPPORTED;
-		goto fail;
+	for (size_t used = 0; used < sizeof(accepted);) {
+		size_t got = 0;
+		ret = mqtt_recv(c, c->rx_buf + used, sizeof(accepted) - used, &got, OVE_MS(10000));
+		if (used && ret == OVE_ERR_TIMEOUT)
+			ret = OVE_ERR_NOT_SUPPORTED;
+		if (ret != OVE_OK)
+			goto fail;
+		if (!got || memcmp(c->rx_buf + used, accepted + used, got) != 0) {
+			ret = OVE_ERR_NOT_SUPPORTED;
+			goto fail;
+		}
+		used += got;
 	}
 
 	c->keep_alive_s = keep_alive_s;
@@ -556,14 +561,14 @@ int ove_mqtt_publish(ove_mqtt_client_t client, const char *topic, const void *pa
 	/* Reject a payload that can't fit the TX buffer up front — this also
 	 * keeps `remaining` below from overflowing size_t (topic_len <= 0xFFFF,
 	 * tx_size is small). */
-	if (payload_len > c->tx_size)
+	if (payload_len > CONFIG_OVE_NET_MQTT_TX_BUF)
 		return OVE_ERR_INVALID_PARAM;
 	size_t remaining = 2 + topic_len + payload_len;
 	if (qos == OVE_MQTT_QOS1)
 		remaining += 2; /* packet ID */
 
 	/* Ensure the whole assembled frame fits before writing into tx_buf. */
-	if (!mqtt_tx_frame_fits(c->tx_size, remaining))
+	if (!mqtt_tx_frame_fits(CONFIG_OVE_NET_MQTT_TX_BUF, remaining))
 		return OVE_ERR_INVALID_PARAM;
 
 	uint8_t *p = c->tx_buf;
@@ -624,7 +629,7 @@ int ove_mqtt_subscribe(ove_mqtt_client_t client, const char *topic, ove_mqtt_qos
 	    (qos != OVE_MQTT_QOS0 && qos != OVE_MQTT_QOS1))
 		return OVE_ERR_INVALID_PARAM;
 	size_t remaining = 2 + 2 + topic_len + 1; /* pkt_id + topic + qos */
-	if (!mqtt_tx_frame_fits(c->tx_size, remaining))
+	if (!mqtt_tx_frame_fits(CONFIG_OVE_NET_MQTT_TX_BUF, remaining))
 		return OVE_ERR_INVALID_PARAM;
 
 	unsigned int slot = mqtt_filter_slot(c, topic);
@@ -676,7 +681,7 @@ int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *topic)
 	if (!topic_len || topic_len >= sizeof(c->sub_filters[0]))
 		return OVE_ERR_INVALID_PARAM;
 	size_t remaining = 2 + 2 + topic_len; /* pkt_id + topic */
-	if (!mqtt_tx_frame_fits(c->tx_size, remaining))
+	if (!mqtt_tx_frame_fits(CONFIG_OVE_NET_MQTT_TX_BUF, remaining))
 		return OVE_ERR_INVALID_PARAM;
 
 	unsigned int slot = mqtt_filter_slot(c, topic);
@@ -719,24 +724,11 @@ int ove_mqtt_loop(ove_mqtt_client_t client, uint64_t timeout_ns)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_mqtt_client *c = client;
 
-	size_t got = 0;
-	int ret = mqtt_recv(c, c->rx_buf, c->rx_size, &got, timeout_ns);
+	int ret = mqtt_wait_for(c, 0, 0, OVE_MQTT_QOS0, timeout_ns);
 	if (ret == OVE_ERR_TIMEOUT) {
 		/* Send PINGREQ on timeout (keepalive) */
 		uint8_t ping[2] = {MQTT_PINGREQ, 0x00};
 		return mqtt_send(c, ping, 2);
 	}
-	if (ret != OVE_OK)
-		return ret;
-
-	/* Process received packet */
-	uint8_t pkt_type = c->rx_buf[0] & 0xF0;
-
-	if (pkt_type == MQTT_PUBLISH) {
-		dispatch_publish(c, c->rx_buf, got);
-	} else if (pkt_type == MQTT_PINGRESP) {
-		/* Pong received, nothing to do */
-	}
-
-	return OVE_OK;
+	return ret;
 }

@@ -3970,7 +3970,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Process incoming packets and send keep-alive pings.\n\n Must be called periodically (typically in a loop or timer).\n\n @param[in] client     MQTT client handle.\n @param[in] timeout_ns Maximum time to wait for incoming data.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Process incoming packets and send keep-alive pings.\n\n Call periodically. Drain complete buffered packets or read once and drain\n the resulting batch. Partial packets survive timeouts. ACK waits retain\n bytes after the reply. During either operation a malformed Remaining\n Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the\n transport and returns OVE_ERR_NOT_SUPPORTED.\n\n @param[in] client     MQTT client handle.\n @param[in] timeout_ns Maximum time to wait for incoming data.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_mqtt_loop(client: ove_mqtt_client_t, timeout_ns: u64) -> core::ffi::c_int;
 }
 unsafe extern "C" {

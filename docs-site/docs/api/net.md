@@ -455,6 +455,14 @@ or grant above the requested QoS returns `OVE_ERR_NOT_SUPPORTED`. A lower
 grant succeeds. Local filters change only after a successful matching reply.
 A timeout leaves the broker's state uncertain.
 
+Call `ove_mqtt_loop` periodically. It drains complete buffered packets or
+reads once and drains the resulting batch. One call can invoke several
+callbacks. Partial packets survive timeouts. ACK waits keep bytes after
+the reply for later processing. During either operation a malformed
+Remaining Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF`
+(including headers) closes the transport and returns `OVE_ERR_NOT_SUPPORTED`.
+Reconnect before resuming packet operations.
+
 ## HTTP Server
 
 Requires `CONFIG_OVE_NET_HTTPD`. Single-threaded HTTP/1.1 server with path-based routing and a built-in Tasmota-style web dashboard. Handlers, WebSocket ones included, run one at a time on the server's single `httpd` thread (8 KiB stack), so a slow handler delays every client. Routes may be registered before or after `ove_httpd_start()`, from any thread.

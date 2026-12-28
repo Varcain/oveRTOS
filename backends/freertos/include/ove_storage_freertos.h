@@ -379,7 +379,7 @@ struct ove_mqtt_client {
 	uint8_t *rx_buf;
 	size_t rx_size;
 	uint8_t *tx_buf;
-	size_t tx_size;
+	size_t rx_used;
 #ifdef CONFIG_OVE_ZERO_HEAP
 	uint8_t _rx_buf[CONFIG_OVE_NET_MQTT_RX_BUF];
 	uint8_t _tx_buf[CONFIG_OVE_NET_MQTT_TX_BUF];

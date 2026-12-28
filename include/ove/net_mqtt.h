@@ -199,7 +199,11 @@ OVE_NODISCARD int ove_mqtt_unsubscribe(ove_mqtt_client_t client, const char *top
 /**
  * @brief Process incoming packets and send keep-alive pings.
  *
- * Must be called periodically (typically in a loop or timer).
+ * Call periodically. Drain complete buffered packets or read once and drain
+ * the resulting batch. Partial packets survive timeouts. ACK waits retain
+ * bytes after the reply. During either operation a malformed Remaining
+ * Length or a packet exceeding CONFIG_OVE_NET_MQTT_RX_BUF closes the
+ * transport and returns OVE_ERR_NOT_SUPPORTED.
  *
  * @param[in] client     MQTT client handle.
  * @param[in] timeout_ns Maximum time to wait for incoming data.

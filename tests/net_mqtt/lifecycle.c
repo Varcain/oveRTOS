@@ -63,7 +63,8 @@ static struct {
 	enum failure_stage failure;
 	uint8_t sent[CONFIG_OVE_NET_MQTT_TX_BUF + 64];
 	size_t sent_size;
-	uint8_t incoming[64];
+	uint8_t incoming[160];
+	size_t read_limit;
 	size_t incoming_size;
 } probe;
 
@@ -223,12 +224,16 @@ static int scripted_recv(void *data, size_t size, size_t *received)
 	*received = 0;
 	if (probe.failure == FAIL_RECV)
 		return OVE_ERR_NET_RESET;
-	if (probe.recv_calls > 1) {
+	assert_true(size > 0);
+	if (probe.read_limit && size > probe.read_limit)
+		size = probe.read_limit;
+	if (probe.recv_calls > 1 || probe.incoming_size) {
 		if (!probe.incoming_size)
 			return OVE_ERR_TIMEOUT;
 		*received = probe.incoming_size < size ? probe.incoming_size : size;
 		memcpy(data, probe.incoming, *received);
-		probe.incoming_size = 0;
+		probe.incoming_size -= *received;
+		memmove(probe.incoming, probe.incoming + *received, probe.incoming_size);
 		return OVE_OK;
 	}
 	uint8_t connack[4] = {0x20, 0x02, 0, probe.failure == FAIL_REFUSED ? 5 : 0};
@@ -749,9 +754,107 @@ static ove_mqtt_client_t connected_client(ove_mqtt_client_storage_t *storage)
 
 static void reply(const uint8_t *bytes, size_t count)
 {
+	assert_true(count <= sizeof(probe.incoming));
 	probe.sent_size = 0;
 	memcpy(probe.incoming, bytes, count);
 	probe.incoming_size = count;
+}
+
+static void test_split_connack(void **state)
+{
+	(void)state;
+	for (size_t split = 1; split < 4; ++split) {
+		(void)setup(NULL);
+		ove_mqtt_client_storage_t storage;
+		probe.read_limit = split;
+		reply((uint8_t[]){0x20, 2, 0, 0}, 4);
+		ove_mqtt_client_t c = connected_client(&storage);
+		ove_mqtt_client_deinit(c);
+		assert_clean();
+	}
+}
+
+static void test_split_acks(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	c->pkt_id = 0x1234;
+	probe.read_limit = 1;
+	reply((uint8_t[]){0x30, 9, 0, 1, 't', 1, 2, 3, 4, 5, 6, 0x40, 2, 0x12, 0x34}, 15);
+	OVE_TEST_ASSERT_OK(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1));
+	const uint8_t packet[] = {0x32, 5, 0, 1, 't', 0x12, 0x34};
+	assert_int_equal(probe.sent_size, sizeof(packet));
+	assert_memory_equal(probe.sent, packet, sizeof(packet));
+	reply((uint8_t[]){0x90, 3, 0x12, 0x35, 0}, 5);
+	OVE_TEST_ASSERT_OK(ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0));
+	reply((uint8_t[]){0xb0, 2, 0x12, 0x36}, 4);
+	OVE_TEST_ASSERT_OK(ove_mqtt_unsubscribe(c, "t"));
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_ack_tail(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	int calls = 0;
+	c->on_message = original_callback;
+	c->user_data = &calls;
+	reply((uint8_t[]){0x40, 2, 0, 1, 0x30, 4, 0, 1, 't', 'v', 0x40, 2}, 12);
+	OVE_TEST_ASSERT_OK(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1));
+	unsigned int reads = probe.recv_calls;
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	assert_int_equal(calls, 1);
+	assert_int_equal(probe.recv_calls, reads);
+	reply((uint8_t[]){0, 2, 0x30, 4, 0}, 5);
+	assert_int_equal(ove_mqtt_publish(c, "t", NULL, 0, OVE_MQTT_QOS1), OVE_ERR_TIMEOUT);
+	reply((uint8_t[]){1, 't', 'v'}, 3);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	assert_int_equal(calls, 2);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_loop_stream(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	int calls = 0;
+	c->on_message = replacement_callback;
+	c->user_data = &calls;
+	c->rx_size = 131;
+	reply((uint8_t[]){0xd0, 0, 0x30, 3, 0, 1, 't', 0x30, 3, 0, 1, 's', 0x30, 0x80}, 14);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	assert_int_equal(calls, 2);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	reply((uint8_t[129]){1, 0, 1, 't'}, 129);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	assert_int_equal(calls, 3);
+	ove_mqtt_client_deinit(c);
+	assert_clean();
+}
+
+static void test_bad_framing(void **state)
+{
+	(void)state;
+	ove_mqtt_client_storage_t storage;
+	ove_mqtt_client_t c = connected_client(&storage);
+	ove_mqtt_config_t cfg = config();
+	for (int malformed = 0; malformed < 2; ++malformed) {
+		if (malformed)
+			reply((uint8_t[]){0x30, 0x80, 0x80, 0x80, 0x80}, 5);
+		else
+			reply((uint8_t[]){0x30, 0x80, 8}, 3);
+		assert_int_equal(ove_mqtt_loop(c, OVE_MS(1)), OVE_ERR_NOT_SUPPORTED);
+		assert_int_equal(probe.live_sockets + probe.live_sessions, 0);
+		probe.recv_calls = 0;
+		OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	}
+	ove_mqtt_client_deinit(c);
+	assert_clean();
 }
 
 static void test_stale_acks(void **state)
@@ -945,9 +1048,18 @@ static void test_callback_disconnect_keeps_packet(void **state)
 	memcpy(probe.incoming, packets, sizeof(packets));
 	probe.incoming_size = sizeof(packets);
 	int rc = ove_mqtt_subscribe(c, "t", OVE_MQTT_QOS0);
-	ove_mqtt_client_deinit(c);
 	assert_int_equal(rc, OVE_ERR_NET_CLOSED);
 	assert_int_equal(probe.callback_count, 1);
+	probe.recv_calls = 0;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	reply((uint8_t[]){0xd0, 0, 0x30, 4, 0, 1, 't', 'v', 0x30, 4, 0, 1, 't', 'v'}, 14);
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	assert_int_equal(probe.callback_count, 2);
+	probe.recv_calls = 0;
+	OVE_TEST_ASSERT_OK(ove_mqtt_connect(c, &cfg));
+	OVE_TEST_ASSERT_OK(ove_mqtt_loop(c, OVE_MS(1)));
+	assert_int_equal(probe.callback_count, 2);
+	ove_mqtt_client_deinit(c);
 	assert_clean();
 }
 
@@ -989,6 +1101,11 @@ int main(int argc, char **argv)
 		cmocka_unit_test_setup_teardown(test_partial_buffer_allocation, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_failure_stage_recovery, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_stale_acks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_split_connack, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_split_acks, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_ack_tail, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_loop_stream, setup, teardown),
+		cmocka_unit_test_setup_teardown(test_bad_framing, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_invalid_acks, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_subscription_grants, setup, teardown),
 		cmocka_unit_test_setup_teardown(test_operation_preflight, setup, teardown),

@@ -232,7 +232,11 @@ class Client
 	/**
 	 * @brief Processes incoming packets and sends keep-alive pings.
 	 *
-	 * Must be called periodically (typically in a loop or timer).
+	 * Call periodically. Drain complete buffered packets or read once and drain
+	 * the resulting batch. Partial packets survive timeouts. ACK waits retain
+	 * bytes after the reply. During either operation a malformed Remaining
+	 * Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
+	 * transport and returns `Error::NotSupported`.
 	 *
 	 * @param[in] timeout Maximum time to wait for incoming data (any
 	 *                    `std::chrono::duration` unit; defaults to

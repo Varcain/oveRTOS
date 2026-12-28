@@ -169,6 +169,11 @@ const HeapClient = struct {
         try err.fromCode(c.ove_mqtt_unsubscribe(self.handle, topic.ptr));
     }
 
+    /// Call periodically. Drain complete buffered packets or read once and drain
+    /// the resulting batch. Partial packets survive timeouts. ACK waits retain
+    /// bytes after the reply. During either operation a malformed Remaining
+    /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
+    /// transport and returns `Error.NotSupported`.
     pub fn pollOnce(self: *Client, timeout_ns: u64) Error!void {
         try err.fromCode(c.ove_mqtt_loop(self.handle, timeout_ns));
     }
@@ -273,6 +278,11 @@ const ZeroHeapClient = struct {
         try err.fromCode(c.ove_mqtt_unsubscribe(self.handle, topic.ptr));
     }
 
+    /// Call periodically. Drain complete buffered packets or read once and drain
+    /// the resulting batch. Partial packets survive timeouts. ACK waits retain
+    /// bytes after the reply. During either operation a malformed Remaining
+    /// Length or a packet exceeding `CONFIG_OVE_NET_MQTT_RX_BUF` closes the
+    /// transport and returns `Error.NotSupported`.
     pub fn pollOnce(self: *Client, timeout_ns: u64) Error!void {
         self.tracker.assertSame(self, "ove.MqttClient");
         try err.fromCode(c.ove_mqtt_loop(self.handle, timeout_ns));
