@@ -1308,6 +1308,9 @@ mod spin_mutex {
     /// temporary key. Callbacks must be short and must not block or await.
     ///
     /// Native IRQ-provider context and priority restrictions still apply.
+    /// On NuttX, use a kernel-aware ISR or a running non-idle task with
+    /// room for native nesting. ARM tasks must be privileged and able to
+    /// take SVCall. The last scheduler unlock can switch tasks.
     /// On FreeRTOS, only kernel-aware IRQs participate; unsupported entry
     /// stops before the callback. Restricted MPU V1 calls require a serviceable
     /// priority-zero SVCall with PRIMASK and FAULTMASK clear. Native calls in

@@ -69,6 +69,13 @@ typedef uint64_t ove_irq_key_t;
  * PRIMASK meanwhile, so this is not a global interrupt mask. Other backends
  * follow their native critical-section contracts.
  *
+ * On flat single-core NuttX (Cortex-M3/M4/M7 or sim), task entry locks
+ * preemption through IRQ restoration. The last scheduler unlock may switch
+ * tasks. Use a running non-idle task with room for native nesting, or a
+ * kernel-aware ISR. ARM tasks must be privileged with PRIMASK and FAULTMASK
+ * clear and SVCall serviceable under the native priority setup. Invalid task
+ * entry stops without a key. On sim only the NuttX CPU thread participates.
+ *
  * @return Key for the matching @ref ove_irq_unlock.
  * @note Requires CONFIG_OVE_ASYNC; the disabled stub gives no exclusion.
  */

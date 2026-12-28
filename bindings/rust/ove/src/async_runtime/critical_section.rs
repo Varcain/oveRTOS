@@ -25,6 +25,13 @@
 //! Native calls inside the body can still lower a stronger incoming BASEPRI
 //! or clear PRIMASK. This provider promises neither global IRQ masking nor
 //! continuous stronger-mask protection through arbitrary native body calls.
+//!
+//! On flat single-core NuttX (Cortex-M3/M4/M7 or sim), task entry locks
+//! preemption through IRQ restoration. The last scheduler unlock may switch
+//! tasks. Use a running non-idle task with room for native nesting, or a
+//! kernel-aware ISR. ARM tasks must be privileged with PRIMASK and FAULTMASK
+//! clear and SVCall serviceable under the native priority setup. Invalid task
+//! entry stops without a key. On sim only the NuttX CPU thread participates.
 //! Other backends retain their own native execution-context contracts.
 
 use ::critical_section::{Impl, RawRestoreState};

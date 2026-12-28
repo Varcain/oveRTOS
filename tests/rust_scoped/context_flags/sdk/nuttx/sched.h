@@ -7,3 +7,12 @@ struct tcb_s {
 	int pid, lockcount;
 };
 struct tcb_s *nxsched_self(void);
+#define MAX_LOCK_COUNT 127
+static inline void sched_lock(void)
+{
+	model_effect();
+}
+static inline void sched_unlock(void)
+{
+	model_effect();
+}

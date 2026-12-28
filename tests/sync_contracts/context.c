@@ -8,7 +8,15 @@
 static unsigned native_locks, native_unlocks, bad_native, lock_controls;
 #ifndef CONFIG_OVE_RTOS_POSIX
 static bool interrupt_context;
+#if defined(CONFIG_OVE_RTOS_NUTTX) && defined(CONFIG_OVE_ASYNC)
+#include <nuttx/irq.h>
+#include <nuttx/init.h>
+#include <nuttx/sched.h>
+#include <sched.h>
+static irqstate_t mask;
+#else
 static unsigned mask;
+#endif
 #endif
 
 #ifdef CONFIG_OVE_RTOS_FREERTOS
@@ -130,16 +138,56 @@ bool up_interrupt_context(void)
 	return interrupt_context;
 }
 #ifdef CONFIG_OVE_ASYNC
-unsigned enter_critical_section(void)
+unsigned g_nx_initstate = OSINIT_OSREADY;
+static struct tcb_s task = {.pid = 1};
+static bool pending;
+static unsigned switches;
+
+struct tcb_s *nxsched_self(void)
+{
+	if (interrupt_context)
+		++bad_native;
+	return &task;
+}
+irqstate_t up_irq_flags(void)
+{
+	return mask;
+}
+static void dispatch(void)
+{
+	if (pending && !interrupt_context && !task.lockcount) {
+		if (task.irqcount)
+			++bad_native;
+		++switches;
+		pending = false;
+	}
+}
+void sched_lock(void)
+{
+	if (!interrupt_context)
+		++task.lockcount;
+}
+void sched_unlock(void)
+{
+	if (!interrupt_context) {
+		--task.lockcount;
+		dispatch();
+	}
+}
+irqstate_t enter_critical_section(void)
 {
 	++native_locks;
-	unsigned previous = mask;
-	mask = 1;
+	if (!interrupt_context)
+		++task.irqcount;
+	irqstate_t previous = mask;
+	mask = UINT64_MAX;
 	return previous;
 }
-void leave_critical_section(unsigned previous)
+void leave_critical_section(irqstate_t previous)
 {
 	++native_unlocks;
+	if (!interrupt_context)
+		--task.irqcount;
 	mask = previous;
 }
 #endif
@@ -205,6 +253,33 @@ static void nested_locks(unsigned *failures, bool inside)
 	++lock_controls;
 }
 
+#if defined(CONFIG_OVE_RTOS_NUTTX) && defined(CONFIG_OVE_ASYNC)
+static void wake_waiter(unsigned *failures, int initial_depth)
+{
+	task.lockcount = initial_depth;
+	mask = UINT64_C(1) << 40;
+	unsigned before = switches;
+	ove_irq_key_t outer = ove_irq_lock();
+	ove_irq_key_t inner = ove_irq_lock();
+#ifdef CONFIG_OVE_SYNC
+	check(failures, ove_sync_context() == OVE_SYNC_CONTEXT_PRODUCER, "masked task can post");
+#endif
+	/* A post makes a higher-priority waiter ready. Only lockcount defers it. */
+	pending = true;
+	dispatch();
+	ove_irq_unlock(inner);
+	check(failures, pending && mask == UINT64_MAX, "inner release keeps waiter pending");
+	ove_irq_unlock(outer);
+	check(failures,
+	      mask == (UINT64_C(1) << 40) && task.lockcount == initial_depth &&
+		      task.irqcount == 0 && pending == (initial_depth != 0),
+	      "restore caller state");
+	if (initial_depth)
+		sched_unlock();
+	check(failures, switches == before + 1 && !bad_native, "dispatch once after IRQ restore");
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	if (argc != 2 || strcmp(argv[1], "controls"))
@@ -213,6 +288,10 @@ int main(int argc, char **argv)
 	if (ove_is_in_isr())
 		return 2;
 	nested_locks(&failures, false);
+#if defined(CONFIG_OVE_RTOS_NUTTX) && defined(CONFIG_OVE_ASYNC)
+	wake_waiter(&failures, 0);
+	wake_waiter(&failures, 1);
+#endif
 #if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_ASYNC)
 #ifdef CONFIG_OVE_RTOS_POSIX
 	if (!posix_irq_enter_isr || !posix_irq_leave_isr) {

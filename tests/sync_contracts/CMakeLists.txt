@@ -138,6 +138,8 @@ foreach(platform freertos zephyr nuttx posix)
         if(platform STREQUAL "freertos")
             target_compile_definitions(${target} PRIVATE OVE_FREERTOS_IRQ_PORT_SUPPORTED=1
                 configPRIO_BITS=4 configMAX_SYSCALL_INTERRUPT_PRIORITY=128)
+        elseif(platform STREQUAL "nuttx" AND (features STREQUAL "async" OR features STREQUAL "both"))
+            target_compile_definitions(${target} PRIVATE CONFIG_BUILD_FLAT CONFIG_ARCH_SIM CONFIG_IRQCOUNT)
         endif()
         target_include_directories(${target} PRIVATE "${context_dir}"
             "${CMAKE_CURRENT_SOURCE_DIR}/sdk/${platform}" "${CMAKE_BINARY_DIR}/sdk"
