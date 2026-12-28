@@ -86,7 +86,10 @@ class Timer
 	 * @brief Destroys the timer, stopping it if running and releasing the kernel resource.
 	 *
 	 * Waits for a running callback to return, so never let the timer be
-	 * destroyed from its own callback.
+	 * destroyed from its own callback. On FreeRTOS and host POSIX, destroy
+	 * only where blocking is allowed, outside the FreeRTOS timer service
+	 * task and all host timer callbacks. Refusal or unrecoverable cleanup
+	 * failure traps even in release builds.
 	 */
 	~Timer() noexcept
 	{
@@ -117,6 +120,7 @@ class Timer
 
 	/**
 	 * @brief Move-assignment operator — transfers ownership of the kernel handle.
+	 * Replacing a live timer has the same cleanup requirements as destruction.
 	 * @param other The source; its handle is set to null after the move.
 	 * @return Reference to this object.
 	 */

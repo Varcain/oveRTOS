@@ -32,6 +32,20 @@ Where the callback runs, by backend:
 
 The host test backend runs callbacks on a dispatcher thread. On Zephyr and NuttX, firings that pile up while a call is still pending may be merged into one. `ove_timer_stop()` may still let one call that is already running or queued run once (on FreeRTOS more, see the API table); `ove_timer_deinit()` and `ove_timer_destroy()` wait for a running call to finish, so never call them from the callback itself.
 
+### Cleanup context
+
+Before cleanup, ensure callers outside the timer's own callback, including
+ISRs, have finished using the timer and cannot start new operations. Keep callback data
+alive until cleanup returns. Do not stop the thread performing cleanup or
+hold a lock the callback needs while waiting for it to finish.
+
+On FreeRTOS and host POSIX, release a live timer only from a thread where
+`ove_sync_context()` reports `OVE_SYNC_CONTEXT_BLOCKING`. On FreeRTOS the
+scheduler must be running, and the timer service task cannot release any
+timer. On host POSIX, all timer callbacks and async critical sections are
+excluded. Both backends trap on refusal or unrecoverable cleanup failure,
+even in release builds.
+
 ### State Machine
 
 ```mermaid
@@ -94,9 +108,9 @@ static void on_timer(ove_timer_t timer, void *user_data)
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `ove_timer_init` | `int (ove_timer_t *timer, ove_timer_storage_t *storage, ove_timer_fn callback, void *user_data, uint32_t period_ms, int one_shot)` | Initialise a timer from caller-supplied storage in the stopped state. |
-| `ove_timer_deinit` | `void (ove_timer_t timer)` | Stop and release the timer. Static storage is not freed. |
+| `ove_timer_deinit` | `void (ove_timer_t timer)` | Stop and release the timer in a valid [cleanup context](#cleanup-context). The caller retains the storage. |
 | `ove_timer_create` | `int (ove_timer_t *timer, ove_timer_fn callback, void *user_data, uint32_t period_ms, int one_shot)` | Heap-allocate a timer in the stopped state. Requires `OVE_HEAP_TIMER`. |
-| `ove_timer_destroy` | `void (ove_timer_t timer)` | Stop and free a heap-allocated timer. |
+| `ove_timer_destroy` | `void (ove_timer_t timer)` | Stop and free a heap-allocated timer in a valid [cleanup context](#cleanup-context). |
 | `ove_timer_start` | `int (ove_timer_t timer)` | Arm the timer. If already running, restarts from the beginning of the period. |
 | `ove_timer_stop` | `int (ove_timer_t timer)` | Stop the timer. A callback already running or queued may still run once; on FreeRTOS, where stop only queues a command for the timer task, more than once if the caller outranks that task, and it returns `OVE_ERR_TIMEOUT` without stopping when the command queue is full. |
 | `ove_timer_reset` | `int (ove_timer_t timer)` | Atomically stop+start — useful for watchdog-style "kick" patterns. |

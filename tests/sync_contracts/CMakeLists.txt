@@ -178,6 +178,14 @@ target_link_options(context_timer PRIVATE -Wl,--wrap=posix_irq_enter_isr
     -Wl,--wrap=posix_irq_leave_isr -Wl,--wrap=pthread_attr_setstacksize
     -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join)
 instrument(context_timer)
+add_executable(contracts_posix_timer posix_timer.c "${OVE_POSIX_IRQ_SOURCE}")
+target_compile_definitions(contracts_posix_timer PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_ASYNC=1
+    OVE_TIMER_BACKEND_SOURCE="${OVE_POSIX_TIMER_SOURCE}")
+target_include_directories(contracts_posix_timer PRIVATE "${timer_dir}" "${OVE_ROOT}/include"
+    "${OVE_ROOT}/tests/host/posix/include")
+target_link_libraries(contracts_posix_timer PRIVATE pthread)
+instrument(contracts_posix_timer)
+set(cases_contracts_posix_timer controls self isr critical lock signal unlock join mutex cond)
 file(WRITE "${CMAKE_BINARY_DIR}/ove_config.h" "${config}")
 foreach(target posix_join posix_suspend)
     add_executable(${target} ${target}.c "${OVE_POSIX_IRQ_SOURCE}")

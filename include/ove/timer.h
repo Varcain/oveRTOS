@@ -63,7 +63,8 @@ typedef struct ove_timer *ove_timer_t;
  * ove_timer_stop() may let one call that is already running or queued still
  * run after it returns, and on FreeRTOS more than one (see there).
  * ove_timer_deinit() and ove_timer_destroy() wait for a running call to
- * finish, so never call them from the callback itself.
+ * finish, so never call them from the callback itself. On FreeRTOS and
+ * host POSIX, a timer callback must never release even a different timer.
  *
  * @param[in] timer      Handle of the timer that fired.
  * @param[in] user_data  Opaque pointer supplied at timer creation time.
@@ -107,9 +108,13 @@ OVE_NODISCARD int ove_timer_init(ove_timer_t *timer, ove_timer_storage_t *storag
  *        ove_timer_init().
  *
  * Stops the timer if it is running and waits for a callback that is running
- * to return, so the storage can be reused once this returns.  Never call it
- * from the timer's own callback, which would wait for itself.  The static
- * storage supplied at init time is not freed.
+ * to return, so the caller can reuse the storage once this returns. Never
+ * call it from the timer's own callback, which would wait for itself.
+ *
+ * On FreeRTOS and host POSIX, use a thread allowed to block
+ * (@c OVE_SYNC_CONTEXT_BLOCKING), outside the FreeRTOS timer service task
+ * and all host timer callbacks. These backends trap if cleanup is refused
+ * or fails irrecoverably, even in release builds.
  *
  * @note Requires @c CONFIG_OVE_TIMER.
  *
@@ -238,8 +243,8 @@ OVE_NODISCARD int ove_timer_create_ns(ove_timer_t *timer, ove_timer_fn callback,
 /**
  * @brief Stop and free a timer allocated with ove_timer_create().
  *
- * Waits for a callback that is running to return before freeing, as
- * ove_timer_deinit() does; never call it from the timer's own callback.
+ * Waits for a running callback to return before freeing. The same context
+ * restrictions and failure handling as @ref ove_timer_deinit apply.
  *
  * @note Requires @c CONFIG_OVE_TIMER and @c OVE_HEAP_TIMER.
  *

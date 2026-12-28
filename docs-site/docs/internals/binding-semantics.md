@@ -494,6 +494,10 @@ native contracts.
   and destroys the underlying timer. `reset()` restarts the period from now.
 - Dropping or deinitialising the handle waits for a callback that is running,
   so none of the three may do it from the timer's own callback.
+- On FreeRTOS and host POSIX, C++ destruction and move replacement, Rust
+  `Drop` and Zig `deinit` require a thread allowed to block, outside the
+  FreeRTOS timer service task and all host timer callbacks. Refusal or
+  unrecoverable cleanup failure traps even in release builds.
 - Rust's `Timer::create` ignores `TimerStorage` in heap mode. In zero-heap
   mode, a second claim returns `Error::Busy` until deinitialisation completes,
   even after stop or one-shot expiry. Forgetting the timer keeps the claim
@@ -658,7 +662,7 @@ state it the same way, including where an engine does **not** guarantee it.
 | Callback | Runs in | After unregister / stop / deinit returns |
 |---|---|---|
 | Thread entry | the new thread; returning ends it | deinit / destroy waits for the return |
-| Timer | thread context: FreeRTOS timer task, Zephyr system work queue, NuttX HPWORK, host dispatcher thread | stop: one running or queued call may still run (FreeRTOS: more, if the caller outranks the timer task); deinit / destroy waits for a running call |
+| Timer | FreeRTOS timer task, Zephyr system work queue, NuttX HPWORK or host dispatcher thread | One running or queued callback may still run after stop. On FreeRTOS, more can run if the caller outranks the timer task. Deinit and destroy wait for a running callback and require a valid [cleanup context](../api/timers.md#cleanup-context). |
 | GPIO interrupt | interrupt context on every engine (host: the injecting thread) | disable / unregister from thread context: no call starts or is running (single core); not guaranteed from a higher-priority interrupt |
 | Work item | the work queue's thread, one item at a time | `ove_work_cancel` / deinit drain it |
 | PM policy | the engine's low-priority PM thread, without the PM lock, with the `user_data` registered alongside it | a call already started may run once more |

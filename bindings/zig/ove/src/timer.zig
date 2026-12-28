@@ -12,7 +12,8 @@
 //! thread on the host test backend) — they must be non-blocking. Stopping may
 //! still let one running or queued callback run (on FreeRTOS, more than one
 //! if the caller outranks the timer task); `deinit` waits for a running
-//! callback, so never call it from the callback. Available when
+//! callback, so never call it from its own callback. FreeRTOS and host
+//! POSIX exclude all timer callbacks from cleanup. Available when
 //! `CONFIG_OVE_TIMER` is enabled.
 //!
 //! NuttX periods round up to native ticks. The rounded count must be
@@ -140,7 +141,10 @@ pub const Timer = struct {
 
     /// Idempotent — clears `handle` and `storage` after teardown so a
     /// redundant `defer t.deinit()` after an explicit `deinit()` is a safe
-    /// no-op rather than a double free.
+    /// no-op. On FreeRTOS and host POSIX, release a live timer only where
+    /// blocking is allowed, outside the FreeRTOS timer service task and all
+    /// host timer callbacks. Refusal or unrecoverable cleanup failure traps
+    /// even in release builds.
     pub fn deinit(self: *Timer) void {
         if (self.handle) |h| {
             c.ove_timer_deinit(h);

@@ -93,7 +93,10 @@ impl Drop for Claim {
 /// FreeRTOS timer service task, Zephyr's system work queue, NuttX's HPWORK
 /// queue, a dispatcher thread on the host test backend); keep it short and
 /// non-blocking.  Dropping the timer waits for a running callback to return,
-/// so never drop it from its own callback.
+/// so never drop it from its own callback. On FreeRTOS and host POSIX,
+/// even automatic drop requires a thread allowed to block, outside the
+/// FreeRTOS timer service task and all host timer callbacks. Refusal or
+/// unrecoverable cleanup failure traps even in release builds.
 pub struct Timer {
     handle: bindings::ove_timer_t,
     #[cfg(zero_heap)]

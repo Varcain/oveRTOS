@@ -2320,7 +2320,7 @@ pub struct ove_timer {
 }
 #[doc = " @brief Opaque handle for a software timer object."]
 pub type ove_timer_t = *mut ove_timer;
-#[doc = " @brief Timer expiry callback function prototype.\n\n Invoked when the timer period elapses, in thread context, on a thread the\n engine owns: the FreeRTOS timer service task, Zephyr's system work queue,\n NuttX's high-priority work queue (HPWORK), or a dispatcher thread on the\n host test backend, which reports ove_is_in_isr() true inside timer callbacks.\n Implementations must be non-blocking and short: they hold up every other\n timer, and other work, on that thread.  On Zephyr and\n NuttX, firings that pile up while a call is still pending may be merged\n into one.\n\n ove_timer_stop() may let one call that is already running or queued still\n run after it returns, and on FreeRTOS more than one (see there).\n ove_timer_deinit() and ove_timer_destroy() wait for a running call to\n finish, so never call them from the callback itself.\n\n @param[in] timer      Handle of the timer that fired.\n @param[in] user_data  Opaque pointer supplied at timer creation time."]
+#[doc = " @brief Timer expiry callback function prototype.\n\n Invoked when the timer period elapses, in thread context, on a thread the\n engine owns: the FreeRTOS timer service task, Zephyr's system work queue,\n NuttX's high-priority work queue (HPWORK), or a dispatcher thread on the\n host test backend, which reports ove_is_in_isr() true inside timer callbacks.\n Implementations must be non-blocking and short: they hold up every other\n timer, and other work, on that thread.  On Zephyr and\n NuttX, firings that pile up while a call is still pending may be merged\n into one.\n\n ove_timer_stop() may let one call that is already running or queued still\n run after it returns, and on FreeRTOS more than one (see there).\n ove_timer_deinit() and ove_timer_destroy() wait for a running call to\n finish, so never call them from the callback itself. On FreeRTOS and\n host POSIX, a timer callback must never release even a different timer.\n\n @param[in] timer      Handle of the timer that fired.\n @param[in] user_data  Opaque pointer supplied at timer creation time."]
 pub type ove_timer_fn =
     Option<unsafe extern "C" fn(timer: ove_timer_t, user_data: *mut core::ffi::c_void)>;
 unsafe extern "C" {
@@ -2335,7 +2335,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Stop and release resources held by a timer initialised with\n        ove_timer_init().\n\n Stops the timer if it is running and waits for a callback that is running\n to return, so the storage can be reused once this returns.  Never call it\n from the timer's own callback, which would wait for itself.  The static\n storage supplied at init time is not freed.\n\n @note Requires @c CONFIG_OVE_TIMER.\n\n @param[in] timer  Handle returned by ove_timer_init().\n\n @see ove_timer_init"]
+    #[doc = " @brief Stop and release resources held by a timer initialised with\n        ove_timer_init().\n\n Stops the timer if it is running and waits for a callback that is running\n to return, so the caller can reuse the storage once this returns. Never\n call it from the timer's own callback, which would wait for itself.\n\n On FreeRTOS and host POSIX, use a thread allowed to block\n (@c OVE_SYNC_CONTEXT_BLOCKING), outside the FreeRTOS timer service task\n and all host timer callbacks. These backends trap if cleanup is refused\n or fails irrecoverably, even in release builds.\n\n @note Requires @c CONFIG_OVE_TIMER.\n\n @param[in] timer  Handle returned by ove_timer_init().\n\n @see ove_timer_init"]
     pub fn ove_timer_deinit(timer: ove_timer_t);
 }
 unsafe extern "C" {
@@ -2374,7 +2374,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Stop and free a timer allocated with ove_timer_create().\n\n Waits for a callback that is running to return before freeing, as\n ove_timer_deinit() does; never call it from the timer's own callback.\n\n @note Requires @c CONFIG_OVE_TIMER and @c OVE_HEAP_TIMER.\n\n @param[in] timer  Handle returned by ove_timer_create().\n\n @see ove_timer_create"]
+    #[doc = " @brief Stop and free a timer allocated with ove_timer_create().\n\n Waits for a running callback to return before freeing. The same context\n restrictions and failure handling as @ref ove_timer_deinit apply.\n\n @note Requires @c CONFIG_OVE_TIMER and @c OVE_HEAP_TIMER.\n\n @param[in] timer  Handle returned by ove_timer_create().\n\n @see ove_timer_create"]
     pub fn ove_timer_destroy(timer: ove_timer_t);
 }
 unsafe extern "C" {

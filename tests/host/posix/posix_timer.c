@@ -121,18 +121,28 @@ static int timer_setup(struct ove_timer *t, ove_timer_fn callback, void *user_da
 	return OVE_OK;
 }
 
-/* Stop the dispatcher and reclaim its sync primitives.  Joins the thread so
- * any in-flight callback has returned before the caller frees the storage. */
-static void timer_teardown(struct ove_timer *t)
+static int timer_deinit_checked(ove_timer_t t)
 {
-	pthread_mutex_lock(&t->lock);
+	if (!t)
+		return OVE_ERR_INVALID_PARAM;
+	if (!t->created)
+		return OVE_OK;
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    pthread_equal(pthread_self(), t->thread))
+		return OVE_ERR_BUSY;
+
+	/* Only a successful join proves the dispatcher has stopped using the
+	 * timer. After requesting shutdown we cannot offer a retry. */
+	if (pthread_mutex_lock(&t->lock) != 0)
+		__builtin_trap();
 	t->stop = 1;
 	t->armed = 0;
-	pthread_cond_signal(&t->cond);
-	pthread_mutex_unlock(&t->lock);
-	pthread_join(t->thread, NULL);
-	pthread_mutex_destroy(&t->lock);
-	pthread_cond_destroy(&t->cond);
+	if (pthread_cond_signal(&t->cond) != 0 || pthread_mutex_unlock(&t->lock) != 0 ||
+	    pthread_join(t->thread, NULL) != 0 || pthread_mutex_destroy(&t->lock) != 0 ||
+	    pthread_cond_destroy(&t->cond) != 0)
+		__builtin_trap();
+	t->created = 0;
+	return OVE_OK;
 }
 
 int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_timer_fn callback,
@@ -150,11 +160,8 @@ int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_time
 
 void ove_timer_deinit(ove_timer_t timer)
 {
-	struct ove_timer *t = timer;
-	if (t && t->created) {
-		timer_teardown(t);
-		t->created = 0;
-	}
+	if (timer && timer_deinit_checked(timer) != OVE_OK)
+		__builtin_trap();
 }
 
 int ove_timer_start(ove_timer_t timer)
