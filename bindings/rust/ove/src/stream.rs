@@ -323,12 +323,14 @@ impl<const N: usize> Stream<N> {
     /// Wraps the C-level `ove_stream_set_notify`.
     ///
     /// # Safety
-    /// - `user_data` must remain valid for as long as the callback may
-    ///   fire — i.e. until either the stream is destroyed or
-    ///   `set_notify(None, ...)` clears the registration.
-    /// - `cb` may be invoked from any context the producer uses,
-    ///   including ISR. Its body must therefore be non-blocking and
-    ///   ISR-safe.
+    /// Serialize registrations, replacements and removals with each other.
+    /// Use task context with privileged mode on the FreeRTOS MPU port
+    /// and supervisor mode on Zephyr.
+    /// Concurrent sends capture the callback and data together. Keep code and
+    /// `user_data` valid until every saved or in-flight call finishes,
+    /// including after replacement or removal. Callbacks must support
+    /// concurrent and reentrant calls, be nonblocking and ISR-safe, and
+    /// never unwind across C.
     ///
     /// Higher-level users should reach for the async wrappers in
     /// `ove::async_runtime` instead of using this directly — they hide

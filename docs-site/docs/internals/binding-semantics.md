@@ -395,8 +395,25 @@ Keep callbacks short and nonblocking; the
   and `Result` methods `NotSupported`, before any effect; an unsupported Drop
   retains the resource and claim. ISR-named calls made by a task use the task
   operations. Relative waits work without TIME; `Instant` methods need it.
-- `AsyncEventGroup::arm` takes a shared reference; it has no exclusive-setup
-  guarantee like `AsyncQueue`'s.
+
+**Rust async notification setup**
+
+- `AsyncEventGroup::arm`, `AsyncStream::arm` and `AsyncUart::arm` now follow
+  `AsyncQueue`. Replace shared setup with `let ready = cell.init(wrapper).arm()?;`
+  using a static `StaticCell`. Setup takes `&'static mut self`. EventGroup needs
+  RESOURCE permission. Stream and UART need PRODUCER permission, including
+  the required task privilege. Share the returned `&'static Self` for async operations
+  and use `ready.inner()` for synchronous access. Even a failed attempt
+  consumes the static borrow. Each wrapper has a single waker slot.
+- Rust `Uart` no longer implements `Copy` or `Clone`. Borrow it for synchronous
+  I/O and move it into just one async wrapper per board handle. This prevents
+  another wrapper from replacing its RX wake callback.
+- For these three raw setters, serialize registrations, replacements and
+  removals with each other. Use task context with privileged mode on the
+  FreeRTOS MPU port and supervisor mode on Zephyr. Concurrent producers
+  capture the callback and data together, including active UART RX and
+  FreeRTOS EventGroup dispatch of previously queued sets. Keep both alive
+  through all saved and in-flight calls, even after removal or replacement.
 
 ---
 

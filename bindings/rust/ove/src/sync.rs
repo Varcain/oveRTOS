@@ -39,7 +39,7 @@ fn resource_context() -> bool {
     unsafe { bindings::ove_sync_context() & bindings::OVE_SYNC_CONTEXT_RESOURCE != 0 }
 }
 
-fn producer_context() -> bool {
+pub(crate) fn producer_context() -> bool {
     // SAFETY: a pointer-free query; masked task producers do not block or allocate.
     unsafe { bindings::ove_sync_context() & bindings::OVE_SYNC_CONTEXT_PRODUCER != 0 }
 }

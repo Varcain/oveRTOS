@@ -29,9 +29,8 @@ use crate::uart::Uart;
 
 /// Async wrapper around an [`ove::Uart`](crate::Uart).
 ///
-/// Same lifetime contract as the other `Async*` wrappers: methods take
-/// `&'static self` because the C-side notify callback retains a
-/// pointer to the internal `AtomicWaker`.
+/// Install the RX callback at the final address with [`Self::arm`].
+/// The callback retains a pointer to the internal `AtomicWaker`.
 pub struct AsyncUart {
     inner: Uart,
     waker: AtomicWaker,
@@ -50,17 +49,49 @@ impl AsyncUart {
         }
     }
 
-    /// Register the C-side notify callback. Must be called exactly once
-    /// after the wrapper reaches its final 'static location.
-    pub fn arm(&'static self) -> Result<()> {
-        // SAFETY: 'static wrapper, AtomicWaker pinned for program
-        // lifetime; trampoline performs an ISR-safe AtomicWaker::wake.
+    /// Install the wake callback once before sharing this wrapper.
+    /// Setup requires task PRODUCER permission or returns [`Error::NotSupported`].
+    /// Even on error, the static borrow retains the wrapper and prevents retries.
+    ///
+    /// ```no_run
+    /// fn setup(owner: &'static mut ove::AsyncUart) -> ove::Result<&'static ove::AsyncUart> {
+    ///     owner.arm()
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0596
+    /// fn setup(owner: &'static ove::AsyncUart) {
+    ///     let _ = owner.arm();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0499
+    /// fn setup(owner: &'static mut ove::AsyncUart) {
+    ///     let _ = owner.arm();
+    ///     let _ = owner.arm();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// fn setup(owner: &'static mut ove::AsyncUart) {
+    ///     let inner = owner.inner();
+    ///     let _ = owner.arm();
+    ///     let _still_live = inner;
+    /// }
+    /// ```
+    pub fn arm(&'static mut self) -> Result<&'static Self> {
+        if !crate::sync::producer_context() {
+            return Err(Error::NotSupported);
+        }
+        // SAFETY: the static waker survives every outcome. Native producers
+        // snapshot the callback and its data together, even during setup.
         unsafe {
             self.inner.set_rx_notify(
                 Some(uart_notify_trampoline),
                 &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )
+            )?;
         }
+        Ok(self)
     }
 
     /// Async read — awaits until at least one byte is available, then

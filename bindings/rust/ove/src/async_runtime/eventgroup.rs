@@ -35,13 +35,46 @@ impl AsyncEventGroup {
         }
     }
 
-    pub fn arm(&'static self) -> Result<()> {
+    /// Install the wake callback once before sharing this wrapper.
+    /// Call from a task with RESOURCE permission. Even on error, the
+    /// static borrow retains the wrapper and prevents retries.
+    ///
+    /// ```no_run
+    /// fn setup(owner: &'static mut ove::AsyncEventGroup) -> ove::Result<&'static ove::AsyncEventGroup> {
+    ///     owner.arm()
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0596
+    /// fn setup(owner: &'static ove::AsyncEventGroup) {
+    ///     let _ = owner.arm();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0499
+    /// fn setup(owner: &'static mut ove::AsyncEventGroup) {
+    ///     let _ = owner.arm();
+    ///     let _ = owner.arm();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// fn setup(owner: &'static mut ove::AsyncEventGroup) {
+    ///     let inner = owner.inner();
+    ///     let _ = owner.arm();
+    ///     let _still_live = inner;
+    /// }
+    /// ```
+    pub fn arm(&'static mut self) -> Result<&'static Self> {
+        // SAFETY: the static waker survives every outcome. Native producers
+        // snapshot the callback and its data together, even during setup.
         unsafe {
             self.inner.set_notify(
                 Some(eg_notify_trampoline),
                 &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )
+            )?;
         }
+        Ok(self)
     }
 
     /// Await one or more of the bits in `mask`. Returns the bit pattern

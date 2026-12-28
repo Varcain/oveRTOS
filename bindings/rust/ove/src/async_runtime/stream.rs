@@ -7,22 +7,8 @@
 //! Async wrapper around [`crate::Stream`] using the C-level
 //! `ove_stream_set_notify` notify hook.
 //!
-//! The pattern is the canonical "embassy primitive on top of an RTOS
-//! synchronous primitive":
-//!
-//!   1. The wrapper owns an `AtomicWaker`.
-//!   2. On construction it registers a C callback against the underlying
-//!      stream; the callback is `AtomicWaker::wake` via a void* user_data.
-//!   3. `read` polls the non-blocking `Stream::try_recv` first, and
-//!      when that reads nothing registers `cx.waker()` into the
-//!      AtomicWaker, then re-checks (avoids lost-wake races against the
-//!      producer).
-//!
-//! Lifetime constraint: the C callback retains a pointer to the
-//! AtomicWaker, so the AsyncStream's address must be stable for its
-//! entire lifetime. The simplest pattern is a `static` declaration or
-//! `Box::leak`. Methods take `&'static self` to enforce this at the
-//! type level.
+//! Install the wake callback with [`AsyncStream::arm`] after final
+//! placement. Reads register a waker and recheck the stream for data.
 
 use core::future::poll_fn;
 use core::task::Poll;
@@ -59,18 +45,49 @@ impl<const N: usize> AsyncStream<N> {
         }
     }
 
-    /// Register the C-side notify callback. Must be called exactly once,
-    /// and only after the wrapper is at its final 'static address.
-    pub fn arm(&'static self) -> Result<()> {
-        // SAFETY: the wrapper is 'static, so the waker pointer is valid
-        // for the rest of the program's lifetime; `notify_trampoline`
-        // dereferences it as `&AtomicWaker`, which is Sync.
+    /// Install the wake callback once before sharing this wrapper.
+    /// Setup requires task PRODUCER permission or returns [`Error::NotSupported`].
+    /// Even on error, the static borrow retains the wrapper and prevents retries.
+    ///
+    /// ```no_run
+    /// fn setup(owner: &'static mut ove::AsyncStream<8>) -> ove::Result<&'static ove::AsyncStream<8>> {
+    ///     owner.arm()
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0596
+    /// fn setup(owner: &'static ove::AsyncStream<8>) {
+    ///     let _ = owner.arm();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0499
+    /// fn setup(owner: &'static mut ove::AsyncStream<8>) {
+    ///     let _ = owner.arm();
+    ///     let _ = owner.arm();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// fn setup(owner: &'static mut ove::AsyncStream<8>) {
+    ///     let inner = owner.inner();
+    ///     let _ = owner.arm();
+    ///     let _still_live = inner;
+    /// }
+    /// ```
+    pub fn arm(&'static mut self) -> Result<&'static Self> {
+        if !crate::sync::producer_context() {
+            return Err(Error::NotSupported);
+        }
+        // SAFETY: the static waker survives every outcome. Native producers
+        // snapshot the callback and its data together, even during setup.
         unsafe {
             self.inner.set_notify(
                 Some(notify_trampoline),
                 &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )
+            )?;
         }
+        Ok(self)
     }
 
     /// Receive up to `buf.len()` bytes. Awaits until the stream's trigger
@@ -120,8 +137,7 @@ impl<const N: usize> AsyncStream<N> {
 /// `arm()` contract).
 unsafe extern "C" fn notify_trampoline(user_data: *mut core::ffi::c_void) {
     // SAFETY: the pointer was set up by AsyncStream::arm; the target is
-    // a valid AtomicWaker pinned for 'static. AtomicWaker::wake is
-    // lock-free and ISR-safe.
+    // a valid AtomicWaker pinned for 'static.
     let waker = unsafe { &*(user_data as *const AtomicWaker) };
     waker.wake();
 }

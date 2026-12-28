@@ -374,8 +374,13 @@ impl EventGroup {
     /// Setup requires RESOURCE permission.
     ///
     /// # Safety
-    /// Serialize setup/replacement/removal with producers, deferred dispatch
-    /// and other registrations. Keep callback code and `user_data` valid through
+    /// Serialize registrations, replacements and removals with each other.
+    /// Use task context with privileged mode on the FreeRTOS MPU port
+    /// and supervisor mode on Zephyr.
+    /// Concurrent producers capture the callback and data together.
+    /// FreeRTOS chooses the pair at deferred dispatch, even for sets
+    /// queued before setup.
+    /// Keep callback code and `user_data` valid through
     /// pending dispatch and saved/in-flight tails, including after removal or
     /// native teardown; neither is a callback-data reclamation fence.
     /// Task sets notify inside their call. FreeRTOS ISR sets notify later in the

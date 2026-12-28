@@ -54,8 +54,22 @@ pub enum FlowControl {
 /// UART driver.
 ///
 /// Wraps an opaque `ove_uart_t` handle provided by the board configuration.
-/// Construct via [`Uart::from_handle`].
-#[derive(Debug, Copy, Clone)]
+/// Construct via [`Uart::from_handle`]. Borrow the handle for synchronous
+/// I/O. Moving it into an async wrapper reserves the single RX hook.
+///
+/// ```compile_fail,E0382
+/// fn duplicate(uart: ove::Uart) {
+///     let _first = uart;
+///     let _second = uart;
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// fn duplicate(uart: ove::Uart) {
+///     let _second = uart.clone();
+/// }
+/// ```
+#[derive(Debug)]
 pub struct Uart {
     handle: bindings::ove_uart_t,
 }
@@ -64,7 +78,8 @@ impl Uart {
     /// Wrap an existing `ove_uart_t` handle.
     ///
     /// # Safety
-    /// `handle` must be a valid UART handle returned by the substrate.
+    /// `handle` must stay valid for all uses, including permanent async
+    /// registration and callbacks.
     /// The caller is responsible for ensuring no other `Uart` wrapper
     /// exists for the same handle concurrently.
     #[inline]
@@ -128,10 +143,12 @@ impl Uart {
     /// `ove_stream_set_notify` on the UART's internal RX stream.
     ///
     /// # Safety
-    /// Same as [`crate::Stream::set_notify`]: `user_data` must outlive
-    /// the registration, and `cb` must be ISR-safe (UART RX
-    /// typically pushes from ISR context via
-    /// `ove_uart_rx_isr_push`).
+    /// Follow [`crate::Stream::set_notify`] for the RX stream.
+    /// Serialize registrations, replacements and removals with each other.
+    /// Use task context with privileged mode on the FreeRTOS MPU port
+    /// and supervisor mode on Zephyr.
+    /// Active RX can capture the callback and data together and invoke
+    /// them from an ISR, even after replacement or removal returns.
     #[cfg(has_async)]
     #[inline]
     pub unsafe fn set_rx_notify(
