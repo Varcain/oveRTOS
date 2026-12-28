@@ -121,6 +121,8 @@ int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(
 		refuse(active);
 		return EINVAL;
 	}
+	active->attr_ready = false;
+	active->prepared_attr = NULL;
 	for (unsigned i = 0; i < 2; ++i) {
 		if (arg == active->timer_storage[i]) {
 			active->starts[i] =
@@ -173,12 +175,10 @@ int __wrap_pthread_attr_setstacksize(pthread_attr_t *attr, size_t size)
 		active->applied_size = TEST_STACK_BYTES;
 		active->apply_status = active->size_status = active->guard_status =
 			active->guard_read_status = -1;
-		long page = sysconf(_SC_PAGESIZE);
-		if (rc || size != 512u * 1024u || page <= 0 || page > 1024 * 1024) {
+		if (rc || size != 512u * 1024u) {
 			refuse(active);
 			return rc ? rc : EINVAL;
 		}
-		active->guard_size = (size_t)page;
 		active->apply_status = __real_pthread_attr_setstacksize(attr, TEST_STACK_BYTES);
 		if (!active->apply_status)
 			active->size_status = pthread_attr_getstacksize(attr, &active->readback);
@@ -318,6 +318,10 @@ int main(int argc, char **argv)
 		return 2;
 	unsigned failures = 0;
 	struct observation state = {0};
+	long page = sysconf(_SC_PAGESIZE);
+	if (page <= 0 || page > 1024 * 1024)
+		return 2;
+	state.guard_size = (size_t)page;
 	atomic_init(&state.refused, false);
 	state.slots[0].after_leave = state.slots[1].after_leave = -1;
 	if (pthread_mutex_init(&state.lock, NULL))
@@ -334,8 +338,7 @@ int main(int argc, char **argv)
 	ove_timer_t timers[2] = {NULL, NULL};
 	bool created[2] = {false, false};
 	struct callback_arg args[2] = {{&state, 0}, {&state, 1}};
-	/* Serial creation keeps shared attribute setup single-threaded. The start
-     * recorder sets a private worker tag without comparing retired thread IDs. */
+	/* The start recorder tags each worker without comparing retired thread IDs. */
 	for (unsigned i = 0; i < 2; ++i) {
 		if (ove_timer_init_ns(&timers[i], &storage[i], callback, &args[i], 1000000, 1)) {
 			state.refused = true;
@@ -386,8 +389,8 @@ int main(int argc, char **argv)
 	check(&failures, initial_outside && outside_a && outside_b && !ove_is_in_isr(),
 	      "main remains outside overlapping dispatcher contexts");
 	check(&failures,
-	      state.stack_calls == 1 && state.stack_size == 512u * 1024u && state.stack_status == 0,
-	      "dispatcher stack request succeeds before both serial creates");
+	      state.stack_calls == 2 && state.stack_size == 512u * 1024u && state.stack_status == 0,
+	      "each dispatcher requests its stack before creation");
 	check(&failures, __real_posix_irq_enter_isr && __real_posix_irq_leave_isr,
 	      "supported timer context has real entry and exit helpers");
 	for (unsigned i = 0; i < 2; ++i) {

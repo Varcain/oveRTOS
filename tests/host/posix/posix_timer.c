@@ -18,24 +18,6 @@ void posix_irq_leave_isr(void);
 #define OVE_POSIX_ISR_ENTER() posix_irq_enter_isr()
 #define OVE_POSIX_ISR_LEAVE() posix_irq_leave_isr()
 
-/* The dispatcher runs the user callback, so it needs a generous stack:
- * sanitizer-instrumented builds want ~140 KB (TSan) / ~96 KB (ASan), and
- * the Zig 0.16 toolchain's TLS footprint inflates glibc's dynamic
- * stack-min above 256 KB on x86_64-linux.  512 KB covers every flavour. */
-static pthread_attr_t s_timer_thread_attr;
-static int s_timer_thread_attr_initialized;
-
-static pthread_attr_t *get_timer_thread_attr(void)
-{
-	if (!s_timer_thread_attr_initialized) {
-		if (pthread_attr_init(&s_timer_thread_attr) == 0) {
-			(void)pthread_attr_setstacksize(&s_timer_thread_attr, 512u * 1024u);
-			s_timer_thread_attr_initialized = 1;
-		}
-	}
-	return s_timer_thread_attr_initialized ? &s_timer_thread_attr : NULL;
-}
-
 static void timespec_add_ns(struct timespec *ts, uint64_t ns)
 {
 	ts->tv_sec += (time_t)(ns / 1000000000ULL);
@@ -120,7 +102,17 @@ static int timer_setup(struct ove_timer *t, ove_timer_fn callback, void *user_da
 		pthread_cond_destroy(&t->cond);
 		return OVE_ERR_NO_MEMORY;
 	}
-	if (pthread_create(&t->thread, get_timer_thread_attr(), timer_dispatch, t) != 0) {
+
+	/* Leave room for instrumented callbacks and Zig 0.16 TLS, which raises
+	 * glibc's minimum stack above 256 KiB on x86_64-linux. */
+	pthread_attr_t attr;
+	int have_attr = pthread_attr_init(&attr) == 0;
+	if (have_attr)
+		(void)pthread_attr_setstacksize(&attr, 512u * 1024u);
+	rc = pthread_create(&t->thread, have_attr ? &attr : NULL, timer_dispatch, t);
+	if (have_attr)
+		pthread_attr_destroy(&attr);
+	if (rc != 0) {
 		pthread_mutex_destroy(&t->lock);
 		pthread_cond_destroy(&t->cond);
 		return OVE_ERR_NO_MEMORY;
