@@ -17,6 +17,7 @@
 #include <ove/types.hpp>
 
 #include <cassert>
+#include <cstdlib>
 #ifndef CONFIG_OVE_ZERO_HEAP
 #include <memory> /* std::unique_ptr in the capturing trampoline */
 #endif
@@ -350,6 +351,8 @@ template <typename F> inline void capturing_trampoline(void *ctx)
  *
  * Creates and starts a thread on construction.  The thread is destroyed and
  * the underlying kernel resource is released on destruction.
+ * Join, destruction and move assignment must run in another task.
+ * Self-join or a failed native join aborts even in release builds.
  *
  * In zero-heap mode (`CONFIG_OVE_ZERO_HEAP`) the stack is stored as a
  * member array and move operations are disabled.
@@ -555,8 +558,7 @@ template <size_t StackSize = 0> class Thread
 	 * For cooperative workers, call @ref request_stop before @c join if
 	 * the worker's loop terminates on the stop flag.  Workers without
 	 * cooperative logic must terminate on their own; otherwise @c join
-	 * blocks indefinitely.  Calling @c join from the worker thread
-	 * itself deadlocks.
+	 * blocks indefinitely. Calling @c join from the worker itself aborts.
 	 *
 	 * Safe to call after @ref detach (no-op, since the handle is already
 	 * null).
@@ -793,13 +795,17 @@ template <size_t StackSize = 0> class Thread
 	{
 		if (!handle_)
 			return;
+		if (ove_thread_get_self() == handle_)
+			std::abort();
 		if (request_stop)
 			ove_thread_request_stop(handle_);
 #ifdef CONFIG_OVE_ZERO_HEAP
-		ove_thread_deinit(handle_);
+		int err = ove_thread_deinit(handle_);
 #else
-		ove_thread_destroy(handle_);
+		int err = ove_thread_destroy(handle_);
 #endif
+		if (err != OVE_OK)
+			std::abort();
 		handle_ = nullptr;
 	}
 

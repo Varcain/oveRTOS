@@ -151,7 +151,11 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   sleep calls pass this through. Spawning and owner teardown are task-context
   only. Rust heap `spawn` and Zig `spawn` allocate first. C++ construction
   asserts on the error. Rust `join()` returns `Error::WouldBlock`. Rust Drop
-  and C++ and Zig teardown discard the error.
+  discards the error.
+- In C++ and Zig, self-join and native teardown errors are fatal even in release builds.
+  C++ aborts on explicit `join()`, destruction or replacement by move assignment.
+  Zig `deinit()` panics before freeing the stack and storage. Neither binding
+  clears the handle on failure.
 - Native pthread workers have no oveRTOS identity even when an oveRTOS task
   created them; they do not inherit its stop flag or state attribution.
 - `Priority` is a level on the 0..31 scale in every binding. The named values

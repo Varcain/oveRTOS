@@ -581,14 +581,19 @@ pub fn Thread(comptime stack_size: usize) type {
         /// and free the allocator-managed backing.  Cooperative workers
         /// (those polling [`StopToken.isStopped`]) exit cleanly.
         /// Workers that ignore the flag block here indefinitely.
+        /// Call from another task. Self-join or a failed native join
+        /// panics before freeing the backing, including in release builds.
         ///
         /// Idempotent — clears `handle` and `backing` after teardown so a
         /// redundant `defer t.deinit()` after an explicit `deinit()` (or
         /// after `detach()`) is a safe no-op rather than a double free.
         pub fn deinit(self: *Self) void {
             if (self.handle) |h| {
+                if (c.ove_thread_get_self() == h)
+                    @panic("cannot join the current thread");
                 c.ove_thread_request_stop(h);
-                _ = c.ove_thread_deinit(h);
+                if (c.ove_thread_deinit(h) != c.OVE_OK)
+                    @panic("ove_thread_deinit failed");
                 self.handle = null;
             }
             if (self.backing) |b| {
