@@ -27,6 +27,8 @@
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
+#[cfg(zero_heap)]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bindings;
 use crate::error::{Error, Result};
@@ -49,6 +51,8 @@ use crate::error::{Error, Result};
 /// embeds the `[u8; N]` ring buffer the stream needs.
 #[allow(dead_code)]
 pub struct StreamStorage<const N: usize> {
+    #[cfg(zero_heap)]
+    claimed: AtomicBool,
     storage: UnsafeCell<MaybeUninit<bindings::ove_stream_storage_t>>,
     buffer: UnsafeCell<MaybeUninit<[u8; N]>>,
 }
@@ -59,6 +63,8 @@ impl<const N: usize> StreamStorage<N> {
     #[inline]
     pub const fn new() -> Self {
         Self {
+            #[cfg(zero_heap)]
+            claimed: AtomicBool::new(false),
             storage: UnsafeCell::new(MaybeUninit::zeroed()),
             buffer: UnsafeCell::new(MaybeUninit::uninit()),
         }
@@ -71,8 +77,20 @@ impl<const N: usize> Default for StreamStorage<N> {
     }
 }
 
-// SAFETY: see crate::MutexStorage.
+// SAFETY: only the claim holder can access either cell. Heap streams ignore both.
 unsafe impl<const N: usize> Sync for StreamStorage<N> {}
+
+// Fields drop after Stream::drop runs native deinit. A failed init drops
+// the local claim immediately, while forgetting the stream keeps it held.
+#[cfg(zero_heap)]
+struct Claim(&'static AtomicBool);
+
+#[cfg(zero_heap)]
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// Byte-oriented stream buffer with compile-time buffer size.
 ///
@@ -80,6 +98,8 @@ unsafe impl<const N: usize> Sync for StreamStorage<N> {}
 /// threads or between ISR and thread contexts. `N` is the buffer size in bytes.
 pub struct Stream<const N: usize> {
     handle: bindings::ove_stream_t,
+    #[cfg(zero_heap)]
+    claim: Option<Claim>,
 }
 
 impl<const N: usize> Stream<N> {
@@ -95,8 +115,8 @@ impl<const N: usize> Stream<N> {
     /// Create from caller-provided static storage and buffer.
     ///
     /// # Safety
-    /// - `storage` must outlive the `Stream` and not be shared.
-    /// - `buffer` must point to at least `N` bytes and outlive the `Stream`.
+    /// - Give C exclusive access to both `storage` and the `N` writable
+    ///   bytes at `buffer` until deinit returns, forever if forgotten.
     #[cfg(zero_heap)]
     pub unsafe fn from_static(
         storage: *mut bindings::ove_stream_storage_t,
@@ -106,12 +126,17 @@ impl<const N: usize> Stream<N> {
         let mut handle: bindings::ove_stream_t = core::ptr::null_mut();
         let rc = unsafe { bindings::ove_stream_init(&mut handle, storage, buffer, N, trigger) };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            claim: None,
+        })
     }
 
     /// Mode-agnostic constructor (see [`crate::Mutex::create`]).  Heap mode
     /// ignores `storage`; zero-heap mode backs the stream with its storage and
-    /// embedded byte buffer.
+    /// embedded byte buffer. In zero-heap mode, reuse returns [`Error::Busy`]
+    /// until the previous stream finishes dropping. Forgetting the stream
+    /// reserves both buffers permanently.
     pub fn create(storage: &'static StreamStorage<N>, trigger: usize) -> Result<Self> {
         #[cfg(not(zero_heap))]
         {
@@ -120,9 +145,16 @@ impl<const N: usize> Stream<N> {
         }
         #[cfg(zero_heap)]
         {
+            if storage.claimed.swap(true, Ordering::Acquire) {
+                return Err(Error::Busy);
+            }
+            let claim = Claim(&storage.claimed);
             let sptr = UnsafeCell::raw_get(&storage.storage).cast();
             let bptr = UnsafeCell::raw_get(&storage.buffer).cast::<core::ffi::c_void>();
-            unsafe { Self::from_static(sptr, bptr, trigger) }
+            // SAFETY: this claim covers both static cells until deinit.
+            let mut stream = unsafe { Self::from_static(sptr, bptr, trigger) }?;
+            stream.claim = Some(claim);
+            Ok(stream)
         }
     }
 
@@ -314,3 +346,69 @@ impl<const N: usize> Stream<N> {
 }
 
 crate::ove_handle_impl!(Stream<const N: usize>, ove_stream_destroy, ove_stream_deinit);
+
+#[cfg(all(test, zero_heap, feature = "std"))]
+mod ownership {
+    use super::*;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    static SLOT: StreamStorage<16> = StreamStorage::new();
+    static INITS: AtomicUsize = AtomicUsize::new(0);
+    static BUSY_DURING_DROP: AtomicBool = AtomicBool::new(false);
+
+    // Inert native calls leave the storage and byte buffer untouched.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn ove_stream_init(
+        out: *mut bindings::ove_stream_t,
+        storage: *mut bindings::ove_stream_storage_t,
+        _: *mut core::ffi::c_void,
+        size: usize,
+        trigger: usize,
+    ) -> i32 {
+        if trigger > size {
+            return Error::InvalidParam.to_code();
+        }
+        if storage == SLOT.storage.get().cast() {
+            INITS.fetch_add(1, Relaxed);
+        }
+        unsafe { out.write(storage.cast()) };
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_stream_deinit(handle: bindings::ove_stream_t) {
+        if handle == SLOT.storage.get().cast() {
+            let other = Stream::create(&SLOT, 1);
+            BUSY_DURING_DROP.store(matches!(other, Err(Error::Busy)), Relaxed);
+            core::mem::forget(other);
+        }
+    }
+
+    #[test]
+    fn exclusive_until_deinit_returns() {
+        assert!(matches!(
+            Stream::create(&SLOT, 17),
+            Err(Error::InvalidParam)
+        ));
+        let owner = Stream::create(&SLOT, 1).unwrap();
+        let other = std::thread::spawn(|| Stream::create(&SLOT, 1))
+            .join()
+            .unwrap();
+        assert!(matches!(other, Err(Error::Busy)));
+        drop(owner);
+        assert!(BUSY_DURING_DROP.load(Relaxed));
+        core::mem::forget(Stream::create(&SLOT, 1).unwrap());
+        assert!(matches!(Stream::create(&SLOT, 1), Err(Error::Busy)));
+        assert_eq!(INITS.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn macro_reuses_only_after_drop() {
+        fn make() -> Stream<16> {
+            crate::stream!(16, 1)
+        }
+        drop(make());
+        let _owner = make();
+        assert!(std::panic::catch_unwind(make).is_err());
+    }
+}

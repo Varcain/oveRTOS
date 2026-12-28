@@ -370,6 +370,9 @@ macro_rules! thread {
 
 /// Create a [`crate::Stream`] that works in both heap and zero-heap modes.
 ///
+/// Panics on creation failure, including zero-heap reuse of the same
+/// expansion before the previous stream has finished dropping.
+///
 /// # Example
 /// ```ignore
 /// let s = ove::stream!(256, 1);
@@ -384,16 +387,8 @@ macro_rules! stream {
         }
         #[cfg(zero_heap)]
         {
-            static mut _S: $crate::ffi::ove_stream_storage_t = unsafe { core::mem::zeroed() };
-            static mut _B: [u8; $N] = [0u8; $N];
-            unsafe {
-                $crate::Stream::<$N>::from_static(
-                    core::ptr::addr_of_mut!(_S),
-                    core::ptr::addr_of_mut!(_B) as *mut _,
-                    $trigger,
-                )
-            }
-            .unwrap()
+            static _S: $crate::StreamStorage<$N> = $crate::StreamStorage::new();
+            $crate::Stream::create(&_S, $trigger).unwrap()
         }
     }};
 }

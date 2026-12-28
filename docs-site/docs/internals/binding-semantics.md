@@ -231,6 +231,13 @@ directly.
 
 ## Stream
 
+In zero-heap Rust, `Stream::create` now returns `Error::Busy` when the same
+`StreamStorage` is still in use. Each `stream!` expansion unwraps this result,
+so overlapping calls at one site panic. Share a reference to the existing
+stream or use separate statics for independent streams. Dropping the owner
+releases the storage and ring buffer after native cleanup. Forgetting it
+reserves both permanently. Heap mode is unchanged.
+
 A stream moves bytes, so its calls report how many moved rather than failing
 when a full stream or a timeout moved fewer than asked. The wrappers pass the C
 result through; the C contract (see the [IPC reference](../api/ipc.md)) is that
