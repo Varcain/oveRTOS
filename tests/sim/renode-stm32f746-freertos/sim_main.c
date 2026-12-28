@@ -273,9 +273,12 @@ int main(void)
 	__HAL_RCC_GPIOH_CLK_ENABLE();
 	__HAL_RCC_GPIOI_CLK_ENABLE();
 
-	/* The loopback model needs SPI1 clocked. The production SPI MSP
-	 * enables it as part of physical pin setup. */
+	/* The synchronous fixture uses SPI1. The board MSP wires SPI2,
+	 * which we exercise separately with an async loopback in Renode. */
 	__HAL_RCC_SPI1_CLK_ENABLE();
+#ifndef OVE_HW
+	__HAL_RCC_SPI2_CLK_ENABLE();
+#endif
 
 	/* Enable the Ethernet clock before HAL_ETH_Init reaches the MAC. */
 	__HAL_RCC_ETH_CLK_ENABLE();

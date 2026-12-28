@@ -439,18 +439,24 @@ static SPI_TEST_STATIC int s_async_spi_marker;
 static int s_async_spi_retained;
 static SPI_TEST_STATIC ove_spi_storage_t s_async_spi_storage;
 static SPI_TEST_STATIC uint8_t s_async_spi_tx[4], s_async_spi_rx[4];
+#if defined(OVE_RENODE_STM32F746) && !defined(OVE_HW)
+static const int spi_loopback = 1;
+#else
+static const int spi_loopback = 0;
+#endif
 
 static void async_spi_cb(int result, void *user_data)
 {
-	*(int *)user_data = 1;
+	*(int *)user_data = spi_loopback && ove_is_in_isr() ? -1 : 1;
 	s_async_spi_result = result;
-	atomic_store(&s_async_spi_done, 1);
+	atomic_fetch_add(&s_async_spi_done, 1);
 }
 
 static void test_async_spi_transfer_completion_fires(void **state)
 {
 	(void)state;
 	if (s_async_spi_retained) {
+		assert_false(spi_loopback);
 		skip();
 		return;
 	}
@@ -460,7 +466,7 @@ static void test_async_spi_transfer_completion_fires(void **state)
 
 	ove_spi_t spi = NULL;
 	struct ove_spi_cfg cfg = {
-		.instance = 0,
+		.instance = spi_loopback ? 1 : 0,
 		.clock_hz = 1000000,
 		.mode = OVE_SPI_MODE_0,
 		.bit_order = OVE_SPI_MSB_FIRST,
@@ -473,31 +479,35 @@ static void test_async_spi_transfer_completion_fires(void **state)
 	memcpy(s_async_spi_tx, initial, sizeof(initial));
 	memset(s_async_spi_rx, 0, sizeof(s_async_spi_rx));
 
-	rc = ove_spi_transfer_async(spi, NULL, s_async_spi_tx, s_async_spi_rx,
-				    sizeof(s_async_spi_tx), async_spi_cb, &s_async_spi_marker);
-	if (rc == OVE_ERR_NOT_SUPPORTED) {
-		ove_spi_deinit(spi);
-		skip();
-		return;
+	/* The Renode SPI2 slave is always present. Require IRQ delivery
+	 * and reuse of the same handle after the first callback. */
+	for (int n = 1; n <= (spi_loopback ? 2 : 1); ++n) {
+		rc = ove_spi_transfer_async(spi, NULL, s_async_spi_tx, s_async_spi_rx,
+					    sizeof(s_async_spi_tx), async_spi_cb,
+					    &s_async_spi_marker);
+		if (rc != OVE_OK) {
+			ove_spi_deinit(spi);
+			if (!spi_loopback && rc == OVE_ERR_NOT_SUPPORTED)
+				skip();
+			else
+				assert_int_equal(rc, OVE_OK);
+			return;
+		}
+		for (int i = 0; i < 1000 && atomic_load(&s_async_spi_done) < n; i++)
+			ove_thread_sleep_ms(1);
+		int done = atomic_load(&s_async_spi_done);
+		if (done != n) {
+			s_async_spi_retained = 1;
+			ove_spi_deinit(spi);
+			if (!spi_loopback && !done)
+				skip();
+			else
+				assert_int_equal(done, n);
+			return;
+		}
+		assert_int_equal(s_async_spi_marker, 1);
+		assert_int_equal(s_async_spi_result, OVE_OK);
 	}
-	assert_int_equal(rc, OVE_OK);
-
-	/* Worker-thread fallback completes asynchronously (stub: loopback
-	 * in pthread; STM32: HAL_SPI_TransmitReceive_IT + NVIC ISR). On
-	 * Renode-simulated STM32 the IT completion needs a peripheral
-	 * that actually clocks data — without a slave, the transfer never
-	 * completes. Treat that as a no-device skip rather than a failure
-	 * since the submission path was verified above. */
-	for (int i = 0; i < 1000 && !atomic_load(&s_async_spi_done); i++)
-		ove_thread_sleep_ms(1);
-	if (!atomic_load(&s_async_spi_done)) {
-		s_async_spi_retained = 1;
-		ove_spi_deinit(spi);
-		skip();
-		return;
-	}
-	assert_int_equal(s_async_spi_marker, 1);
-	assert_int_equal(s_async_spi_result, OVE_OK);
 
 	ove_spi_deinit(spi);
 }

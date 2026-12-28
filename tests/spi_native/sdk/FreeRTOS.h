@@ -32,6 +32,7 @@ typedef int BaseType_t;
 typedef void (*TimerCallbackFunction_t)(TimerHandle_t);
 typedef void (*PendedFunction_t)(void *, uint32_t);
 #define configTICK_RATE_HZ 1000
+#define configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY 5
 #define pdTRUE 1
 #define pdFALSE 0
 #define pdPASS 1

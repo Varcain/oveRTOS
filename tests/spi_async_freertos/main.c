@@ -54,15 +54,21 @@ static void rust_executor(void *argument)
 static _Alignas(2) uint8_t tx[4] = {1, 2, 3, 4}, rx[5][4];
 
 #ifndef OVE_RUST_SPI_TEST /* Rust links the real FreeRTOS provider. */
+static unsigned irq_lock_depth;
+static void check(int value, const char *message);
 ove_irq_key_t ove_irq_lock(void)
 {
+	ove_irq_key_t key = 0;
 	if (in_tick)
-		return (UINT64_C(1) << 63) | taskENTER_CRITICAL_FROM_ISR();
-	taskENTER_CRITICAL();
-	return 0;
+		key = (UINT64_C(1) << 63) | taskENTER_CRITICAL_FROM_ISR();
+	else
+		taskENTER_CRITICAL();
+	++irq_lock_depth;
+	return key;
 }
 void ove_irq_unlock(ove_irq_key_t key)
 {
+	--irq_lock_depth;
 	if (key & (UINT64_C(1) << 63))
 		taskEXIT_CRITICAL_FROM_ISR((UBaseType_t)key);
 	else
@@ -135,13 +141,53 @@ HAL_StatusTypeDef HAL_SPI_Receive_IT(SPI_HandleTypeDef *h, uint8_t *p, uint16_t 
 {
 	return HAL_SPI_TransmitReceive_IT(h, NULL, p, n);
 }
+/* Missing vectors must fail the bounded completion check. */
+void SPI1_IRQHandler(void) __attribute__((weak));
+void SPI2_IRQHandler(void) __attribute__((weak));
+void SPI3_IRQHandler(void) __attribute__((weak));
+void SPI4_IRQHandler(void) __attribute__((weak));
+void SPI5_IRQHandler(void) __attribute__((weak));
+static void (*const vectors[5])(void) = {SPI1_IRQHandler, SPI2_IRQHandler, SPI3_IRQHandler,
+					 SPI4_IRQHandler, SPI5_IRQHandler};
+static atomic_bool enabled[5], priority_set[5], cleared[5];
+static unsigned current_irq;
+void HAL_NVIC_SetPriority(IRQn_Type irq, uint32_t priority, uint32_t sub)
+{
+#ifndef OVE_RUST_SPI_TEST
+	check(irq_lock_depth == 0, "SPI priority set outside ove_irq_lock");
+#endif
+	assert(priority == configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY && sub == 0);
+	atomic_store(&priority_set[irq], true);
+}
+void HAL_NVIC_EnableIRQ(IRQn_Type irq)
+{
+	assert(atomic_load(&priority_set[irq]));
+	atomic_store(&cleared[irq], false);
+	atomic_store(&enabled[irq], true);
+}
+void HAL_NVIC_DisableIRQ(IRQn_Type irq)
+{
+	atomic_store(&enabled[irq], false);
+}
+void HAL_NVIC_ClearPendingIRQ(IRQn_Type irq)
+{
+	assert(!atomic_load(&enabled[irq]));
+	atomic_store(&cleared[irq], true);
+}
+void HAL_SPI_IRQHandler(SPI_HandleTypeDef *handle)
+{
+	SPI_HandleTypeDef *expected = atomic_exchange(&pending[current_irq], NULL);
+	assert(in_tick && expected && handle == expected);
+	HAL_SPI_TxRxCpltCallback(handle);
+}
 void vApplicationTickHook(void)
 {
 	in_tick = 1;
 	for (unsigned i = 0; i < 5; ++i) {
-		SPI_HandleTypeDef *h = atomic_exchange(&pending[i], NULL);
-		if (h)
-			HAL_SPI_TxRxCpltCallback(h);
+		if (atomic_load(&pending[i]) && atomic_load(&enabled[i]) && vectors[i]) {
+			current_irq = i;
+			vectors[i]();
+		}
 	}
 	in_tick = 0;
 }
@@ -243,8 +289,11 @@ static void run_test(void *argument)
 	check(atomic_load(&isr_pends) == 5, "real tick ISR completed all native transfers");
 	check(atomic_load(&queue_failures) >= 1, "real FromISR queue rejection observed");
 	check(atomic_load(&notifications) == 0, "full daemon queue retains notifications");
-	for (unsigned i = 0; i < 5; ++i)
+	for (unsigned i = 0; i < 5; ++i) {
+		check(vectors[i] && !atomic_load(&pending[i]), "SPI vector dispatched to HAL");
+		check(!atomic_load(&enabled[i]) && atomic_load(&cleared[i]), "SPI IRQ retired");
 		ove_spi_destroy(handles[i]);
+	}
 	check(atomic_load(&closes) == 0, "pending destroy retains native resources");
 	vTaskDelay(35);
 	check(atomic_load(&notifications) == 5, "periodic kernel timer recovers all notifications");

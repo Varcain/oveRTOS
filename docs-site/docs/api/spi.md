@@ -74,6 +74,13 @@ a live handle, but cannot reuse a consumed handle. Callback completion alone
 does not join an independently active close call. Raw admission/destruction
 races and physical bus coordination remain caller responsibilities.
 
+On STM32F7 with FreeRTOS and `CONFIG_OVE_ASYNC`, the SPI driver owns the
+SPI1–SPI5 interrupt vectors where present. Keep the peripheral clock enabled
+through completion. Async submission returns `OVE_ERR_NOT_SUPPORTED` if
+the clock is off. The STM32F746G Discovery board configures SPI2
+(`instance = 1`). Reserve the physical bus against other handles and native
+users externally.
+
 FreeRTOS delivers callbacks on its existing timer daemon. A prestarted static
 10ms retry timer recovers from a full daemon queue, with at most four nodes per
 visit. Zephyr uses a permanent dispatcher on the same system queue as transfer

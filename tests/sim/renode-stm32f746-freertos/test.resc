@@ -15,10 +15,9 @@ sysbus LoadELF $bin
 # platform doesn't include one; we add it here.
 machine LoadPlatformDescriptionFromString "uartSemihosting: UART.SemihostingUart @ cpu"
 
-# SPI loopback peripheral — backs test_renode_spi_loopback.  Echoes every
-# transmitted byte as the received byte so the ove_spi_*  →  HAL_SPI_*
-# →  STM32SPI  →  SPILoopback chain produces rx == tx.
+# SPI1 exercises blocking transfers and SPI2 exercises IRQ completion.
 machine LoadPlatformDescriptionFromString "spi1_loopback: SPI.SPILoopback @ spi1"
+machine LoadPlatformDescriptionFromString "spi2_loopback: SPI.SPILoopback @ spi2"
 
 # Route the SemihostingUart output to a file so the outer harness can
 # grep for the CMocka summary after the run.

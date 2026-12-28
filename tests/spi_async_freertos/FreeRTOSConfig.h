@@ -6,6 +6,7 @@
 #define configUSE_PREEMPTION 1
 #define configUSE_IDLE_HOOK 0
 #define configUSE_TICK_HOOK 1
+#define configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY 5
 #ifdef OVE_ARM
 #define __FPU_PRESENT 1
 #define __FPU_USED 1

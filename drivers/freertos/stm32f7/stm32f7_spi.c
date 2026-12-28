@@ -97,11 +97,40 @@ void ove_hal_spi_close(ove_spi_t spi)
 	HAL_SPI_DeInit(&spi->hal_handle);
 }
 
+#ifdef CONFIG_OVE_ASYNC
+/* HAL_SPI_Init can succeed even when the board MSP skipped this bus. */
+static int spi_clock_enabled(unsigned int instance)
+{
+	switch (instance) {
+	case 0:
+		return __HAL_RCC_SPI1_IS_CLK_ENABLED();
+	case 1:
+		return __HAL_RCC_SPI2_IS_CLK_ENABLED();
+	case 2:
+		return __HAL_RCC_SPI3_IS_CLK_ENABLED();
+#ifdef SPI4
+	case 3:
+		return __HAL_RCC_SPI4_IS_CLK_ENABLED();
+#endif
+#ifdef SPI5
+	case 4:
+		return __HAL_RCC_SPI5_IS_CLK_ENABLED();
+#endif
+	default:
+		return 0;
+	}
+}
+#endif
+
 int ove_hal_spi_validate_transfer(ove_spi_t spi, size_t len, int asynchronous)
 {
 	size_t width = spi->word_size == 16 ? 2 : 1;
 	if (asynchronous && len / width > UINT16_MAX)
 		return OVE_ERR_INVALID_PARAM;
+#ifdef CONFIG_OVE_ASYNC
+	if (asynchronous && !spi_clock_enabled(spi->instance))
+		return OVE_ERR_NOT_SUPPORTED;
+#endif
 	return OVE_OK;
 }
 
@@ -258,38 +287,59 @@ void ove_hal_spi_async_retire(ove_spi_t spi)
 	 * retains its list node until the already-running retry timer visits. */
 }
 
-/*
- * IT-mode async transfer. Uses HAL_SPI_TransmitReceive_IT (and the
- * write-only / read-only variants); completion fires
- * HAL_SPI_TxRxCpltCallback in the SPI ISR which dispatches to
- * ove_spi_async_complete.
- *
- * DMA mode would be faster but needs per-board DMA-stream wiring at
- * board init time (cache invalidate for D-cached RX); IT mode works
- * out of the box and gives us the async semantics. Boards that need
- * higher throughput can override HAL_SPI_MspInit to register DMA
- * handles and swap the _IT variants below for _DMA.
- */
-
-/* Map a HAL SPI handle back to our ove_spi storage so the completion
- * callback knows which handle to notify. We don't have a per-instance
- * userdata pointer in the HAL handle, so look up by SPI_TypeDef. */
+static const IRQn_Type spi_irqs[5] = {
+	[0] = SPI1_IRQn, [1] = SPI2_IRQn, [2] = SPI3_IRQn,
+#ifdef SPI4
+	[3] = SPI4_IRQn,
+#endif
+#ifdef SPI5
+	[4] = SPI5_IRQn,
+#endif
+};
 static struct ove_spi *s_active_spi[5];
 
-static void register_active(struct ove_spi *spi)
+static void spi_irq(unsigned int instance)
 {
-	unsigned int idx = spi->instance;
-	if (idx < (sizeof(s_active_spi) / sizeof(s_active_spi[0])))
-		s_active_spi[idx] = spi;
+	ove_irq_key_t key = ove_irq_lock();
+	struct ove_spi *spi = s_active_spi[instance];
+	ove_irq_unlock(key);
+	if (spi)
+		HAL_SPI_IRQHandler(&spi->hal_handle);
 }
 
-static struct ove_spi *find_active(SPI_HandleTypeDef *hspi)
+void SPI1_IRQHandler(void)
 {
-	for (unsigned int i = 0; i < sizeof(s_active_spi) / sizeof(s_active_spi[0]); i++) {
-		if (s_active_spi[i] != NULL && &s_active_spi[i]->hal_handle == hspi)
-			return s_active_spi[i];
-	}
-	return NULL;
+	spi_irq(0);
+}
+
+void SPI2_IRQHandler(void)
+{
+	spi_irq(1);
+}
+
+void SPI3_IRQHandler(void)
+{
+	spi_irq(2);
+}
+
+#ifdef SPI4
+void SPI4_IRQHandler(void)
+{
+	spi_irq(3);
+}
+#endif
+
+#ifdef SPI5
+void SPI5_IRQHandler(void)
+{
+	spi_irq(4);
+}
+#endif
+
+static void disable_irq(unsigned int instance)
+{
+	HAL_NVIC_DisableIRQ(spi_irqs[instance]);
+	HAL_NVIC_ClearPendingIRQ(spi_irqs[instance]);
 }
 
 int ove_hal_spi_transfer_async(ove_spi_t spi, const void *tx, void *rx, size_t len)
@@ -300,8 +350,24 @@ int ove_hal_spi_transfer_async(ove_spi_t spi, const void *tx, void *rx, size_t l
 		return valid;
 	uint16_t words = (uint16_t)(len / (spi->word_size == 16 ? 2 : 1));
 
-	register_active(spi);
+	unsigned int instance = spi->instance;
+	IRQn_Type irq = spi_irqs[instance];
+	ove_irq_key_t key = ove_irq_lock();
+	if (s_active_spi[instance]) {
+		ove_irq_unlock(key);
+		return OVE_ERR_BUS_BUSY;
+	}
+	/* Keep the line masked until HAL has installed its ISR pointers.
+	 * Clear stale requests before HAL can generate the first TXE. */
+	disable_irq(instance);
+	s_active_spi[instance] = spi;
+	ove_irq_unlock(key);
 
+	/* Priority changes require leaving the critical section. The slot
+	 * stays reserved and the NVIC line stays disabled across this gap. */
+	HAL_NVIC_SetPriority(irq, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
+
+	key = ove_irq_lock();
 	if (tx != NULL && rx != NULL) {
 		ret = HAL_SPI_TransmitReceive_IT(&spi->hal_handle, (uint8_t *)tx, rx, words);
 	} else if (tx != NULL) {
@@ -310,20 +376,35 @@ int ove_hal_spi_transfer_async(ove_spi_t spi, const void *tx, void *rx, size_t l
 		ret = HAL_SPI_Receive_IT(&spi->hal_handle, rx, words);
 	}
 
-	if (ret != HAL_OK) {
-		s_active_spi[spi->instance] = NULL;
-		return (ret == HAL_BUSY) ? OVE_ERR_BUS_BUSY : OVE_ERR_BUS_ERROR;
+	/* An inline HAL callback may already have consumed the slot. */
+	if (s_active_spi[instance] == spi) {
+		if (ret == HAL_OK) {
+			HAL_NVIC_EnableIRQ(irq);
+		} else {
+			disable_irq(instance);
+			s_active_spi[instance] = NULL;
+		}
 	}
+	ove_irq_unlock(key);
+	if (ret != HAL_OK)
+		return (ret == HAL_BUSY) ? OVE_ERR_BUS_BUSY : OVE_ERR_BUS_ERROR;
 	return OVE_OK;
 }
 
 static void async_done(SPI_HandleTypeDef *hspi, int result)
 {
-	struct ove_spi *spi = find_active(hspi);
-	if (spi == NULL)
-		return;
-	s_active_spi[spi->instance] = NULL;
-	ove_spi_async_complete(spi, result);
+	ove_irq_key_t key = ove_irq_lock();
+	for (unsigned int i = 0; i < sizeof(s_active_spi) / sizeof(s_active_spi[0]); i++) {
+		struct ove_spi *spi = s_active_spi[i];
+		if (spi && &spi->hal_handle == hspi) {
+			disable_irq(i);
+			s_active_spi[i] = NULL;
+			ove_irq_unlock(key);
+			ove_spi_async_complete(spi, result);
+			return;
+		}
+	}
+	ove_irq_unlock(key);
 }
 
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
