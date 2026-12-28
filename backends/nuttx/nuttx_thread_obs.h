@@ -114,8 +114,6 @@ static void obs_close(struct ove_thread *t)
 	irqstate_t flags = enter_critical_section();
 	obs_transition(t, OVE_THREAD_STATE_TERMINATED);
 	/* The stop note removes the entry before NuttX releases the PID. */
-	if (!driver_registered)
-		obs_unregister(t);
 	leave_critical_section(flags);
 }
 
@@ -152,7 +150,12 @@ static void obs_register(struct ove_thread *t)
 	irqstate_t flags = enter_critical_section();
 	if (!driver_registered) {
 		/* No unregister API exists; one static driver for the system. */
-		driver_registered = note_driver_register(&obs_note_driver) == OK;
+		if (note_driver_register(&obs_note_driver) != OK) {
+			/* Without a stop note the PID entry could outlive the task. */
+			leave_critical_section(flags);
+			return;
+		}
+		driver_registered = true;
 	}
 	for (int i = 0; i < OBS_MAX_TASKS; i++) {
 		if (!obs_tasks[i].t) {

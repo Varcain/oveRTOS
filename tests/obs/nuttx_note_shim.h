@@ -43,13 +43,20 @@ struct note_driver_s {
 
 struct ove_thread {
 	struct ove_state_tracker st;
+	pid_t pid;
+	uint32_t generation;
+	struct ove_thread *next;
 };
 
 typedef unsigned irqstate_t;
 static irqstate_t critical_depth;
+static unsigned critical_epoch;
+static int register_result;
 
 static irqstate_t enter_critical_section(void)
 {
+	if (!critical_depth)
+		critical_epoch++;
 	return critical_depth++;
 }
 
@@ -60,5 +67,5 @@ static void leave_critical_section(irqstate_t flags)
 
 static int note_driver_register(struct note_driver_s *driver)
 {
-	return OK;
+	return register_result;
 }

@@ -37,6 +37,7 @@
 
 #include <nuttx/config.h>
 #include <nuttx/clock.h>
+#include <nuttx/irq.h>
 #include <nuttx/wdog.h>
 #include <nuttx/wqueue.h>
 
@@ -59,6 +60,7 @@
  * wait behind a lower-priority thread holding it), then releases it before
  * calling sched_backtrace. */
 extern bool ove_nuttx_thread_registry_trylock(void);
+extern struct ove_thread *ove_nuttx_thread_by_pid(pid_t pid);
 
 #define PROFILER_MAX_THREADS 32
 
@@ -76,25 +78,37 @@ static atomic_bool walk_busy;
 struct snap_entry {
 	uint32_t tid;
 	pid_t pid;
-	int state;
+	uint32_t generation;
 };
+
+/* Caller holds the scheduler critical section. A child can enter the
+ * registry before its wrapper initializes and publishes the tracker. */
+static int observed_state(const struct snap_entry *entry)
+{
+	struct ove_thread *t = ove_nuttx_thread_by_pid(entry->pid);
+	if (!t || (uint32_t)(uintptr_t)t != entry->tid || t->generation != entry->generation)
+		return OVE_THREAD_STATE_UNKNOWN;
+	return t->st.cur_state;
+}
+
+static bool sampleable(int state)
+{
+	return state == OVE_THREAD_STATE_RUNNING || state == OVE_THREAD_STATE_READY ||
+	       state == OVE_THREAD_STATE_BLOCKED;
+}
 
 static size_t snapshot_threads(struct snap_entry *out, size_t max)
 {
 	size_t n = 0;
 	for (struct ove_thread *t = ove_backend_thread_registry_head; t && n < max; t = t->next) {
-		/* Scheduler-observed state (the profiler depends on
-		 * OVE_THREAD_STATE_STATS); t->state only tracks the lifecycle.
-		 * Sample RUNNING/READY/BLOCKED: a blocked task's saved stack
-		 * is the waiter call site, usually what the user wants. */
-		int s = t->st.cur_state;
-		if (s != OVE_THREAD_STATE_RUNNING && s != OVE_THREAD_STATE_READY &&
-		    s != OVE_THREAD_STATE_BLOCKED)
-			continue;
 		out[n].tid = (uint32_t)(uintptr_t)t;
 		out[n].pid = __atomic_load_n(&t->pid, __ATOMIC_RELAXED);
-		out[n].state = s;
-		n++;
+		out[n].generation = t->generation;
+		irqstate_t flags = enter_critical_section();
+		int state = observed_state(&out[n]);
+		leave_critical_section(flags);
+		if (sampleable(state))
+			n++;
 	}
 	return n;
 }
@@ -117,7 +131,14 @@ static void sample_walk(void)
 
 	for (size_t i = 0; i < n; i++) {
 		void *pcs[CONFIG_OVE_PROFILER_MAX_DEPTH];
-		int depth = sched_backtrace(snap[i].pid, pcs, CONFIG_OVE_PROFILER_MAX_DEPTH, 0);
+		/* The task may have run or exited since the snapshot. Keep the
+		 * current identity and state stable through this one unwind. */
+		int depth = 0;
+		irqstate_t flags = enter_critical_section();
+		int state = observed_state(&snap[i]);
+		if (sampleable(state))
+			depth = sched_backtrace(snap[i].pid, pcs, CONFIG_OVE_PROFILER_MAX_DEPTH, 0);
+		leave_critical_section(flags);
 		if (depth <= 0)
 			continue;
 		if (depth > CONFIG_OVE_PROFILER_MAX_DEPTH)
@@ -127,7 +148,7 @@ static void sample_walk(void)
 		memset(&s, 0, sizeof(s));
 		s.ts_us = now;
 		s.tid = snap[i].tid;
-		s.state = (uint8_t)snap[i].state;
+		s.state = (uint8_t)state;
 		s.depth = (uint8_t)depth;
 		for (int k = 0; k < depth; k++)
 			s.pcs[k] = (uintptr_t)pcs[k];

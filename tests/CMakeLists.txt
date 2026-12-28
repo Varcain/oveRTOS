@@ -328,6 +328,15 @@ target_include_directories(ove_test_nuttx_note PRIVATE
 )
 target_compile_definitions(ove_test_nuttx_note PRIVATE CONFIG_OVE_THREAD_STATE_STATS=1)
 
+add_executable(ove_test_nuttx_profiler obs/test_nuttx_profiler.c)
+target_include_directories(ove_test_nuttx_profiler PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/obs/nuttx_profiler
+    ${CMAKE_CURRENT_SOURCE_DIR}/obs/trace_kthread
+    ${OVE_INCLUDE}
+    ${OVE_ROOT}/backends/common
+    ${OVE_ROOT}/backends/nuttx
+)
+
 add_executable(ove_test_trace_api
     ${CMAKE_CURRENT_SOURCE_DIR}/obs/test_trace_api.c
     ${OVE_ROOT}/backends/common/ove_trace.c
@@ -563,6 +572,7 @@ add_test(NAME ove_sim_profiler_refused COMMAND ove_test_sim_profiler_refused)
 add_test(NAME ove_sim_trace_refused COMMAND ove_test_sim_trace_refused)
 add_test(NAME ove_trace_kthread COMMAND ove_test_trace_kthread)
 add_test(NAME ove_nuttx_note COMMAND ove_test_nuttx_note)
+add_test(NAME ove_nuttx_profiler COMMAND ove_test_nuttx_profiler)
 add_test(NAME ove_trace_api COMMAND ove_test_trace_api)
 add_test(NAME ove_trace_cpp COMMAND ove_test_trace_cpp)
 if(OVE_TEST_TSAN_ACTIVE)
