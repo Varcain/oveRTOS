@@ -54,6 +54,13 @@ from the registration thread. Add `Send` to generic registration helpers
 and replace `Rc` fields with processor-owned state
 where possible. Registration does not require `Sync`.
 
+Replace `StaticProcessor::get_mut()` with `take()` and handle an already
+claimed processor, for example with `let p = PROC.take().ok_or(Error::Busy)?;`.
+Only the first call returns `Some(&mut T)`. The reference can outlive the
+graph, so a failed registration or graph teardown never resets the claim.
+Use a separate static processor for each registration. Stopping and
+restarting the same graph keeps its registered processor.
+
 ## Architecture
 
 ```mermaid

@@ -22,7 +22,6 @@ use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
 use core::marker::PhantomPinned;
 use core::pin::Pin;
-#[cfg(zero_heap)]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 // SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
@@ -630,21 +629,14 @@ pub trait AudioProcessor {
 /// ## Recommended patterns
 ///
 /// ```ignore
-/// // Preferred — works in both heap and zero-heap modes:
-/// static MY_PROC: InitMut<MyProc> = InitMut::new();
-/// MY_PROC.init(MyProc::new());
-/// // SAFETY: single owner — `MY_PROC` is only ever handed to the audio
-/// // graph; no other code touches it.
-/// let p: &'static mut MyProc = unsafe { MY_PROC.get_mut() };
+/// // Both heap and zero-heap modes, with a const constructor
+/// static MY_PROC: StaticProcessor<MyProc> = StaticProcessor::new(MyProc::new());
+/// let p = MY_PROC.take().ok_or(Error::Busy)?;
 /// graph.as_mut().add_processor(p, "my")?;
 ///
 /// // Heap-only:
 /// let p: &'static mut MyProc = Box::leak(Box::new(MyProc::new()));
 /// graph.as_mut().add_processor(p, "my")?;
-///
-/// // Older style, no allocator dependency:
-/// static mut PROC: MyProc = MyProc::new();
-/// graph.as_mut().add_processor(unsafe { &mut PROC }, "my")?;
 /// ```
 ///
 /// ## Anti-patterns (compile but break the contract)
@@ -662,14 +654,6 @@ pub trait AudioProcessor {
 ///   g.as_mut().build()?;
 ///   g.start()?; // audio thread → dangling pointer
 ///   ```
-///
-/// - **Re-initialising an `InitMut` while registered.** The cell's
-///   storage outlives the program, but `InitMut::init()` constructs
-///   a fresh `T` on top of the old bytes.  The audio thread's
-///   `&mut T` still points at the same address, now aliasing a
-///   freshly-initialised value — instant UB under Rust's `&mut`
-///   exclusivity rule.  Unregister (drop the [`Graph`]) before
-///   re-initialising the cell.
 ///
 /// ## Aliasing rule
 ///
@@ -757,46 +741,59 @@ unsafe fn add_processor<T: AudioProcessor + Send>(
     }
 }
 
-/// A static wrapper for an [`AudioProcessor`] that provides safe
-/// `&'static mut` access for [`graph_add_processor`].
+/// Static storage for a single registration with [`Graph::add_processor`].
 ///
-/// # Example
-///
-/// ```ignore
-/// static PROC: StaticProcessor<MyProc> = StaticProcessor::new(MyProc);
-/// let idx = graph_add_processor(&mut graph, PROC.get_mut(), "my-proc")?;
-/// ```
+/// Replace `PROC.get_mut()` with [`PROC.take()`](Self::take) and handle
+/// `None` if another caller already took the processor.
 pub struct StaticProcessor<T> {
-    inner: core::cell::UnsafeCell<T>,
+    inner: UnsafeCell<T>,
+    claimed: AtomicBool,
 }
 
-// SAFETY: `StaticProcessor<T>` is `UnsafeCell<T>` accessed only from the
-// audio thread (single-writer/single-reader by construction — the C side
-// owns the call site).  The `T: Send` bound ensures `T` can cross from
-// the construction thread to the audio thread.
-unsafe impl<T: Send> Send for StaticProcessor<T> {}
+// SAFETY: Only the winner of the atomic claim can access the value.
+// T must be Send because that caller may be on another thread.
 unsafe impl<T: Send> Sync for StaticProcessor<T> {}
 
 impl<T> StaticProcessor<T> {
     /// Create a new static processor wrapper.
     pub const fn new(val: T) -> Self {
         Self {
-            inner: core::cell::UnsafeCell::new(val),
+            inner: UnsafeCell::new(val),
+            claimed: AtomicBool::new(false),
         }
     }
 
-    /// Obtain a `&'static mut` reference to the inner processor.
-    ///
-    /// Call once during graph setup before the audio thread starts.
+    /// Take the processor once. All subsequent calls return `None`, even
+    /// after registration fails or the graph is dropped.
     #[allow(clippy::mut_from_ref)]
-    pub fn get_mut(&self) -> &mut T {
-        unsafe { &mut *self.inner.get() }
+    pub fn take(&'static self) -> Option<&'static mut T> {
+        if self.claimed.swap(true, Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: The storage is static and the claim is never reset,
+        // so only this call can borrow the value from the cell.
+        Some(unsafe { &mut *self.inner.get() })
     }
 }
 
 #[cfg(all(test, feature = "std"))]
 mod storage_tests {
     use super::*;
+
+    #[test]
+    fn static_processor_has_one_winner() {
+        static PROC: StaticProcessor<i32> = StaticProcessor::new(0);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let claim = || {
+                start.wait();
+                usize::from(PROC.take().is_some())
+            };
+            let other = scope.spawn(claim);
+            assert_eq!(claim() + other.join().unwrap(), 1);
+        });
+        assert!(PROC.take().is_none());
+    }
 
     std::thread_local! {
         static INITS: Cell<usize> = const { Cell::new(0) };

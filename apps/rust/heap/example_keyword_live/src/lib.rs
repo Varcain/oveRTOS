@@ -375,9 +375,10 @@ fn app_main() {
         .as_mut()
         .device_source(&dev_cfg, "dmic-in")
         .expect("audio graph: source");
+    let processor = DMIC_PROC.take().expect("DMIC processor already taken");
     let proc = graph
         .as_mut()
-        .add_processor(DMIC_PROC.get_mut(), "dmic-proc")
+        .add_processor(processor, "dmic-proc")
         .expect("audio graph: processor");
     let sink = graph
         .as_mut()

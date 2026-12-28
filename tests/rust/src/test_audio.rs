@@ -119,13 +119,13 @@ fn test_graph_wrapper_build_empty_succeeds() {
 
 /* ── StaticProcessor ────────────────────────────────────────────── */
 
-fn test_static_processor_get_mut() {
+fn test_static_processor_take_once() {
     static SP: StaticProcessor<i32> = StaticProcessor::new(7);
-    let r = SP.get_mut();
+    let r = SP.take().unwrap();
     assert_eq!(*r, 7);
     *r = 99;
-    // NLL: `r` not reused after assignment; new borrow is well-defined.
-    assert_eq!(*SP.get_mut(), 99);
+    assert_eq!(*r, 99);
+    assert!(SP.take().is_none());
 }
 
 /* ── Full pipeline: source → AudioProcessor → sink ──────────────── */
@@ -152,8 +152,6 @@ impl AudioProcessor for Passthrough {
         dst.copy_from_slice(src);
     }
 }
-
-static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
 
 // ── Custom source node ops (raw C vtable) ──
 unsafe extern "C" fn src_configure(
@@ -235,7 +233,7 @@ static SINK_OPS: ffi::ove_audio_node_ops = ffi::ove_audio_node_ops {
     destroy: None,
 };
 
-fn build_pipeline(g: &mut ffi::ove_audio_graph) {
+fn build_pipeline(g: &mut ffi::ove_audio_graph, processor: &'static mut Passthrough) {
     graph_init(g, 64).unwrap();
     let src = unsafe {
         ffi::ove_audio_graph_add_node(
@@ -247,7 +245,7 @@ fn build_pipeline(g: &mut ffi::ove_audio_graph) {
         )
     };
     assert!(src >= 0, "add source failed: {src}");
-    let prc = graph_add_processor(g, PROC.get_mut(), "prc").unwrap();
+    let prc = graph_add_processor(g, processor, "prc").unwrap();
     let snk = unsafe {
         ffi::ove_audio_graph_add_node(
             g,
@@ -271,7 +269,8 @@ fn test_full_pipeline_process_runs_processor() {
     OBSERVED_FIRST_SAMPLE.store(0, Ordering::SeqCst);
 
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
-    build_pipeline(&mut g);
+    static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
+    build_pipeline(&mut g, PROC.take().unwrap());
     graph_process(&mut g).unwrap();
     graph_process(&mut g).unwrap();
 
@@ -290,7 +289,8 @@ fn test_full_pipeline_start_stop_calls_node_ops() {
     SRC_STOP_CALLS.store(0, Ordering::SeqCst);
 
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
-    build_pipeline(&mut g);
+    static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
+    build_pipeline(&mut g, PROC.take().unwrap());
     graph_start(&mut g).unwrap();
     assert_eq!(SRC_START_CALLS.load(Ordering::SeqCst), 1);
 
@@ -305,7 +305,8 @@ fn test_full_pipeline_start_stop_calls_node_ops() {
 
 fn test_full_pipeline_stop_before_start_fails() {
     let mut g: ffi::ove_audio_graph = unsafe { core::mem::zeroed() };
-    build_pipeline(&mut g);
+    static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
+    build_pipeline(&mut g, PROC.take().unwrap());
     // READY but not RUNNING — stop must fail.
     assert!(matches!(graph_stop(&mut g), Err(Error::NotSupported)));
     graph_deinit(&mut g);
@@ -350,7 +351,8 @@ fn test_graph_add_processor_error_after_build() {
     graph_init(&mut g, 128).unwrap();
     graph_build(&mut g).unwrap();
     // After build() the graph is READY; add_processor requires IDLE → error branch.
-    let result = graph_add_processor(&mut g, PROC.get_mut(), "late");
+    static PROC: StaticProcessor<Passthrough> = StaticProcessor::new(Passthrough);
+    let result = graph_add_processor(&mut g, PROC.take().unwrap(), "late");
     assert!(result.is_err());
     graph_deinit(&mut g);
 }
@@ -419,7 +421,7 @@ pub fn run() -> (usize, usize) {
             test_entry!(test_graph_wrapper_connect_invalid_index),
             test_entry!(test_graph_wrapper_start_not_ready),
             test_entry!(test_graph_wrapper_build_empty_succeeds),
-            test_entry!(test_static_processor_get_mut),
+            test_entry!(test_static_processor_take_once),
             test_entry!(test_full_pipeline_process_runs_processor),
             test_entry!(test_full_pipeline_start_stop_calls_node_ops),
             test_entry!(test_full_pipeline_stop_before_start_fails),
