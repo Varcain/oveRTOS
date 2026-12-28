@@ -112,14 +112,11 @@ function(ove_build_rust_crate TARGET)
         list(APPEND CARGO_ENV_VARS "ARM_SYSROOT_INCLUDE=${ARM_SYSROOT_INCLUDE}")
     endif()
 
-    # Map MCU to rustc target-cpu so codegen tunes for the exact
-    # pipeline (Cortex-M7 dual-issue, M4 DSP) rather than the generic
-    # thumbv7em baseline.  Mirrors the Zig path's -mcpu mapping; only
-    # target-cpu is set (not target-feature) — feature-set mismatches
-    # against the C side silently kill LLVM's inliner under cross-LTO,
-    # so we let the triple imply features and pin only the model.
+    # Rust's target-cpu can enable FP instructions even with the eabi
+    # calling convention. Keep the target triple's baseline on Zephyr
+    # when the kernel leaves the FPU disabled.
     set(_RUST_FLAGS "")
-    if(DEFINED OVE_MCU)
+    if(DEFINED OVE_MCU AND (NOT OVE_RTOS STREQUAL "zephyr" OR CONFIG_FPU))
         ove_binding_cortex_cpu("${OVE_MCU}" _RUST_CPU)
         if(_RUST_CPU)
             set(_RUST_FLAGS "-Ctarget-cpu=${_RUST_CPU}")

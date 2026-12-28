@@ -144,6 +144,46 @@ expect_align("nuttx" "" "" "" "y" "thumb-freestanding-eabihf" "thumb-freestandin
 """
         _run_cmake_script(script)
 
+    def test_rust_cortex_cpu_flags_respect_zephyr_fpu(self):
+        script = f"""
+cmake_minimum_required(VERSION 3.20)
+include("{ROOT}/config/cmake/ove_rust.cmake")
+set(APP_RUST_CRATE_DIR ".")
+set(APP_RUST_LIB_NAME probe)
+set(OVE_MCU CMSDK_CM7)
+set(OVE_RUST_TARGET thumbv7em-none-eabi)
+
+# Capture the Cargo environment and stop before generating build targets.
+macro(_ove_binding_write_sizes_probe)
+    list(FILTER CARGO_ENV_VARS INCLUDE REGEX "^RUSTFLAGS=")
+    message("flags=[${{CARGO_ENV_VARS}}]")
+    return()
+endmacro()
+
+set(OVE_RTOS zephyr)
+ove_build_rust_crate(app)
+set(CONFIG_FPU OFF)
+set(OVE_CROSS_LTO ON)
+ove_build_rust_crate(app)
+set(CONFIG_FPU y)
+ove_build_rust_crate(app)
+set(OVE_RTOS freertos)
+set(OVE_ARM_FLOAT_ABI softfp)
+unset(CONFIG_FPU)
+set(OVE_CROSS_LTO OFF)
+ove_build_rust_crate(app)
+"""
+        output = _run_cmake_script(script)
+        self.assertEqual(
+            [line for line in output.splitlines() if line.startswith("flags=")],
+            [
+                "flags=[]",
+                "flags=[RUSTFLAGS=-Clinker-plugin-lto]",
+                "flags=[RUSTFLAGS=-Ctarget-cpu=cortex-m7 -Clinker-plugin-lto]",
+                "flags=[RUSTFLAGS=-Ctarget-cpu=cortex-m7]",
+            ],
+        )
+
     def test_app_lang_honors_cxx_noexcept_nortti(self):
         cmakelists = f"""
 cmake_minimum_required(VERSION 3.20)
