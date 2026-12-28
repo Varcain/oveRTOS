@@ -20,6 +20,12 @@ fn fresh_init() {
         deep_sleep_threshold_ms: 1000,
     };
     ove::pm::init(&cfg).unwrap();
+    // SAFETY: Tests run serially and dispatch PM callbacks synchronously.
+    // Fresh PM init clears registrations before we reset their state.
+    unsafe {
+        POLICY_CELL.shutdown();
+        NOTIFY_CELL.shutdown();
+    }
 }
 
 /* ── Lifecycle ──────────────────────────────────────────────────────── */
@@ -185,13 +191,11 @@ fn test_pm_clear_policy() {
 
 fn test_pm_set_policy_typed() {
     fresh_init();
-    POLICY_CELL.shutdown();
     POLICY_CELL.init(PolicyState { forced: State::Idle });
 
     ove::pm::set_policy(&POLICY_HANDLER).unwrap();
     ove::pm::clear_policy().unwrap();
 
-    POLICY_CELL.shutdown();
     ove::pm::deinit();
 }
 
@@ -219,23 +223,19 @@ static NOTIFY_HANDLER: NotifyHandler<NotifyState> =
 
 fn test_pm_notify_register_unregister() {
     fresh_init();
-    NOTIFY_CELL.shutdown();
     NOTIFY_CELL.init(NotifyState { _marker: 0 });
 
     ove::pm::notify_register(&NOTIFY_HANDLER).unwrap();
     ove::pm::notify_unregister(&NOTIFY_HANDLER).unwrap();
 
-    NOTIFY_CELL.shutdown();
     ove::pm::deinit();
 }
 
 fn test_pm_notify_unregister_unknown_errors() {
     fresh_init();
-    NOTIFY_CELL.shutdown();
     NOTIFY_CELL.init(NotifyState { _marker: 0 });
     // Never registered — unregister must fail.
     assert!(ove::pm::notify_unregister(&NOTIFY_HANDLER).is_err());
-    NOTIFY_CELL.shutdown();
     ove::pm::deinit();
 }
 
@@ -311,7 +311,6 @@ fn test_pm_budget_without_init_errors() {
 
 fn test_pm_policy_trampoline_fires() {
     fresh_init();
-    POLICY_CELL.shutdown();
     POLICY_CELL.init(PolicyState { forced: State::Idle });
     ove::pm::set_policy(&POLICY_HANDLER).unwrap();
 
@@ -321,13 +320,11 @@ fn test_pm_policy_trampoline_fires() {
     unsafe { ove::ffi::ove_pm_idle_process(); }
 
     ove::pm::clear_policy().unwrap();
-    POLICY_CELL.shutdown();
     ove::pm::deinit();
 }
 
 fn test_pm_policy_trampoline_uninitialized_cell() {
     fresh_init();
-    POLICY_CELL.shutdown(); // cell intentionally uninitialized
     ove::pm::set_policy(&POLICY_HANDLER).unwrap();
 
     // Trampoline's `try_get` returns None → early-return `current`.
@@ -339,9 +336,7 @@ fn test_pm_policy_trampoline_uninitialized_cell() {
 
 fn test_pm_notify_trampoline_fires() {
     fresh_init();
-    POLICY_CELL.shutdown();
     POLICY_CELL.init(PolicyState { forced: State::Idle });
-    NOTIFY_CELL.shutdown();
     NOTIFY_CELL.init(NotifyState { _marker: 0 });
 
     ove::pm::set_policy(&POLICY_HANDLER).unwrap();
@@ -354,16 +349,12 @@ fn test_pm_notify_trampoline_fires() {
 
     ove::pm::notify_unregister(&NOTIFY_HANDLER).unwrap();
     ove::pm::clear_policy().unwrap();
-    NOTIFY_CELL.shutdown();
-    POLICY_CELL.shutdown();
     ove::pm::deinit();
 }
 
 fn test_pm_notify_trampoline_uninitialized_cell() {
     fresh_init();
-    POLICY_CELL.shutdown();
     POLICY_CELL.init(PolicyState { forced: State::Idle });
-    NOTIFY_CELL.shutdown(); // cell intentionally uninitialized
 
     ove::pm::set_policy(&POLICY_HANDLER).unwrap();
     ove::pm::notify_register(&NOTIFY_HANDLER).unwrap();
@@ -371,7 +362,6 @@ fn test_pm_notify_trampoline_uninitialized_cell() {
 
     ove::pm::notify_unregister(&NOTIFY_HANDLER).unwrap();
     ove::pm::clear_policy().unwrap();
-    POLICY_CELL.shutdown();
     ove::pm::deinit();
 }
 

@@ -20,11 +20,6 @@
 //! benchmark builds in both heap and zero-heap configurations.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-// Bench-app-local: this crate now hosts the C-harness FFI wrapper
-// (`mod bench`) plus the `bench_case!` / `bench_suite!` macros, which
-// emit `unsafe extern "C"` trampolines.  The user-side bench code
-// in this file stays free of explicit `unsafe` blocks; the unsafe
-// surface is fenced inside `bench` and the macro-generated trampolines.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -155,10 +150,17 @@ fn ctx_switch_teardown() {
     if let Some(ping) = THREAD_PING_SEM.try_get() {
         ping.release();
     }
-    Thread::sleep_ms(10);
-    THREAD_BENCH_TH.shutdown();
-    THREAD_PING_SEM.shutdown();
-    THREAD_PONG_SEM.shutdown();
+    // SAFETY: Only the serial runner owns the handle. Join ends the
+    // helper's borrows before the runner removes the shared state.
+    unsafe {
+        THREAD_BENCH_TH
+            .take()
+            .unwrap()
+            .join()
+            .expect("benchmark helper join");
+        THREAD_PING_SEM.shutdown();
+        THREAD_PONG_SEM.shutdown();
+    }
 }
 
 #[cfg(not(zero_heap))]
@@ -253,7 +255,8 @@ fn mutex_lock_unlock_run() {
     }
 }
 fn mutex_lock_unlock_teardown() {
-    SYNC_MTX.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_MTX.shutdown() };
 }
 
 // --- Mutex create/destroy (heap-mode only) ---
@@ -270,10 +273,8 @@ fn mutex_create_destroy_run() {
 // the contention test silently degenerate to single-threaded
 // (uncontested) measurement.  Observed empirically on Zephyr where
 // timeslicing exposed the race, while FreeRTOS happened not to (the
-// runner held the CPU until block).  Setup guarantees SYNC_MTX is
-// init'd before this thread is spawned, so the only None-cases are
-// "race not yet observed" (busy-wait on yield) or "teardown already
-// shutdown the mutex" (DONE flag also set, while-loop exits naturally).
+// runner held the CPU until block). Setup initializes SYNC_MTX before
+// spawn and teardown keeps it alive until the helper has joined.
 fn contention_thread() {
     while !SYNC_CONTENTION_DONE.load(Ordering::Relaxed) {
         if let Some(mutex) = SYNC_MTX.try_get() {
@@ -310,9 +311,16 @@ fn mutex_contention_run() {
 
 fn mutex_contention_teardown() {
     SYNC_CONTENTION_DONE.store(true, Ordering::Relaxed);
-    Thread::sleep_ms(10);
-    SYNC_CONTENTION_TH.shutdown();
-    SYNC_MTX.shutdown();
+    // SAFETY: Only the serial runner owns the handle. Join ends the
+    // helper's borrows before the runner removes the shared state.
+    unsafe {
+        SYNC_CONTENTION_TH
+            .take()
+            .unwrap()
+            .join()
+            .expect("benchmark helper join");
+        SYNC_MTX.shutdown();
+    }
 }
 
 // --- Mutex memory (heap-mode only) ---
@@ -322,7 +330,8 @@ fn mutex_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn mutex_memory_teardown() {
-    SYNC_MEM_MUTEX.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_MEM_MUTEX.shutdown() };
 }
 
 // --- Semaphore take/give ---
@@ -336,7 +345,8 @@ fn sem_take_give_run() {
     }
 }
 fn sem_take_give_teardown() {
-    SYNC_SEM.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_SEM.shutdown() };
 }
 
 // --- Semaphore create/destroy (heap-mode only) ---
@@ -352,7 +362,8 @@ fn sem_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn sem_memory_teardown() {
-    SYNC_MEM_SEM.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_MEM_SEM.shutdown() };
 }
 
 // --- Event signal/wait ---
@@ -392,10 +403,17 @@ fn event_signal_wait_teardown() {
     if let Some(ack) = SYNC_EVT_ACK.try_get() {
         ack.signal();
     }
-    Thread::sleep_ms(10);
-    SYNC_EVT_TH.shutdown();
-    SYNC_EVT.shutdown();
-    SYNC_EVT_ACK.shutdown();
+    // SAFETY: Only the serial runner owns the handle. Join ends the
+    // helper's borrows before the runner removes the shared state.
+    unsafe {
+        SYNC_EVT_TH
+            .take()
+            .unwrap()
+            .join()
+            .expect("benchmark helper join");
+        SYNC_EVT.shutdown();
+        SYNC_EVT_ACK.shutdown();
+    }
 }
 
 // --- Event memory (heap-mode only) ---
@@ -405,7 +423,8 @@ fn event_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn event_memory_teardown() {
-    SYNC_MEM_EVENT.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_MEM_EVENT.shutdown() };
 }
 
 // --- Condvar signal/wait ---
@@ -446,10 +465,17 @@ fn condvar_signal_wait_teardown() {
     if let Some(cv) = SYNC_CV.try_get() {
         cv.signal();
     }
-    Thread::sleep_ms(10);
-    SYNC_CV_TH.shutdown();
-    SYNC_CV.shutdown();
-    SYNC_CV_MTX.shutdown();
+    // SAFETY: Only the serial runner owns the handle. Join ends the
+    // helper's borrows before the runner removes the shared state.
+    unsafe {
+        SYNC_CV_TH
+            .take()
+            .unwrap()
+            .join()
+            .expect("benchmark helper join");
+        SYNC_CV.shutdown();
+        SYNC_CV_MTX.shutdown();
+    }
 }
 
 // --- Condvar memory (heap-mode only) ---
@@ -459,7 +485,8 @@ fn condvar_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn condvar_memory_teardown() {
-    SYNC_MEM_CONDVAR.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_MEM_CONDVAR.shutdown() };
 }
 
 // --- Recursive mutex lock/unlock ---
@@ -472,7 +499,8 @@ fn rmtx_lock_unlock_run() {
     }
 }
 fn rmtx_lock_unlock_teardown() {
-    SYNC_RMTX.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { SYNC_RMTX.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -612,7 +640,8 @@ fn queue_send_recv_run() {
     }
 }
 fn queue_send_recv_teardown() {
-    QUEUE_SEND_RECV_Q.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { QUEUE_SEND_RECV_Q.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -655,9 +684,16 @@ fn queue_throughput_teardown() {
     if let Some(q) = QUEUE_THROUGHPUT_Q.try_get() {
         let _ = q.try_recv_for(core::time::Duration::from_millis(100));
     }
-    Thread::sleep_ms(10);
-    QUEUE_PRODUCER_TH.shutdown();
-    QUEUE_THROUGHPUT_Q.shutdown();
+    // SAFETY: Only the serial runner owns the handle. Join ends the
+    // helper's borrows before the runner removes the shared state.
+    unsafe {
+        QUEUE_PRODUCER_TH
+            .take()
+            .unwrap()
+            .join()
+            .expect("benchmark helper join");
+        QUEUE_THROUGHPUT_Q.shutdown();
+    }
 }
 
 #[cfg(not(zero_heap))]
@@ -666,7 +702,8 @@ fn queue_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn queue_memory_teardown() {
-    QUEUE_MEM_Q.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { QUEUE_MEM_Q.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -740,7 +777,8 @@ fn timer_start_stop_run() {
     }
 }
 fn timer_start_stop_teardown() {
-    TIMER_TMR.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { TIMER_TMR.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -751,7 +789,8 @@ fn timer_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn timer_memory_teardown() {
-    TIMER_MEM_TMR.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { TIMER_MEM_TMR.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -811,7 +850,8 @@ fn eg_set_get_run() {
     }
 }
 fn eg_set_get_teardown() {
-    EG_BENCH.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { EG_BENCH.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -825,7 +865,8 @@ fn eg_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn eg_memory_teardown() {
-    EG_MEM.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { EG_MEM.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -899,9 +940,13 @@ fn wq_submit_run() {
 }
 
 fn wq_submit_teardown() {
-    WQ_WORK.shutdown();
-    WQ_BENCH.shutdown();
-    WQ_WORK_SEM.shutdown();
+    // SAFETY: Only the runner borrows Work and Workqueue. Dropping Work
+    // drains the handler before its queue and semaphore are removed.
+    unsafe {
+        WQ_WORK.shutdown();
+        WQ_BENCH.shutdown();
+        WQ_WORK_SEM.shutdown();
+    }
 }
 
 #[cfg(not(zero_heap))]
@@ -912,7 +957,8 @@ fn wq_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn wq_memory_teardown() {
-    WQ_MEM.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { WQ_MEM.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -994,7 +1040,8 @@ fn stream_send_recv_run() {
 }
 
 fn stream_send_recv_teardown() {
-    STREAM_BENCH.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { STREAM_BENCH.shutdown() };
 }
 
 #[cfg(not(zero_heap))]
@@ -1052,9 +1099,16 @@ fn stream_throughput_teardown() {
         let rx = unsafe { &mut (*STREAM_BUFS.get().as_ptr()).1 };
         let _ = s.try_recv_for(rx, core::time::Duration::from_millis(100));
     }
-    Thread::sleep_ms(10);
-    STREAM_PRODUCER_TH.shutdown();
-    STREAM_BENCH.shutdown();
+    // SAFETY: Only the serial runner owns the handle. Join ends the
+    // helper's borrows before the runner removes the shared state.
+    unsafe {
+        STREAM_PRODUCER_TH
+            .take()
+            .unwrap()
+            .join()
+            .expect("benchmark helper join");
+        STREAM_BENCH.shutdown();
+    }
 }
 
 #[cfg(not(zero_heap))]
@@ -1063,7 +1117,8 @@ fn stream_memory_run() {
 }
 #[cfg(not(zero_heap))]
 fn stream_memory_teardown() {
-    STREAM_MEM.shutdown();
+    // SAFETY: Only the serial runner uses this cell during this case.
+    unsafe { STREAM_MEM.shutdown() };
 }
 
 #[cfg(not(zero_heap))]

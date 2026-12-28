@@ -11,11 +11,11 @@ use ove::{InitCell, InitMut};
 static TEST_CELL: InitMut<i32> = InitMut::new();
 
 fn test_init_and_get() {
-    // Fresh cell for each test — use a local approach
     static CELL: InitMut<u64> = InitMut::new();
     CELL.init(42);
     assert_eq!(*CELL.get(), 42);
-    CELL.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { CELL.shutdown() };
 }
 
 fn test_try_get_uninitialized() {
@@ -27,7 +27,8 @@ fn test_try_get_initialized() {
     static CELL: InitMut<u32> = InitMut::new();
     CELL.init(99);
     assert_eq!(*CELL.try_get().unwrap(), 99);
-    CELL.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { CELL.shutdown() };
 }
 
 fn test_get_mut() {
@@ -40,14 +41,18 @@ fn test_get_mut() {
     data[3] = 40;
 
     assert_eq!(*CELL.get(), [10, 2, 3, 40]);
-    CELL.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { CELL.shutdown() };
 }
 
 fn test_shutdown_idempotent() {
     static CELL: InitMut<i32> = InitMut::new();
     CELL.init(1);
-    CELL.shutdown();
-    CELL.shutdown(); // should not panic
+    // SAFETY: Only this serial test accesses CELL and no borrow remains.
+    unsafe {
+        CELL.shutdown();
+        CELL.shutdown();
+    }
     assert!(CELL.try_get().is_none());
 }
 
@@ -55,11 +60,13 @@ fn test_reinit_after_shutdown() {
     static CELL: InitMut<i32> = InitMut::new();
     CELL.init(1);
     assert_eq!(*CELL.get(), 1);
-    CELL.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { CELL.shutdown() };
 
     CELL.init(2);
     assert_eq!(*CELL.get(), 2);
-    CELL.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { CELL.shutdown() };
 }
 
 fn test_double_init_panics() {
@@ -67,7 +74,8 @@ fn test_double_init_panics() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         TEST_CELL.init(2);
     }));
-    TEST_CELL.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { TEST_CELL.shutdown() };
     assert!(result.is_err(), "double init should panic");
 }
 
@@ -90,25 +98,23 @@ fn test_init_cell_try_get_both_branches() {
     SC.init(123);
     // Post-init: try_get → Some
     assert_eq!(*SC.try_get().unwrap(), 123);
-    SC.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { SC.shutdown() };
     // Post-shutdown: None again
     assert!(SC.try_get().is_none());
 }
 
 fn test_init_cell_double_init_panics() {
-    SC_TEST.shutdown();
     SC_TEST.init(1);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         SC_TEST.init(2);
     }));
-    SC_TEST.shutdown();
+    // SAFETY: Only this serial test uses the cell and no borrow remains.
+    unsafe { SC_TEST.shutdown() };
     assert!(result.is_err(), "InitCell double init should panic");
 }
 
 pub fn run() -> (usize, usize) {
-    // Reset TEST_CELL for double_init test
-    TEST_CELL.shutdown();
-
     run_suite(
         "InitMut",
         &[

@@ -24,6 +24,24 @@ async setup) are stated per subsystem below. They add no C++ or Zig API.
 
 ---
 
+## Rust cell lifecycle
+
+For both `InitCell` and `InitMut`, only one initializer can claim an empty
+cell, so a competing `try_init(value)` returns `Err(value)` and `init` panics.
+Shared reads remain safe throughout initialization, with `try_get` returning
+`None` and `get` panicking until the value is ready.
+
+`InitCell::shutdown` and `InitMut::shutdown` now require `unsafe`. Let local
+cells drop normally. Before removing a static value with `shutdown` or
+`InitCell::take`, join workers, drain callbacks, end all borrows and exclude
+new users throughout removal. Both operations move the value, even when
+dropping it. Never remove a `!Unpin` value that has been pinned, including
+via `Pin::static_ref(cell.get())`. Moving the entire value must preserve every
+pinning guarantee, including separately pinned inline fields even when the
+enclosing type implements `Unpin`. Preserve pinning when using `InitMut::get_mut`.
+
+---
+
 ## Timeouts
 
 Relative synchronization and IPC waits use the native engine budget in C, C++,

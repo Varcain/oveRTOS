@@ -6,27 +6,35 @@
 
 //! Init-once container for `static` declarations.
 //!
-//! `InitCell<T>` encapsulates the single `unsafe` pattern of "create once in
-//! `on_init`, use from any thread, destroy in `on_shutdown`" behind a safe API.
+//! Both cells allow safe concurrent initialization and reads. The first
+//! initializer claims the slot. Until it publishes the value, `try_get`
+//! returns `None` and competing `try_init` calls return their input.
+//!
+//! **Breaking change** — `shutdown` now requires `unsafe`. Drop local cells
+//! normally. For statics, join workers and drain callbacks before removing
+//! a value, then exclude new users until removal completes. A lifecycle hook
+//! alone cannot prove that all borrows have ended.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
+
+const EMPTY: u8 = 0;
+const WRITING: u8 = 1;
+const READY: u8 = 2;
 
 /// A `no_std` init-once container designed for the oveRTOS lifecycle.
 ///
-/// - `const fn new()` — usable in `static` declarations
-/// - `init()` — set value (panics if already set)
-/// - `get()` — get reference (panics if not set)
-/// - `try_get()` — non-panicking variant
-/// - `shutdown()` — drop contained value, mark uninitialized
+/// Safe code cannot invalidate a live reference.
 ///
-/// # Safety contract
-///
-/// `init()` and `shutdown()` must be called single-threaded (framework lifecycle
-/// guarantee: `on_init` / `on_shutdown`). Between init and shutdown the value is
-/// immutable — no data race is possible.
+/// ```compile_fail,E0133
+/// let cell = ove::InitCell::<i32>::new();
+/// cell.init(1);
+/// let value = cell.get();
+/// cell.shutdown();
+/// assert_eq!(*value, 1);
+/// ```
 pub struct InitCell<T> {
-    initialized: AtomicBool,
+    state: AtomicU8,
     inner: UnsafeCell<Option<T>>,
 }
 
@@ -40,7 +48,7 @@ impl<T> InitCell<T> {
     /// Create an empty cell. Usable in `static` declarations.
     pub const fn new() -> Self {
         Self {
-            initialized: AtomicBool::new(false),
+            state: AtomicU8::new(EMPTY),
             inner: UnsafeCell::new(None),
         }
     }
@@ -48,20 +56,9 @@ impl<T> InitCell<T> {
     /// Initialize the cell with `val`.
     ///
     /// # Panics
-    /// Panics if the cell is already initialized.
-    ///
-    /// # Safety contract
-    /// Must be called single-threaded (e.g. in `on_init`).
+    /// Panics if initialization is in progress or complete.
     pub fn init(&self, val: T) {
-        assert!(
-            !self.initialized.load(Ordering::Acquire),
-            "InitCell::init called on already-initialized cell"
-        );
-        // SAFETY: Single-threaded during init (lifecycle guarantee).
-        unsafe {
-            *self.inner.get() = Some(val);
-        }
-        self.initialized.store(true, Ordering::Release);
+        assert!(self.try_init(val).is_ok(), "cell already claimed");
     }
 
     /// Get a reference to the contained value.
@@ -69,66 +66,68 @@ impl<T> InitCell<T> {
     /// # Panics
     /// Panics if the cell has not been initialized.
     pub fn get(&self) -> &T {
-        // Acquire-load pairs with the init/shutdown release-stores so a
-        // reader observing `initialized=true` is guaranteed to also see
-        // the fully-written `inner = Some(val)`.  Relaxed was previously
-        // used on the assumption of single-CPU lifecycle; cross-thread
-        // setup→worker access patterns (e.g. workqueue spawning a worker
-        // before WQ_WORK is initialized) require the explicit fence.
-        assert!(
-            self.initialized.load(Ordering::Acquire),
-            "InitCell::get called on uninitialized cell"
-        );
-        // SAFETY: Acquire-load above synchronises with init's Release
-        // store; the inner value is fully visible.
-        unsafe { (*self.inner.get()).as_ref().unwrap() }
+        self.try_get()
+            .expect("InitCell::get called on uninitialized cell")
     }
 
-    /// Try to initialize the cell. Returns `Err(val)` if already initialized,
-    /// so the caller doesn't lose the value.
-    ///
-    /// # Safety contract
-    /// Same as `init()` — must be called single-threaded.
+    /// Return `Err(val)` if another initializer has already claimed the slot.
     pub fn try_init(&self, val: T) -> Result<(), T> {
-        if self.initialized.load(Ordering::Acquire) {
+        if self
+            .state
+            .compare_exchange(EMPTY, WRITING, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             return Err(val);
         }
-        // SAFETY: Single-threaded during init (lifecycle guarantee).
-        unsafe {
-            *self.inner.get() = Some(val);
-        }
-        self.initialized.store(true, Ordering::Release);
+        // SAFETY: Only the winner writes. Readers wait for READY and
+        // Acquire above observes any preceding removal.
+        unsafe { *self.inner.get() = Some(val) };
+        self.state.store(READY, Ordering::Release);
         Ok(())
     }
 
     /// Try to get a reference, returning `None` if not initialized.
     #[inline]
     pub fn try_get(&self) -> Option<&T> {
-        // Acquire-load — see `get()`.  This call is on the bench-test hot
-        // path *and* on worker-thread paths (handler reads shared cells)
-        // so the acquire is correctness-required, not just paranoia.
-        if !self.initialized.load(Ordering::Acquire) {
+        if self.state.load(Ordering::Acquire) != READY {
             return None;
         }
-        // SAFETY: Acquire above synchronises with init's Release store.
+        // SAFETY: READY publishes the value. Removal excludes live borrows.
         unsafe { (*self.inner.get()).as_ref() }
     }
 
-    /// Drop the contained value and mark the cell as uninitialized.
+    /// Remove the value, leaving the cell empty.
     ///
-    /// Idempotent — no-op if already empty.
+    /// # Safety
+    /// Synchronize with all prior accesses and exclude concurrent access
+    /// throughout removal. No borrows or retained users of the value may
+    /// remain, including native callbacks. Moving the entire value must
+    /// preserve all pinning guarantees. A `!Unpin` value must never have
+    /// been pinned. Even if `T: Unpin`, an inline field may have been pinned
+    /// separately via `Pin::static_ref(&cell.get().0)` and forbid removal.
     ///
-    /// # Safety contract
-    /// Must be called single-threaded (e.g. in `on_shutdown`).
-    pub fn shutdown(&self) {
-        if self.initialized.load(Ordering::Acquire) {
-            self.initialized.store(false, Ordering::Release);
-            // SAFETY: Single-threaded during shutdown (lifecycle guarantee).
-            // No other thread can observe the value after initialized=false.
-            unsafe {
-                *self.inner.get() = None;
-            }
+    /// ```compile_fail,E0133
+    /// let cell = ove::InitCell::<i32>::new();
+    /// let _ = cell.take();
+    /// ```
+    pub unsafe fn take(&self) -> Option<T> {
+        if self.state.load(Ordering::Acquire) != READY {
+            return None;
         }
+        // SAFETY: The caller guarantees exclusive access.
+        let value = unsafe { (*self.inner.get()).take() };
+        self.state.store(EMPTY, Ordering::Release);
+        value
+    }
+
+    /// Remove and drop the contained value, if any.
+    ///
+    /// # Safety
+    /// Satisfy all requirements of [`Self::take`]. This moves the value
+    /// before dropping it, so a `!Unpin` value must never have been pinned.
+    pub unsafe fn shutdown(&self) {
+        // SAFETY: Same contract. Detach before running user drop code.
+        drop(unsafe { self.take() });
     }
 }
 
@@ -139,25 +138,20 @@ impl<T> core::ops::Deref for InitCell<T> {
     }
 }
 
-// SAFETY: The init/shutdown lifecycle is single-threaded. Between those points
-// the value is immutable (shared &T only). The AtomicBool + Release/Acquire
-// ordering ensures cross-thread visibility.
+// SAFETY: A single writer publishes T with Release. Safe reads acquire it
+// and only share &T. Sharing also allows transferring ownership into the cell.
 unsafe impl<T: Send + Sync> Sync for InitCell<T> {}
-unsafe impl<T: Send> Send for InitCell<T> {}
 
-/// Like `InitCell` but provides `&mut T` access through `UnsafeCell`.
+/// Like [`InitCell`] with unsafe mutable access for an exclusive user.
 ///
-/// Used for types that need mutable access from a single owner thread
-/// (e.g., DspEngine from audio ISR, IrManager from loader thread).
-///
-/// # Safety contract
-///
-/// - `init()` and `shutdown()` must be called single-threaded (lifecycle guarantee).
-/// - `get_mut()` requires the caller to ensure exclusive access.
-pub struct InitMut<T> {
-    initialized: AtomicBool,
-    inner: UnsafeCell<Option<T>>,
-}
+/// ```compile_fail,E0133
+/// let cell = ove::InitMut::<i32>::new();
+/// cell.init(1);
+/// let value = cell.get();
+/// cell.shutdown();
+/// assert_eq!(*value, 1);
+/// ```
+pub struct InitMut<T>(InitCell<T>);
 
 impl<T> Default for InitMut<T> {
     fn default() -> Self {
@@ -168,57 +162,40 @@ impl<T> Default for InitMut<T> {
 impl<T> InitMut<T> {
     /// Create an empty cell. Usable in `static` declarations.
     pub const fn new() -> Self {
-        Self {
-            initialized: AtomicBool::new(false),
-            inner: UnsafeCell::new(None),
-        }
+        Self(InitCell::new())
     }
 
     /// Initialize the cell with `val`.
     ///
     /// # Panics
-    /// Panics if the cell is already initialized.
+    /// Panics if initialization is in progress or complete.
     pub fn init(&self, val: T) {
-        assert!(
-            !self.initialized.load(Ordering::Acquire),
-            "InitMut::init called on already-initialized cell"
-        );
-        unsafe { *self.inner.get() = Some(val) };
-        self.initialized.store(true, Ordering::Release);
+        self.0.init(val);
     }
 
-    /// Try to initialize the cell. Returns `Err(val)` if already initialized,
-    /// so the caller doesn't lose the value.
-    ///
-    /// # Safety contract
-    /// Same as `init()` — must be called single-threaded.
+    /// Return `Err(val)` if another initializer has already claimed the slot.
     pub fn try_init(&self, val: T) -> Result<(), T> {
-        if self.initialized.load(Ordering::Acquire) {
-            return Err(val);
-        }
-        unsafe { *self.inner.get() = Some(val) };
-        self.initialized.store(true, Ordering::Release);
-        Ok(())
+        self.0.try_init(val)
     }
 
     /// Get a mutable reference to the contained value.
     ///
     /// # Safety
-    /// Caller must ensure exclusive access (single-threaded or external synchronization).
+    /// Synchronize with prior users and ensure exclusive access for the
+    /// entire borrow, including against shared reads and native callbacks.
+    /// Uphold any existing pinning guarantees. Never move a pinned `!Unpin`
+    /// value through this reference.
     #[allow(clippy::mut_from_ref)]
     pub unsafe fn get_mut(&self) -> &mut T {
-        // Acquire-load synchronises with init's Release store.
-        debug_assert!(self.initialized.load(Ordering::Acquire));
-        unsafe { (*self.inner.get()).as_mut().unwrap() }
+        assert_eq!(self.0.state.load(Ordering::Acquire), READY);
+        // SAFETY: READY publishes the value and the caller excludes aliases.
+        unsafe { (*self.0.inner.get()).as_mut().unwrap() }
     }
 
     /// Try to get an immutable reference, returning `None` if not initialized.
     #[inline]
     pub fn try_get(&self) -> Option<&T> {
-        if !self.initialized.load(Ordering::Acquire) {
-            return None;
-        }
-        unsafe { (*self.inner.get()).as_ref() }
+        self.0.try_get()
     }
 
     /// Get an immutable reference to the contained value.
@@ -226,21 +203,17 @@ impl<T> InitMut<T> {
     /// # Panics
     /// Panics if the cell has not been initialized.
     pub fn get(&self) -> &T {
-        assert!(
-            self.initialized.load(Ordering::Acquire),
-            "InitMut::get called on uninitialized cell"
-        );
-        unsafe { (*self.inner.get()).as_ref().unwrap() }
+        self.0.get()
     }
 
-    /// Drop the contained value and mark the cell as uninitialized.
+    /// Remove and drop the contained value, if any.
     ///
-    /// Idempotent — no-op if already empty.
-    pub fn shutdown(&self) {
-        if self.initialized.load(Ordering::Acquire) {
-            self.initialized.store(false, Ordering::Release);
-            unsafe { *self.inner.get() = None };
-        }
+    /// # Safety
+    /// Satisfy all requirements of [`InitCell::take`]. This moves the value
+    /// before dropping it, so a `!Unpin` value must never have been pinned.
+    pub unsafe fn shutdown(&self) {
+        // SAFETY: Same contract.
+        unsafe { self.0.shutdown() }
     }
 }
 
@@ -251,9 +224,34 @@ impl<T> core::ops::Deref for InitMut<T> {
     }
 }
 
-// SAFETY: InitMut provides `&mut T` access only through an unsafe method
-// that requires the caller to prove exclusive access. Init/shutdown are
-// single-threaded (lifecycle guarantee). `T: Sync` is required because
-// shared references (`&T` via `Deref`) may be accessed from multiple threads.
-unsafe impl<T: Send + Sync> Sync for InitMut<T> {}
-unsafe impl<T: Send> Send for InitMut<T> {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writing_excludes_readers_and_other_writers() {
+        let cell = InitMut::<i32>::new();
+        cell.0.state.store(WRITING, Ordering::Relaxed);
+        assert!(cell.try_get().is_none());
+        assert_eq!(cell.try_init(2), Err(2));
+    }
+
+    #[test]
+    fn shutdown_detaches_before_drop() {
+        static CELL: InitCell<Reinit> = InitCell::new();
+        struct Reinit(bool);
+        impl Drop for Reinit {
+            fn drop(&mut self) {
+                if self.0 {
+                    CELL.init(Reinit(false));
+                }
+            }
+        }
+        CELL.init(Reinit(true));
+        // SAFETY: Only this test accesses CELL. Drop runs after removal.
+        unsafe { CELL.shutdown() };
+        assert!(!CELL.get().0);
+        // SAFETY: The temporary borrow above has ended.
+        unsafe { CELL.shutdown() };
+    }
+}

@@ -910,7 +910,10 @@ fn next_scene_tick() {
 
     let acti = act as usize;
     if acti >= 15 || SCENES[acti].scene_time == 0 {
-        SCENE_TIMER.shutdown();
+        // SAFETY: LVGL serializes ticks under its lock. This plain function
+        // callback holds no borrow of the timer wrapper on the final tick.
+        #[allow(unsafe_code)]
+        unsafe { SCENE_TIMER.shutdown() };
         summary_create();
     } else if let Some(t) = SCENE_TIMER.try_get() {
         t.period(SCENES[acti].scene_time);

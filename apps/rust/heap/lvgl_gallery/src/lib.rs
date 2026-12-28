@@ -396,11 +396,16 @@ const N_PAGES: i32 = 22;
 // ---------------------------------------------------------------------------
 
 fn clear_live_widgets() {
-    BAR_W.shutdown();
-    ARC_W.shutdown();
-    LED_W.shutdown();
-    CHART_W.shutdown();
-    SERIES_W.shutdown();
+    // SAFETY: Creation, navigation and timer reads hold the LVGL lock.
+    // No widget borrow survives a timer tick or spans a page change.
+    #[allow(unsafe_code)]
+    unsafe {
+        BAR_W.shutdown();
+        ARC_W.shutdown();
+        LED_W.shutdown();
+        CHART_W.shutdown();
+        SERIES_W.shutdown();
+    };
 }
 
 fn rebuild_page() {
