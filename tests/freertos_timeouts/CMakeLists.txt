@@ -41,7 +41,7 @@ foreach(bits 16 32 64)
                 string(APPEND config "#define CONFIG_OVE_ZERO_HEAP 1\n")
             endif()
             file(WRITE "${folder}/ove_config.h" "${config}")
-            add_executable(${name} native.c
+            add_executable(${name} native.c sockets.c
                 "${OVE_ROOT}/backends/freertos/freertos_queue.c"
                 "${OVE_ROOT}/backends/freertos/freertos_sync.c"
                 "${OVE_ROOT}/backends/freertos/freertos_stream.c"

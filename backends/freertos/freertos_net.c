@@ -51,21 +51,20 @@
 #define portPRIVILEGE_BIT 0u
 #endif
 
-/* ns -> struct timeval with fast path: <4.29 sec inputs use 32-bit
- * divides (single-cycle UDIV on Cortex-M7), >4.29 sec inputs fall
- * back to __aeabi_uldivmod. Inline static so the compiler folds it
- * at each call site. Placed after lwip/sockets.h so `struct timeval`
- * is available. */
+/* lwIP converts timevals through signed long milliseconds. Round up so
+ * positive waits cannot become unlimited, keeping short divides 32-bit. */
 static inline void ove_ns_to_timeval(uint64_t ns, struct timeval *tv)
 {
-	if (ns <= (uint64_t)UINT32_MAX) {
+	uint32_t ms;
+	if (ns <= UINT32_MAX) {
 		uint32_t n = (uint32_t)ns;
-		tv->tv_sec = (long)(n / 1000000000u);
-		tv->tv_usec = (long)((n % 1000000000u) / 1000u);
+		ms = n / 1000000u + (n % 1000000u != 0);
 	} else {
-		tv->tv_sec = (long)(ns / 1000000000ULL);
-		tv->tv_usec = (long)((ns % 1000000000ULL) / 1000ULL);
+		uint64_t wide = ns / 1000000u + (ns % 1000000u != 0);
+		ms = wide > INT32_MAX ? INT32_MAX : (uint32_t)wide;
 	}
+	tv->tv_sec = (long)(ms / 1000u);
+	tv->tv_usec = (long)((ms % 1000u) * 1000u);
 }
 
 /* Board provides these — weak defaults for boards without hardware NIC. */
@@ -589,7 +588,8 @@ int ove_socket_connect(ove_socket_t sock, const ove_sockaddr_t *addr, uint64_t t
 	/* Bounded connect: go non-blocking, then select() for writability (or
 	 * the timeout) and read SO_ERROR for the result. */
 	int flags = lwip_fcntl(sock->fd, F_GETFL, 0);
-	lwip_fcntl(sock->fd, F_SETFL, flags | O_NONBLOCK);
+	if (flags < 0 || lwip_fcntl(sock->fd, F_SETFL, flags | O_NONBLOCK) < 0)
+		return lwip_errno_to_ove(errno);
 
 	int result;
 	if (lwip_connect(sock->fd, (struct sockaddr *)&sin, sizeof(sin)) == 0) {
@@ -639,18 +639,26 @@ int ove_socket_listen(ove_socket_t sock, int backlog)
 	return OVE_OK;
 }
 
+static int set_receive_timeout(int fd, uint64_t timeout_ns)
+{
+	/* The option persists on the socket. Clear it for FOREVER. */
+	struct timeval tv = {0};
+	if (!ove_timeout_is_forever(timeout_ns))
+		ove_ns_to_timeval(timeout_ns, &tv);
+	if (lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
+		return lwip_errno_to_ove(errno);
+	return OVE_OK;
+}
+
 int ove_socket_accept(ove_socket_t sock, ove_socket_t *client, ove_socket_storage_t *client_storage,
 		      uint64_t timeout_ns)
 {
 	if (!sock || !client || !client_storage)
 		return OVE_ERR_INVALID_PARAM;
 
-	/* Bound the accept wait via SO_RCVTIMEO (lwip_accept honours it). */
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct timeval tv;
-		ove_ns_to_timeval(timeout_ns, &tv);
-		lwip_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	}
+	int rc = set_receive_timeout(sock->fd, timeout_ns);
+	if (rc != OVE_OK)
+		return rc;
 
 	int fd = lwip_accept(sock->fd, NULL, NULL);
 	if (fd < 0) {
@@ -682,12 +690,9 @@ int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, 
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
 
-	/* Set receive timeout via SO_RCVTIMEO */
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct timeval tv;
-		ove_ns_to_timeval(timeout_ns, &tv);
-		lwip_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	}
+	int rc = set_receive_timeout(sock->fd, timeout_ns);
+	if (rc != OVE_OK)
+		return rc;
 
 	ssize_t n = lwip_recv(sock->fd, buf, len, 0);
 	if (n < 0) {
@@ -850,11 +855,9 @@ int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *receiv
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
 
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct timeval tv;
-		ove_ns_to_timeval(timeout_ns, &tv);
-		lwip_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	}
+	int rc = set_receive_timeout(sock->fd, timeout_ns);
+	if (rc != OVE_OK)
+		return rc;
 
 	struct sockaddr_in sin;
 	socklen_t slen = sizeof(sin);

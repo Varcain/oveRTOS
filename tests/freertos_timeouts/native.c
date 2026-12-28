@@ -668,6 +668,7 @@ static void dns_cases(void)
 	dns_callback = NULL;
 	dns_context = NULL;
 }
+void socket_cases(void (*check)(bool, const char *));
 int main(void)
 {
 	queue_cases();
@@ -675,6 +676,7 @@ int main(void)
 	group_cases();
 	stream_cases();
 	dns_cases();
+	socket_cases(check);
 	check(depth == 0 && live == 2, "only inert DNS static state remains after public cleanup");
 	check(allocated == freed, "every actual common heap allocation is freed");
 #ifdef CONFIG_OVE_ZERO_HEAP

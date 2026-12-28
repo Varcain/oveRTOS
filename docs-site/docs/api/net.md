@@ -246,7 +246,7 @@ size_t received;
 ove_sockaddr_t src;
 if (ove_socket_bind(sock, &local) == OVE_OK &&
     ove_socket_sendto(sock, "hello", 5, &sent, &dest) == OVE_OK &&
-    ove_socket_recvfrom(sock, buf, sizeof(buf), &received, &src, 2000) == OVE_OK) {
+    ove_socket_recvfrom(sock, buf, sizeof(buf), &received, &src, OVE_MS(2000)) == OVE_OK) {
     /* buf holds a `received`-byte datagram from src */
 }
 
@@ -254,6 +254,12 @@ ove_socket_close(sock);
 ```
 
 ### Socket API
+
+On FreeRTOS, lwIP socket waits round positive finite durations up to whole
+milliseconds and cap them at `INT32_MAX` milliseconds. The port limits each
+finite wait to `portMAX_DELAY - 1` ticks. On blocking sockets, zero and
+`OVE_WAIT_FOREVER` both clear the timeout for accept, recv and recvfrom.
+Use `ove_socket_poll` with zero to check readiness immediately.
 
 | Function | Description |
 |----------|-------------|

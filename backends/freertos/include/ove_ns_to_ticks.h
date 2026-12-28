@@ -79,6 +79,12 @@ static inline TickType_t ove_ns_to_ticks(uint64_t ns)
 	return (TickType_t)(ticks + tail);
 }
 
+/* lwIP semaphore and mailbox waits reserve zero milliseconds for forever. */
+static inline TickType_t ove_lwip_wait_ticks(uint32_t ms)
+{
+	return ms == 0 ? portMAX_DELAY : ove_ns_to_ticks((uint64_t)ms * 1000000u);
+}
+
 /* Milliseconds to ticks, rounded up. pdMS_TO_TICKS rounds down, so below a
  * 1 kHz tick it turns a short wait into zero ticks: a yield or a poll. */
 static inline TickType_t ove_ms_to_ticks(uint32_t ms)
