@@ -29,6 +29,22 @@ Zero-heap graphs with identical `create` template arguments share storage.
 For overlapping lifetimes use `init()` and attach separate buffers with
 `ove_audio_graph_set_buf_storage()`.
 
+## Zig graph ownership
+
+Initialize `ove.audio.Graph` at its final address in both heap modes. Pass
+it by pointer and call `deinit()` exactly once after successful `init()`.
+Never copy, move or reinitialize a live graph. Debug checks the graph
+address on subsequent operations. All release modes, including ReleaseSafe,
+rely on the caller to keep it fixed.
+
+Keep processors passed to `addProcessor` at stable addresses through
+`deinit()`, even while stopped. For `addNode`, keep the operation table and
+context valid through their final use, including any destroy callback.
+Reserve a separate buffer pool for each graph using `setBufStorage` and
+keep it in place through teardown. Zero-heap graphs that need intermediate
+buffers require this storage before `build()`. Heap builds can allocate
+the buffers during `build()` if you omit it.
+
 ## Rust graph migration
 
 Graph methods now require `Pin<&mut Graph>`. Device registration can retain

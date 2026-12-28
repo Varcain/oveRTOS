@@ -15,7 +15,9 @@ const err = @import("error.zig");
 const Error = err.Error;
 const pin = @import("pin.zig");
 
-/// Audio graph wrapper.  Embeds the C `ove_audio_graph` directly.
+/// Embeds the C graph in both heap modes. Keep it at the same address
+/// from successful `init` through `deinit`. Never copy, move or reinitialize
+/// a live graph. Only Debug checks the address on subsequent operations.
 ///
 /// ```zig
 /// var graph: ove.audio.Graph = undefined;
@@ -45,8 +47,9 @@ pub const Graph = struct {
     }
 
     /// Attach caller-supplied scratch storage for inter-node sample buffers.
-    /// Required under `CONFIG_OVE_ZERO_HEAP=y`; in heap mode `build` uses it
-    /// instead of allocating.
+    /// In zero-heap mode, supply storage before `build` if buffers are needed.
+    /// In either mode, keep attached storage fixed and exclusive to this graph
+    /// through `deinit`.
     pub fn setBufStorage(self: *Graph, bytes: []u8) Error!void {
         self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_set_buf_storage(&self.raw, bytes.ptr, bytes.len));
@@ -63,6 +66,8 @@ pub const Graph = struct {
         self.tracker.clear();
     }
 
+    /// Keep `ops` and any context at stable addresses through their final
+    /// use, including the destroy callback during `deinit`.
     pub fn addNode(
         self: *Graph,
         ops: *const c.struct_ove_audio_node_ops,
@@ -70,22 +75,26 @@ pub const Graph = struct {
         name: [*:0]const u8,
         node_type: c_uint,
     ) Error!i32 {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         const rc = c.ove_audio_graph_add_node(&self.raw, ops, ctx, name, node_type);
         if (rc < 0) return err.fromCodeInt(rc);
         return rc;
     }
 
     pub fn connect(self: *Graph, from: u32, to: u32) Error!void {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_connect(&self.raw, from, to));
     }
 
     /// Reaching a processor or sink without an input connection returns
     /// error.InvalidParam before configuring that node.
     pub fn build(self: *Graph) Error!void {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_build(&self.raw));
     }
 
     pub fn start(self: *Graph) Error!void {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_start(&self.raw));
     }
 
@@ -93,12 +102,14 @@ pub const Graph = struct {
     /// with a device sink, stop the thread that drives the graph; never call
     /// them from a node or tap callback (see `ove_audio_graph_stop`).
     pub fn stop(self: *Graph) Error!void {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_stop(&self.raw));
     }
 
     /// Fails with `NotSupported`, skipping the cycle, on a graph that is not
     /// built or while `stop` or `deinit` waits for a running cycle.
     pub fn process(self: *Graph) Error!void {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_process(&self.raw));
     }
 
@@ -113,6 +124,7 @@ pub const Graph = struct {
         cfg: *const c.struct_ove_audio_device_cfg,
         name: [*:0]const u8,
     ) Error!i32 {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         const rc = c.ove_audio_device_source(&self.raw, cfg, name);
         if (rc < 0) return err.fromCodeInt(rc);
         return rc;
@@ -129,6 +141,7 @@ pub const Graph = struct {
         cfg: *const c.struct_ove_audio_device_cfg,
         name: [*:0]const u8,
     ) Error!i32 {
+        self.tracker.assertSame(self, "ove.audio.Graph");
         const rc = c.ove_audio_device_sink(&self.raw, cfg, name);
         if (rc < 0) return err.fromCodeInt(rc);
         return rc;
@@ -157,6 +170,8 @@ pub const Graph = struct {
     // -----------------------------------------------------------------
 
     /// Register a custom processor node using a typed Zig struct.
+    /// The graph retains `node`. Keep it alive at a fixed address until
+    /// `deinit` returns, including while the graph is stopped.
     ///
     /// `NodeType` must have a method with this signature:
     /// ```zig
@@ -201,15 +216,7 @@ pub const Graph = struct {
                 .destroy = null,
             };
         };
-        const rc = c.ove_audio_graph_add_node(
-            &self.raw,
-            &Ops.vtable,
-            @ptrCast(node),
-            name,
-            c.OVE_AUDIO_NODE_PROCESSOR,
-        );
-        if (rc < 0) return err.fromCodeInt(rc);
-        return rc;
+        return self.addNode(&Ops.vtable, @ptrCast(node), name, c.OVE_AUDIO_NODE_PROCESSOR);
     }
 };
 

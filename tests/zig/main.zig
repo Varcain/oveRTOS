@@ -1477,6 +1477,26 @@ fn testWatchdogFeedMultiple() !void {
 // Audio tests (4)
 // ---------------------------------------------------------------------------
 
+fn copiedAudioGraph(name: []const u8) !void {
+    const Processor = struct {
+        calls: usize = 0,
+
+        pub fn process(self: *@This(), _: ove.audio.AudioBuf, _: ove.audio.AudioBuf) void {
+            self.calls += 1;
+        }
+    };
+    var processor = Processor{};
+    var original: ove.audio.Graph = undefined;
+    try original.init(256);
+    defer original.deinit();
+    var copy = original;
+    if (std.mem.eql(u8, name, "copy-build")) {
+        try copy.build();
+    } else if (std.mem.eql(u8, name, "copy-add-processor")) {
+        _ = try copy.addProcessor(Processor, &processor, "inert");
+    } else return error.UnknownCase;
+}
+
 fn testAudioGraphInitDeinit() !void {
     var g: ove.audio.Graph = undefined;
     try g.init(256);
@@ -2092,7 +2112,11 @@ fn testAbiIrqKeyByValue() !void {
 // Main
 // ---------------------------------------------------------------------------
 
-pub fn main() void {
+pub fn main(init: std.process.Init.Minimal) !void {
+    if (builtin.mode == .Debug) {
+        const args = init.args.vector;
+        if (args.len == 2) return copiedAudioGraph(std.mem.span(args[1]));
+    }
     test_allocator = counting_allocator.allocator();
 
     runSuite("Mutex", &.{

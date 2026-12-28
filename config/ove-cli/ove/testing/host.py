@@ -10,8 +10,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 from itertools import product
 from pathlib import Path
 
@@ -1789,7 +1791,19 @@ def test_zig_debug(ove_dir, output_dir):
     """
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir, debug=True)
     logger.info("Running Zig tests (Debug mode)")
-    return _run_test_binary([zig_exe], "zig-debug", summary=True)
+    result = _run_test_binary([zig_exe], "zig-debug", summary=True)
+    for case in ("copy-build", "copy-add-processor"):
+        with tempfile.TemporaryFile("w+", errors="replace") as log:
+            rc = _run_owned_test_process([zig_exe, case], env=None, timeout=30, stdout=log)
+            log.seek(0)
+            output = log.read()
+        if rc == -signal.SIGABRT and "ove.audio.Graph: wrapper moved after init()" in output:
+            result.passed += 1
+        else:
+            logger.error("%s: expected moved graph panic, got status %d\n%s", case, rc, output)
+            result.failed += 1
+            result.failed_names.append(case)
+    return result
 
 
 def _compile_probe(label, cmd, *, env=None, cwd=None):

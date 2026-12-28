@@ -8,16 +8,17 @@
 //!
 //! A handful of subsystems whose handle types are forced by the C layer
 //! (`Watchdog`, `NetIf`, `TcpStream`/`UdpSocket`, `Model`, `net_http.Client`,
-//! `net_mqtt.Client`, `net_tls.Session`, `audio.Graph`) embed kernel-object
+//! `net_mqtt.Client`, `net_tls.Session`) embed kernel-object
 //! storage as a struct field under `CONFIG_OVE_ZERO_HEAP=y`.  In heap
 //! mode those wrappers carry a bare handle; the storage field is absent.
+//! `audio.Graph` embeds its C graph in both modes.
 //!
 //! ## Pinning contract
 //!
-//! After `init()`, the wrapper must remain at a stable address until
-//! `deinit()`.  The kernel handle returned by `ove_*_init` references
-//! `&self.storage` directly; moving or copying the wrapper invalidates that
-//! pointer and produces silent corruption.
+//! Keep wrappers with embedded storage at a stable address from successful
+//! `init()` through `deinit()`. Kernel handles can reference `&self.storage`
+//! directly. Audio devices can retain the graph address at registration,
+//! and built graphs can contain pointers into their own node arrays.
 //!
 //! `Tracker` is only present in `.Debug` builds (not `.ReleaseSafe` —
 //! see the `safety` constant below).  It records `&self` at `init()` and
@@ -46,9 +47,7 @@ pub const zero_heap = @hasDecl(c, "CONFIG_OVE_ZERO_HEAP");
 const safety = (@import("builtin").mode == .Debug);
 
 /// Address-tracking field embedded in every wrapper.  In release builds
-/// this type is zero-sized and all methods compile to nothing; `@sizeOf`
-/// of any wrapper that embeds a `Tracker` is identical between debug and
-/// release.
+/// this type is zero-sized and all methods compile to nothing.
 pub const Tracker = if (safety) struct {
     addr: ?*const anyopaque = null,
 
