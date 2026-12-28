@@ -1,8 +1,14 @@
 #include "../framework/ove_test.hpp"
 #include "ove/audio.h"
+#include "ove/audio.hpp"
 #include "ove/audio_node.h"
 
 #include <string.h>
+
+static_assert(!std::is_copy_constructible_v<ove::audio::Graph>);
+static_assert(!std::is_copy_assignable_v<ove::audio::Graph>);
+static_assert(!std::is_move_constructible_v<ove::audio::Graph>);
+static_assert(!std::is_move_assignable_v<ove::audio::Graph>);
 
 /* Graph struct ~900 bytes — use static to avoid stack overflow on embedded */
 static struct ove_audio_graph g;
@@ -206,6 +212,43 @@ static void cpp_tap_callback(const struct ove_audio_buf *buf, void *user_data)
 #endif /* OVE_HEAP_AUDIO */
 
 /* ── Graph API tests ───────────────────────────────────────────── */
+
+static void test_cpp_audio_before_init(void **)
+{
+	ove::Result<int> added;
+	ove::Result<void> invalid, retry;
+	{
+		ove::audio::Graph graph;
+		added = graph.add_node(&mock_source_ops, nullptr, "src", OVE_AUDIO_NODE_SOURCE);
+		invalid = graph.init(0);
+		retry = graph.init(8);
+	}
+	assert_true(!invalid && invalid.error() == ove::Error::InvalidParam);
+	assert_ok(retry);
+	assert_true(!added && added.error() == ove::Error::BadHandle);
+}
+
+template <bool Create> static void test_cpp_audio_repeat_init(void **)
+{
+	auto ops = mock_source_ops;
+	ops.destroy = [](void *ctx) { ++*static_cast<int *>(ctx); };
+	int destroyed = 0;
+	int before_exit;
+	ove::Result<void> first, repeat;
+	ove::Result<int> added;
+	{
+		ove::audio::Graph graph;
+		first = graph.create<2, 8>();
+		added = graph.add_node(&ops, &destroyed, "src", OVE_AUDIO_NODE_SOURCE);
+		repeat = Create ? graph.create<2, 16>() : graph.init(16);
+		before_exit = destroyed;
+	}
+	assert_ok(first);
+	assert_ok(added);
+	assert_int_equal(before_exit, 0);
+	assert_int_equal(destroyed, 1);
+	assert_true(!repeat && repeat.error() == ove::Error::Busy);
+}
 
 static void test_cpp_audio_add_node(void **state)
 {
@@ -583,6 +626,9 @@ int test_cpp_audio_run(void)
 		cmocka_unit_test(test_cpp_audio_graph_init_deinit),
 		cmocka_unit_test(test_cpp_audio_graph_init_null),
 		cmocka_unit_test(test_cpp_audio_graph_init_zero_frames),
+		cmocka_unit_test(test_cpp_audio_before_init),
+		cmocka_unit_test(test_cpp_audio_repeat_init<false>),
+		cmocka_unit_test(test_cpp_audio_repeat_init<true>),
 		cmocka_unit_test(test_cpp_audio_add_node),
 		cmocka_unit_test(test_cpp_audio_connect),
 		cmocka_unit_test(test_cpp_audio_build_simple),

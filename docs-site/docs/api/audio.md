@@ -13,6 +13,22 @@ NUL, and require no terminator, name allocation or new length cap. Legacy C
 factories measure their C strings and delegate. Rust accepts ordinary static
 literals such as `graph.as_mut().device_source(&cfg, "mic")?`.
 
+## C++ graph ownership
+
+Construct `ove::audio::Graph` at its final address and pass it by reference.
+Copy and move operations are deleted. Call `init()` or `create()` before
+registering nodes or operating the graph to avoid `Error::BadHandle`.
+You can retry after failure. After success, either initializer returns
+`Error::Busy` on further calls.
+
+Keep processors, node contexts and operation tables at stable addresses
+through graph teardown. Declare local processors before the graph so they
+outlive it. Use `raw()` only to borrow an initialized graph under the C
+synchronization rules. Leave initialization and teardown to the wrapper.
+Zero-heap graphs with identical `create` template arguments share storage.
+For overlapping lifetimes use `init()` and attach separate buffers with
+`ove_audio_graph_set_buf_storage()`.
+
 ## Rust graph migration
 
 Graph methods now require `Pin<&mut Graph>`. Device registration can retain

@@ -69,7 +69,10 @@ inline struct ove_audio_device_cfg device_cfg_i2s(uint32_t sample_rate, uint32_t
 /**
  * @brief C++ wrapper around ove_audio_graph.
  *
- * Provides RAII-style init/deinit and forwarding to the C graph API.
+ * Construct the graph at its final address and serialize control calls.
+ * Call init() or create() once successfully. A failed attempt can be retried.
+ * Later attempts return Error::Busy. Before initialization, operations other
+ * than init(), create() and raw() return Error::BadHandle.
  *
  * stop() and destruction wait for a processing cycle that is running and, with
  * a device sink, stop the thread that drives the graph; never call them from a
@@ -85,6 +88,11 @@ class Graph
 	{
 	}
 
+	Graph(const Graph &) = delete;
+	Graph &operator=(const Graph &) = delete;
+	Graph(Graph &&) = delete;
+	Graph &operator=(Graph &&) = delete;
+
 	~Graph() noexcept
 	{
 		if (initialized_)
@@ -94,6 +102,8 @@ class Graph
 	/// Initialise the audio graph with the given period size.
 	[[nodiscard]] Result<void> init(unsigned int frames_per_period) noexcept
 	{
+		if (initialized_)
+			return std::unexpected{Error::Busy};
 		const int rc = ove_audio_graph_init(&g_, frames_per_period);
 		if (rc == OVE_OK)
 			initialized_ = true;
@@ -115,24 +125,31 @@ class Graph
 	template <unsigned Nodes, unsigned Frames, unsigned Channels = 1, unsigned SampleBytes = 2>
 	[[nodiscard]] Result<void> create() noexcept
 	{
-		int rc = ove_audio_graph_init(&g_, Frames);
-		if (rc != OVE_OK)
-			return from_rc(rc);
-		initialized_ = true;
+		auto result = init(Frames);
 #ifdef CONFIG_OVE_ZERO_HEAP
+		if (!result)
+			return result;
 		alignas(4) static unsigned char storage[OVE_AUDIO_GRAPH_STORAGE_BYTES(
 			Nodes, Frames, Channels, SampleBytes)];
-		rc = ove_audio_graph_set_buf_storage(&g_, storage, sizeof(storage));
+		result = from_rc(ove_audio_graph_set_buf_storage(&g_, storage, sizeof(storage)));
+		if (!result) {
+			ove_audio_graph_deinit(&g_);
+			initialized_ = false;
+		}
 #endif
-		return from_rc(rc);
+		return result;
 	}
 
-	/// Add a processing node to the graph.
+	/// Add a processing node to the graph. Keep ops and ctx valid at fixed
+	/// addresses through teardown. If supplied, ops->destroy receives ctx
+	/// during graph destruction.
 	/// @return On success, the assigned node index.  On failure,
 	///         an `unexpected` @ref Error.
 	[[nodiscard]] Result<int> add_node(const struct ove_audio_node_ops *ops, void *ctx,
 					   const char *name, enum ove_audio_node_type type) noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		const int rc = ove_audio_graph_add_node(&g_, ops, ctx, name, type);
 		if (rc >= 0)
 			return rc;
@@ -142,6 +159,8 @@ class Graph
 	/// Connect two nodes (output of @p from to input of @p to).
 	[[nodiscard]] Result<void> connect(unsigned int from, unsigned int to) noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_audio_graph_connect(&g_, from, to));
 	}
 
@@ -150,26 +169,34 @@ class Graph
 	/// Error::InvalidParam before configuring that node.
 	[[nodiscard]] Result<void> build() noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_audio_graph_build(&g_));
 	}
 
 	/// Start audio processing.
 	[[nodiscard]] Result<void> start() noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_audio_graph_start(&g_));
 	}
 
 	/// Stop audio processing.
 	[[nodiscard]] Result<void> stop() noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_audio_graph_stop(&g_));
 	}
 
 	/// Run one processing period through the graph.  Fails with
-	/// NotSupported, skipping the cycle, on a graph that is not built or
+	/// NotSupported on an initialized graph before build completes or
 	/// while stop() or destruction waits for a running cycle.
 	[[nodiscard]] Result<void> process() noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_audio_graph_process(&g_));
 	}
 
@@ -177,6 +204,8 @@ class Graph
 	/// @return On success, the populated @c ove_audio_graph_stats.
 	[[nodiscard]] Result<struct ove_audio_graph_stats> get_stats() const noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		struct ove_audio_graph_stats stats {
 		};
 		const int rc = ove_audio_graph_get_stats(&g_, &stats);
@@ -193,6 +222,8 @@ class Graph
 	[[nodiscard]] Result<int> device_source(const struct ove_audio_device_cfg *cfg,
 						const char *name) noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		const int rc = ove_audio_device_source(&g_, cfg, name);
 		if (rc >= 0)
 			return rc;
@@ -210,19 +241,24 @@ class Graph
 	[[nodiscard]] Result<int> device_sink(const struct ove_audio_device_cfg *cfg,
 					      const char *name) noexcept
 	{
+		if (!initialized_)
+			return std::unexpected{Error::BadHandle};
 		const int rc = ove_audio_device_sink(&g_, cfg, name);
 		if (rc >= 0)
 			return rc;
 		return std::unexpected{static_cast<Error>(rc)};
 	}
 
-	/// Access the underlying C graph struct.
+	/// Borrow the C graph after successful initialization. Follow the C
+	/// synchronization rules. Never copy, initialize or deinitialize the
+	/// graph through this pointer or use it after the wrapper is destroyed.
 	struct ove_audio_graph *raw()
 	{
 		return &g_;
 	}
 
 	/// Register a custom processor node using a typed C++ object.
+	/// Keep node alive at a fixed address until the graph is destroyed.
 	///
 	/// `T` must have: `int process(const ove_audio_buf *in, ove_audio_buf *out)`
 	/// The binding layer generates trampolines — no raw function pointers needed.
@@ -245,11 +281,7 @@ class Graph
 				-> int { return static_cast<T *>(ctx)->process(in, out); },
 			/* destroy */ nullptr,
 		};
-		const int rc =
-			ove_audio_graph_add_node(&g_, &ops, &node, name, OVE_AUDIO_NODE_PROCESSOR);
-		if (rc >= 0)
-			return rc;
-		return std::unexpected{static_cast<Error>(rc)};
+		return add_node(&ops, &node, name, OVE_AUDIO_NODE_PROCESSOR);
 	}
 
       private:
