@@ -11,10 +11,11 @@
 //! (FreeRTOS timer task, Zephyr system workqueue, NuttX HPWORK, a dispatcher
 //! thread on the host test backend) — they must be non-blocking. Stopping may
 //! still let one running or queued callback run (on FreeRTOS, more than one
-//! if the caller outranks the timer task); `deinit` waits for a running
-//! callback, so never call it from its own callback. FreeRTOS and host
-//! POSIX exclude all timer callbacks from cleanup. Available when
-//! `CONFIG_OVE_TIMER` is enabled.
+//! if the caller outranks the timer task); `close` and `deinit` wait for a
+//! running callback, so never retire a timer from its own callback. FreeRTOS
+//! and host POSIX exclude all timer callbacks from cleanup. `Timer` has single
+//! ownership: call `close` or `deinit` on the single owning variable, never on
+//! a copied value. Available when `CONFIG_OVE_TIMER` is enabled.
 //!
 //! NuttX periods round up to native ticks. The rounded count must be
 //! strictly below both WDOG_MAX_DELAY and UINT32_MAX; unsupported periods
@@ -75,11 +76,15 @@ fn validateCallback(comptime Cb: type, comptime ArgsT: type) struct {
     return .{ .user_param_count = fn_info.params.len };
 }
 
-/// Software timer.
+/// Software timer with single ownership.
 ///
 /// Storage lives in allocator-managed memory; the substrate's `_init`
-/// path runs against it.  Callback is `anytype`+`args` — mirrors
-/// `std.Thread.spawn` and `ove.Thread.spawn`.
+/// path runs against it in both heap and zero-heap modes.  Callback is
+/// `anytype`+`args` — mirrors `std.Thread.spawn` and `ove.Thread.spawn`.
+/// Do not copy a live `Timer` to close, `deinit`, or mutate a retiring
+/// handle.  Use `close()` to observe cleanup refusal (`Error.Busy`) and
+/// retry later, or `deinit()` for fail-stop cleanup; both are idempotent
+/// once cleanup succeeds.
 ///
 /// ```zig
 /// // Plain callback:
@@ -139,45 +144,75 @@ pub const Timer = struct {
         return .{ .allocator = allocator, .handle = h, .storage = storage };
     }
 
-    /// Idempotent — clears `handle` and `storage` after teardown so a
-    /// redundant `defer t.deinit()` after an explicit `deinit()` is a safe
-    /// no-op. Release a live timer only where blocking is allowed, outside
-    /// the FreeRTOS timer service task, all host timer callbacks, and the
-    /// timer's own running Zephyr system work-queue or NuttX HPWORK
-    /// callback (retiring an unrelated timer from Zephyr's system worker or
-    /// NuttX HPWORK, or draining from an external thread, remains allowed).
-    /// Refusal or unrecoverable cleanup failure traps even in release builds.
-    pub fn deinit(self: *Timer) void {
-        if (self.handle) |h| {
-            c.ove_timer_deinit(h);
-            self.handle = null;
-        }
-        if (self.storage) |s| {
+    fn releaseBacking(self: *Timer) void {
+        const storage = self.storage;
+        self.handle = null;
+        self.storage = null;
+        if (storage) |s| {
             self.allocator.destroy(s);
-            self.storage = null;
         }
     }
 
+    /// Explicitly stop and release the timer, reporting cleanup refusal
+    /// instead of trapping.
+    ///
+    /// Idempotent — returns immediately without calling C if already closed
+    /// or deinitialised. Calls `ove_timer_deinit_checked` in both heap and
+    /// zero-heap modes. On refusal (`Error.Busy`) or any error, `handle`,
+    /// `storage`, and `allocator` remain untouched: the timer stays live and
+    /// callbacks may continue to fire, so the owner and callback data must
+    /// stay valid until a later retry or `deinit()` succeeds. On success,
+    /// `handle` and `storage` are cleared before freeing storage, repeated
+    /// `close()` and subsequent `deinit()` calls are inert no-ops,
+    /// `start()`/`stop()`/`reset()` return `Error.BadHandle`, and `period()`
+    /// returns `Duration.zero`.
+    pub fn close(self: *Timer) Error!void {
+        const h = self.handle orelse return;
+        try err.fromCode(c.ove_timer_deinit_checked(h));
+        self.releaseBacking();
+    }
+
+    /// Idempotent legacy fail-stop cleanup — no-op after a successful
+    /// `close()` or prior `deinit()`, so a redundant `defer t.deinit()` is a
+    /// safe no-op. Call only on the single owning variable, where blocking is
+    /// allowed, outside the FreeRTOS timer service task, all host timer
+    /// callbacks, and the timer's own running Zephyr system work-queue or
+    /// NuttX HPWORK callback (retiring an unrelated timer from Zephyr's
+    /// system worker or NuttX HPWORK, or draining from an external thread,
+    /// remains allowed). Refusal or unrecoverable cleanup failure traps even
+    /// in release builds.
+    pub fn deinit(self: *Timer) void {
+        const h = self.handle orelse return;
+        c.ove_timer_deinit(h);
+        self.releaseBacking();
+    }
+
     /// Arm the timer.  The first fire happens `cfg.period_ms` from
-    /// this call.
+    /// this call.  Returns `Error.BadHandle` if the timer has been closed.
     pub inline fn start(self: Timer) Error!void {
-        try err.fromCode(c.ove_timer_start(self.handle));
+        const h = self.handle orelse return Error.BadHandle;
+        try err.fromCode(c.ove_timer_start(h));
     }
 
     /// Disarm the timer.  A fire already in progress runs to
     /// completion; subsequent periodic ticks are cancelled.
+    /// Returns `Error.BadHandle` if the timer has been closed.
     pub inline fn stop(self: Timer) Error!void {
-        try err.fromCode(c.ove_timer_stop(self.handle));
+        const h = self.handle orelse return Error.BadHandle;
+        try err.fromCode(c.ove_timer_stop(h));
     }
 
     /// Re-arm a running timer; the period restart counts from now.
+    /// Returns `Error.BadHandle` if the timer has been closed.
     pub inline fn reset(self: Timer) Error!void {
-        try err.fromCode(c.ove_timer_reset(self.handle));
+        const h = self.handle orelse return Error.BadHandle;
+        try err.fromCode(c.ove_timer_reset(h));
     }
 
     /// The period as last requested, not rounded to the engine's tick.
-    /// Kept while the timer is stopped.
+    /// Kept while the timer is stopped; returns `Duration.zero` if closed.
     pub fn period(self: Timer) Duration {
-        return .{ .ns = c.ove_timer_get_period_ns(self.handle) };
+        const h = self.handle orelse return Duration.zero;
+        return .{ .ns = c.ove_timer_get_period_ns(h) };
     }
 };

@@ -724,6 +724,27 @@ fn testTimerPeriod() !void {
     try expectEqual(u64, 100_000_000, t.period().ns);
 }
 
+fn noopTimerCallback() void {}
+
+fn testTimerClose() !void {
+    const live_before = counting_allocator.live.load(.monotonic);
+    var t = try ove.Timer.create(test_allocator, .{ .period_ms = 50, .mode = .periodic }, noopTimerCallback, .{});
+    defer t.deinit();
+    try expectEqual(usize, live_before + 1, counting_allocator.live.load(.monotonic));
+    try t.start();
+    try t.close();
+    try expectEqual(usize, live_before, counting_allocator.live.load(.monotonic));
+    try expect(t.handle == null);
+    try expect(t.storage == null);
+    try t.close();
+    try expectErrorIs(t.start(), ove.Error.BadHandle);
+    try expectErrorIs(t.stop(), ove.Error.BadHandle);
+    try expectErrorIs(t.reset(), ove.Error.BadHandle);
+    try expectEqual(u64, 0, t.period().ns);
+    t.deinit();
+    try expectEqual(usize, live_before, counting_allocator.live.load(.monotonic));
+}
+
 fn testTimerDeinitIdempotent() !void {
     var t = try ove.Timer.create(test_allocator, .{ .period_ms = 100, .mode = .one_shot }, timerCallback, .{});
     t.deinit();
@@ -2196,6 +2217,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .name = "create_destroy_oneshot", .func = testTimerCreateDestroyOneshot },
         .{ .name = "create_destroy_periodic", .func = testTimerCreateDestroyPeriodic },
         .{ .name = "period", .func = testTimerPeriod },
+        .{ .name = "close", .func = testTimerClose },
         .{ .name = "deinit_idempotent", .func = testTimerDeinitIdempotent },
         .{ .name = "oneshot_fires_once", .func = testTimerOneshotFiresOnce },
         .{ .name = "periodic_fires_multiple", .func = testTimerPeriodicFiresMultiple },

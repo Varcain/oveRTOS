@@ -1755,11 +1755,50 @@ def test_zig_infer(ove_dir, output_dir):
     return result
 
 
+def _run_zig_timer_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=False):
+    """Build and run the inert Zig Timer.close() contract suite."""
+    zig = _find_zig(ove_dir)
+    gen_dir = os.path.join(output_dir, "tests",
+                           "zig_zh_gen" if zero_heap else "zig_gen")
+    zig_test_dir = os.path.join(ove_dir, "tests", "zig")
+    zig_bindings = os.path.join(ove_dir, "bindings", "zig", "ove",
+                                "src", "root.zig")
+    output_subdir = "zig_debug" if debug else "zig_zh" if zero_heap else "zig"
+    contracts_exe = os.path.join(output_dir, "tests", output_subdir,
+                                 "ove_test_zig_timer_contracts")
+    opt_flag = "-ODebug" if debug else "-OReleaseSafe"
+    cmd = [
+        zig, "build-exe",
+        "-target", "native-native-gnu",
+        opt_flag,
+        "--dep", "ove",
+        "-Mroot=" + os.path.join(zig_test_dir, "timer_contracts.zig"),
+        "-Move=" + zig_bindings,
+        "-I" + gen_dir,
+        "-I" + os.path.join(ove_dir, "include"),
+        "-I" + os.path.join(ove_dir, "tests"),
+        "-I" + os.path.join(ove_dir, "tests", "host", "posix", "include"),
+        "-I" + os.path.join(ove_dir, "tests", "host"),
+        "-lc",
+        "-femit-bin=" + contracts_exe,
+    ]
+    run(cmd, cwd=zig_test_dir)
+    rc = _run_owned_test_process([contracts_exe], env=None, timeout=30)
+    if rc == 0:
+        result.passed += 1
+    else:
+        logger.error("zig timer_contracts failed with status %d", rc)
+        result.failed += 1
+        result.failed_names.append("timer_contracts")
+
+
 def test_zig(ove_dir, output_dir):
     """Build and run Zig binding tests."""
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir)
     logger.info("Running Zig tests")
-    return _run_test_binary([zig_exe], "zig", summary=True)
+    result = _run_test_binary([zig_exe], "zig", summary=True)
+    _run_zig_timer_contracts(ove_dir, output_dir, result)
+    return result
 
 
 def test_zig_zeroheap(ove_dir, output_dir):
@@ -1772,7 +1811,9 @@ def test_zig_zeroheap(ove_dir, output_dir):
     are `comptime`-gated off in main.zig via `ove.pin.zero_heap`."""
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir, zero_heap=True)
     logger.info("Running Zig tests (zero-heap)")
-    return _run_test_binary([zig_exe], "zig-zeroheap", summary=True)
+    result = _run_test_binary([zig_exe], "zig-zeroheap", summary=True)
+    _run_zig_timer_contracts(ove_dir, output_dir, result, zero_heap=True)
+    return result
 
 
 def test_zig_debug(ove_dir, output_dir):
@@ -1792,6 +1833,7 @@ def test_zig_debug(ove_dir, output_dir):
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir, debug=True)
     logger.info("Running Zig tests (Debug mode)")
     result = _run_test_binary([zig_exe], "zig-debug", summary=True)
+    _run_zig_timer_contracts(ove_dir, output_dir, result, debug=True)
     for case in ("copy-build", "copy-add-processor"):
         with tempfile.TemporaryFile("w+", errors="replace") as log:
             rc = _run_owned_test_process([zig_exe, case], env=None, timeout=30, stdout=log)

@@ -199,6 +199,18 @@ target_include_directories(contracts_posix_timer PRIVATE "${timer_dir}" "${OVE_R
 target_link_libraries(contracts_posix_timer PRIVATE pthread)
 instrument(contracts_posix_timer)
 set(cases_contracts_posix_timer controls self isr critical lock signal unlock join mutex cond)
+add_executable(contracts_cpp_timer cpp_timer.cpp)
+target_include_directories(contracts_cpp_timer PRIVATE "${timer_dir}"
+    "${OVE_ROOT}/include" "${OVE_ROOT}/bindings/cpp"
+    "${OVE_ROOT}/tests/host/posix/include")
+target_compile_options(contracts_cpp_timer PRIVATE -Wall -Wextra -Werror -O0 -g3)
+if(OVE_SANITIZE)
+    target_compile_options(contracts_cpp_timer PRIVATE -fsanitize=address,undefined
+        -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_link_options(contracts_cpp_timer PRIVATE -fsanitize=address,undefined
+        -fno-sanitize-recover=all)
+endif()
+set(cases_contracts_cpp_timer close_refusal_retry legacy_dtor_and_move)
 file(WRITE "${CMAKE_BINARY_DIR}/ove_config.h" "${config}")
 foreach(target posix_join posix_suspend)
     add_executable(${target} ${target}.c "${OVE_POSIX_IRQ_SOURCE}")

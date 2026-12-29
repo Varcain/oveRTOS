@@ -48,8 +48,9 @@ concept TimerCallback = std::convertible_to<F, ove_timer_fn>;
  * do and how stop() and destruction interact with a running call.
  *
  * @note Not copyable.  Move-only when heap allocation is enabled.
- * @note `start()`, `stop()`, and `reset()` are marked `[[nodiscard]]` because
- *       their return value indicates whether the RTOS accepted the request.
+ * @note `start()`, `stop()`, `reset()`, and `close()` are marked `[[nodiscard]]`
+ *       because their return value indicates whether the RTOS accepted the
+ *       request.
  */
 class Timer
 {
@@ -85,14 +86,15 @@ class Timer
 	/**
 	 * @brief Destroys the timer, stopping it if running and releasing the kernel resource.
 	 *
-	 * Waits for a running callback to return, so never let the timer be
-	 * destroyed from its own callback. Destroy only where blocking is
-	 * allowed, outside the FreeRTOS timer service task, all host timer
-	 * callbacks, and the timer's own running Zephyr system work-queue or
-	 * NuttX HPWORK callback (retiring an unrelated timer from Zephyr's
-	 * system worker or NuttX HPWORK, or draining from an external thread,
-	 * remains allowed). Refusal or unrecoverable cleanup failure traps
-	 * even in release builds.
+	 * No-op if the timer has already been closed via `close()` or moved from.
+	 * When a live handle is still owned, waits for a running callback to
+	 * return, so never let the timer be destroyed from its own callback.
+	 * Destroy only where blocking is allowed, outside the FreeRTOS timer
+	 * service task, all host timer callbacks, and the timer's own running
+	 * Zephyr system work-queue or NuttX HPWORK callback (retiring an
+	 * unrelated timer from Zephyr's system worker or NuttX HPWORK, or
+	 * draining from an external thread, remains allowed). Refusal or
+	 * unrecoverable cleanup failure traps even in release builds.
 	 */
 	~Timer() noexcept
 	{
@@ -103,6 +105,38 @@ class Timer
 #else
 		ove_timer_destroy(handle_);
 #endif
+	}
+
+	/**
+	 * @brief Explicitly stops and releases the timer, reporting cleanup refusal.
+	 *
+	 * Idempotent: returns an empty `Result<void>` without calling C if the
+	 * timer has already been closed or moved from. On refusal (such as
+	 * `Error::Busy` from an inadmissible cleanup context or own-callback
+	 * self-teardown), the handle is preserved unchanged: the timer stays
+	 * live and callbacks may continue to fire, so the object, inline
+	 * storage, and callback data must remain valid until a later retry or
+	 * legacy cleanup succeeds. Once `close()` succeeds, the handle is
+	 * cleared, `~Timer()` and move replacement skip teardown, `start()`/
+	 * `stop()`/`reset()` return `Error::BadHandle`, and `period()` returns
+	 * zero.
+	 *
+	 * @return Empty `Result<void>` on success; `unexpected` @ref Error on
+	 *         refusal or error.
+	 */
+	[[nodiscard]] Result<void> close() noexcept
+	{
+		if (!handle_)
+			return {};
+#ifdef CONFIG_OVE_ZERO_HEAP
+		int rc = ove_timer_deinit_checked(handle_);
+#else
+		int rc = ove_timer_destroy_checked(handle_);
+#endif
+		if (rc != OVE_OK)
+			return std::unexpected{static_cast<Error>(rc)};
+		handle_ = nullptr;
+		return {};
 	}
 
 	Timer(const Timer &) = delete;
@@ -123,7 +157,9 @@ class Timer
 
 	/**
 	 * @brief Move-assignment operator — transfers ownership of the kernel handle.
-	 * Replacing a live timer has the same cleanup requirements as destruction.
+	 * Replacing a live timer uses legacy fail-stop cleanup with the same
+	 * context requirements as destruction; replacing a closed or moved-from
+	 * timer performs no cleanup.
 	 * @param other The source; its handle is set to null after the move.
 	 * @return Reference to this object.
 	 */
@@ -141,11 +177,13 @@ class Timer
 
 	/**
 	 * @brief Starts the timer.
-	 * @return Empty `Result<void>` on success; `unexpected`
-	 *         @ref Error on failure.
+	 * @return Empty `Result<void>` on success; `unexpected` @ref Error
+	 *         (`Error::BadHandle` if closed or moved from) on failure.
 	 */
 	[[nodiscard]] Result<void> start() noexcept
 	{
+		if (!handle_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_timer_start(handle_));
 	}
 
@@ -155,21 +193,25 @@ class Timer
 	 * A callback already running or queued may still run once, and on
 	 * FreeRTOS more than once if the caller outranks the timer task; see
 	 * @ref ove_timer_stop.
-	 * @return Empty `Result<void>` on success; `unexpected`
-	 *         @ref Error on failure.
+	 * @return Empty `Result<void>` on success; `unexpected` @ref Error
+	 *         (`Error::BadHandle` if closed or moved from) on failure.
 	 */
 	[[nodiscard]] Result<void> stop() noexcept
 	{
+		if (!handle_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_timer_stop(handle_));
 	}
 
 	/**
 	 * @brief Restarts the timer, resetting the period countdown.
-	 * @return Empty `Result<void>` on success; `unexpected`
-	 *         @ref Error on failure.
+	 * @return Empty `Result<void>` on success; `unexpected` @ref Error
+	 *         (`Error::BadHandle` if closed or moved from) on failure.
 	 */
 	[[nodiscard]] Result<void> reset() noexcept
 	{
+		if (!handle_)
+			return std::unexpected{Error::BadHandle};
 		return from_rc(ove_timer_reset(handle_));
 	}
 
@@ -177,17 +219,20 @@ class Timer
 	 * @brief The period as last requested, not rounded to the engine's tick.
 	 *
 	 * Kept while the timer is stopped; see @ref ove_timer_get_period_ns.
-	 * @return The period.
+	 * @return The period, or zero if the timer is closed or moved from.
 	 */
 	std::chrono::nanoseconds period() const
 	{
+		if (!handle_)
+			return std::chrono::nanoseconds{0};
 		return std::chrono::nanoseconds{static_cast<std::chrono::nanoseconds::rep>(
 			ove_timer_get_period_ns(handle_))};
 	}
 
 	/**
 	 * @brief Returns `true` if the underlying kernel handle is non-null.
-	 * @return `true` when the timer was successfully initialised.
+	 * @return `true` while the timer owns a live handle (`false` after
+	 *         `close()` or move).
 	 */
 	bool valid() const
 	{

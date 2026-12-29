@@ -485,24 +485,42 @@ native contracts.
 | Callback shape | `ove_timer_fn` | `fn()` | `fn()` / `fn(*Ctx)` |
 | start / stop / reset | `Result<void>` | `Result<()>` | `Error!void` |
 | Period (as requested) | `period() -> std::chrono::nanoseconds` | `period() -> Duration` | `period() -> Duration` |
-| Drop / deinit | `~Timer` → destroy/deinit | `close(&mut self) -> Result<()>` / `Drop` → checked destroy/deinit | `deinit()` → deinit |
-| Idempotent deinit | yes | yes (`close()` and `Drop`) | yes |
+| Drop / deinit | `close() -> Result<void>` / `~Timer` → legacy destroy/deinit | `close(&mut self) -> Result<()>` / `Drop` → checked destroy/deinit | `close() -> Error!void` / `deinit()` → legacy deinit |
+| Idempotent deinit | repeated `close()`; subsequent `~Timer` inert | repeated `close()`; subsequent `Drop` inert | repeated `close()` and `deinit()` |
 
 **Contract notes**
 
 - A timer is created **stopped**; `start()` arms it. `reset()` restarts the
   period from now. When cleanup succeeds in a valid context, closing, dropping,
-  or deinitialising the handle stops and destroys the underlying timer; on a
-  refused Rust `Drop`, the timer remains live and callbacks may continue to
-  fire (see below).
+  or deinitialising the handle stops and destroys the underlying timer; after a
+  refused `close()` (or a refused Rust `Drop`), the timer remains live and
+  callbacks may continue to fire (see below).
 - Dropping or deinitialising the handle waits for a callback that is running,
   so none of the three may do it from the timer's own callback.
 - Cleanup requires a thread allowed to block, outside the FreeRTOS timer
   service task, all host timer callbacks, and the timer's own running Zephyr
   system work-queue or NuttX HPWORK callback (retiring an unrelated timer from
   Zephyr's system worker or NuttX HPWORK, or draining from an external thread,
-  remains allowed). C++ destruction and move replacement and Zig `deinit` trap
-  on refusal or unrecoverable cleanup failure even in release builds.
+  remains allowed). C++ `~Timer` and move replacement over a live timer and
+  Zig `deinit()` over a live timer trap on refusal or unrecoverable cleanup
+  failure even in release builds.
+- C++ `Timer::close()` calls checked destroy (heap) or checked deinit
+  (zero-heap) and reports refusal (such as `Error::Busy`) without clearing the
+  handle: the timer stays live, callbacks may continue to fire, and the object,
+  inline storage, and callback data must remain valid until a later retry or
+  legacy cleanup succeeds. Once `close()` succeeds, the handle is cleared,
+  repeated `close()` succeeds without calling C, `~Timer()` and move
+  replacement skip teardown, `start`/`stop`/`reset` return `Error::BadHandle`,
+  and `period()` returns zero.
+- Zig `Timer.close()` calls checked deinit in both heap and zero-heap modes
+  (storage is always allocator-managed) and reports refusal (`error.Busy`)
+  without mutating `handle`, `storage`, or `allocator`: the timer stays live
+  and callbacks may continue to fire until a later retry or `deinit()`
+  succeeds. On success, `handle` and `storage` are cleared before freeing
+  storage, repeated `close()` and subsequent `deinit()` are inert no-ops,
+  `start`/`stop`/`reset` return `error.BadHandle`, and `period()` returns zero.
+  `Timer` has single ownership — do not copy a live `Timer` to close, `deinit`,
+  or mutate a retiring handle.
 - Rust `Timer::close(&mut self)` calls checked destroy/deinit and reports
   refusal (such as `Error::Busy`) without mutating ownership: the timer stays
   live, callbacks may continue to fire, and the handle and any zero-heap

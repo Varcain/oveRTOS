@@ -162,6 +162,29 @@ static void test_cpp_timer_raii_destroy(void **state)
 	test_msleep(50);
 }
 
+static void test_cpp_timer_close(void **state)
+{
+	(void)state;
+	ove::Timer t(cpp_periodic_cb, nullptr, 50, false);
+	assert_true(t.valid());
+	assert_true(t.start().has_value());
+	assert_true(t.close().has_value());
+	assert_false(t.valid());
+	assert_null(t.handle());
+	assert_true(t.close().has_value());
+
+	auto s = t.start();
+	assert_false(s.has_value());
+	assert_int_equal(static_cast<int>(s.error()), static_cast<int>(ove::Error::BadHandle));
+	auto st = t.stop();
+	assert_false(st.has_value());
+	assert_int_equal(static_cast<int>(st.error()), static_cast<int>(ove::Error::BadHandle));
+	auto r = t.reset();
+	assert_false(r.has_value());
+	assert_int_equal(static_cast<int>(r.error()), static_cast<int>(ove::Error::BadHandle));
+	assert_true(t.period() == std::chrono::nanoseconds{0});
+}
+
 #ifndef CONFIG_OVE_ZERO_HEAP
 /* Move is deleted in zero-heap mode (wrapper owns inline storage). */
 static void test_cpp_timer_move_construct(void **state)
@@ -173,6 +196,11 @@ static void test_cpp_timer_move_construct(void **state)
 	ove::Timer b(std::move(a));
 	assert_true(b.valid());
 	assert_false(a.valid());
+	auto r = a.start();
+	assert_false(r.has_value());
+	assert_int_equal(static_cast<int>(r.error()), static_cast<int>(ove::Error::BadHandle));
+	assert_true(a.period() == std::chrono::nanoseconds{0});
+	assert_true(a.close().has_value());
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
@@ -199,6 +227,7 @@ int test_cpp_timer_run(void)
 		cmocka_unit_test(test_cpp_timer_destroy_while_running),
 		cmocka_unit_test(test_cpp_timer_callback_user_data),
 		cmocka_unit_test(test_cpp_timer_raii_destroy),
+		cmocka_unit_test(test_cpp_timer_close),
 #ifndef CONFIG_OVE_ZERO_HEAP
 		cmocka_unit_test(test_cpp_timer_move_construct),
 #endif
