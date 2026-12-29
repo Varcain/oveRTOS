@@ -820,6 +820,35 @@ close; a handle cannot be reused once its storage holds another session.
 
 ---
 
+## TLS sessions
+
+Supply a CA certificate and hostname. Each binding combines setup and the
+handshake in one fallible `connect` call. Use TLS I/O only after success.
+Keep the connected TCP socket open, stationary and exclusive to TLS during
+the call and, on success, until session cleanup finishes. Rust enforces
+this borrow. C++ and Zig callers must enforce it themselves.
+
+- In Rust, use `let mut tls = ove::tls_session!(&mut socket, &cfg)?;`.
+  Heap builds also support `Session::connect(&mut socket, &cfg)?`.
+  In zero-heap builds each macro expansion has one static slot. Reuse
+  before drop returns `Error::Busy`, including after `mem::forget`.
+  For simultaneous sessions use distinct `ove::net_tls::SessionStorage`
+  instances and call `storage.connect(&mut socket, &cfg)?` on each.
+  `tls.close()` consumes the session and releases the socket borrow.
+- In C++, declare the `ove::TcpSocket` before `ove::tls::Session tls;`.
+  The session cannot move. Check the `Result<void>` from
+  `tls.connect(socket, cfg)` before using it.
+- In Zig, use `var tls = try ove.TlsSession.connect(allocator, &stream, config);`
+  and `defer tls.deinit();`. Move the owner without retaining a second copy.
+  In both modes the allocator supplies stable native session storage and
+  must outlive the session. mbedTLS still uses its heap or configured pool.
+
+In all three bindings `close()` attempts to send `close_notify` and releases
+TLS resources. Rust drop, C++ destruction and Zig `deinit()` release them
+silently. If TLS I/O fails or a nonempty send makes no progress, use silent
+cleanup and skip all further TLS I/O, including `close()`. Close TCP separately
+after TLS cleanup.
+
 ## HTTP clients
 
 Rust client creation is fallible and all requests take `&mut self`. Use

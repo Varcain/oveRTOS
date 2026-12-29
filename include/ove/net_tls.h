@@ -93,12 +93,18 @@ OVE_NODISCARD int ove_tls_init(ove_tls_t *tls, ove_tls_storage_t *storage);
 /**
  * @brief De-initialise a TLS session (frees internal resources, not storage).
  *
+ * This leaves the socket open and sends no shutdown notification.
+ *
  * @param[in] tls Handle returned by ove_tls_init().
  */
 void ove_tls_deinit(ove_tls_t tls);
 
 /**
  * @brief Perform the TLS handshake over an established socket.
+ *
+ * TLS may retain the socket address even if the handshake fails. From
+ * this call until ove_tls_deinit() or ove_tls_destroy() completes, keep
+ * the socket open, at a stable address and exclusive to this session.
  *
  * @param[in] tls  TLS handle.
  * @param[in] sock Connected socket to wrap.
@@ -148,9 +154,13 @@ OVE_NODISCARD int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size
 OVE_NODISCARD int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received);
 
 /**
- * @brief Shut down the TLS session (sends close_notify).
+ * @brief Attempt to send close_notify after a successful handshake.
  *
- * The underlying socket is NOT closed — caller must close it separately.
+ * If TLS I/O fails or a nonempty send makes no progress, skip this
+ * call and release the session without further TLS I/O.
+ *
+ * The session still holds the socket. Release the session with
+ * ove_tls_deinit() or ove_tls_destroy() before closing the socket separately.
  *
  * @param[in] tls TLS handle.
  */
@@ -167,6 +177,8 @@ OVE_NODISCARD int ove_tls_create(ove_tls_t *tls);
 
 /**
  * @brief Destroy a heap-allocated TLS session.
+ *
+ * This leaves the socket open and sends no shutdown notification.
  *
  * @param[in] tls Handle returned by ove_tls_create().
  */

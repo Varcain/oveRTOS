@@ -3666,11 +3666,11 @@ unsafe extern "C" {
     pub fn ove_tls_init(tls: *mut ove_tls_t, storage: *mut ove_tls_storage_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief De-initialise a TLS session (frees internal resources, not storage).\n\n @param[in] tls Handle returned by ove_tls_init()."]
+    #[doc = " @brief De-initialise a TLS session (frees internal resources, not storage).\n\n This leaves the socket open and sends no shutdown notification.\n\n @param[in] tls Handle returned by ove_tls_init()."]
     pub fn ove_tls_deinit(tls: ove_tls_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Perform the TLS handshake over an established socket.\n\n @param[in] tls  TLS handle.\n @param[in] sock Connected socket to wrap.\n @param[in] cfg  TLS configuration (certs, hostname).\n @return OVE_OK on success; @c OVE_ERR_INVALID_PARAM when only one of\n         @c client_cert and @c client_key is set, when the key does not\n         match the certificate, without a CA and @c allow_insecure, or\n         with a CA but no @c hostname;\n         @c OVE_ERR_NO_MEMORY when mbedTLS runs out of memory (the heap,\n         or the CONFIG_OVE_NET_TLS_HEAP_SIZE pool in zero-heap builds);\n         otherwise a negative error code (other mbedTLS failures are\n         @c OVE_ERR_NOT_SUPPORTED, with the mbedTLS code logged).  Some\n         shortfalls mbedTLS itself reports as other failures, and they\n         return @c OVE_ERR_NOT_SUPPORTED too: while parsing the client key\n         (as a key in no known format), in the TLS 1.3 key schedule (a\n         generic error), while verifying the server's certificate (as a\n         certificate that failed verification) and while verifying the\n         server's handshake signature (as a handshake failure)."]
+    #[doc = " @brief Perform the TLS handshake over an established socket.\n\n TLS may retain the socket address even if the handshake fails. From\n this call until ove_tls_deinit() or ove_tls_destroy() completes, keep\n the socket open, at a stable address and exclusive to this session.\n\n @param[in] tls  TLS handle.\n @param[in] sock Connected socket to wrap.\n @param[in] cfg  TLS configuration (certs, hostname).\n @return OVE_OK on success; @c OVE_ERR_INVALID_PARAM when only one of\n         @c client_cert and @c client_key is set, when the key does not\n         match the certificate, without a CA and @c allow_insecure, or\n         with a CA but no @c hostname;\n         @c OVE_ERR_NO_MEMORY when mbedTLS runs out of memory (the heap,\n         or the CONFIG_OVE_NET_TLS_HEAP_SIZE pool in zero-heap builds);\n         otherwise a negative error code (other mbedTLS failures are\n         @c OVE_ERR_NOT_SUPPORTED, with the mbedTLS code logged).  Some\n         shortfalls mbedTLS itself reports as other failures, and they\n         return @c OVE_ERR_NOT_SUPPORTED too: while parsing the client key\n         (as a key in no known format), in the TLS 1.3 key schedule (a\n         generic error), while verifying the server's certificate (as a\n         certificate that failed verification) and while verifying the\n         server's handshake signature (as a handshake failure)."]
     pub fn ove_tls_handshake(
         tls: ove_tls_t,
         sock: ove_socket_t,
@@ -3696,7 +3696,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Shut down the TLS session (sends close_notify).\n\n The underlying socket is NOT closed — caller must close it separately.\n\n @param[in] tls TLS handle."]
+    #[doc = " @brief Attempt to send close_notify after a successful handshake.\n\n If TLS I/O fails or a nonempty send makes no progress, skip this\n call and release the session without further TLS I/O.\n\n The session still holds the socket. Release the session with\n ove_tls_deinit() or ove_tls_destroy() before closing the socket separately.\n\n @param[in] tls TLS handle."]
     pub fn ove_tls_close(tls: ove_tls_t);
 }
 unsafe extern "C" {
@@ -3704,7 +3704,7 @@ unsafe extern "C" {
     pub fn ove_tls_create(tls: *mut ove_tls_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Destroy a heap-allocated TLS session.\n\n @param[in] tls Handle returned by ove_tls_create()."]
+    #[doc = " @brief Destroy a heap-allocated TLS session.\n\n This leaves the socket open and sends no shutdown notification.\n\n @param[in] tls Handle returned by ove_tls_create()."]
     pub fn ove_tls_destroy(tls: ove_tls_t);
 }
 #[doc = "< HTTP GET."]

@@ -9,9 +9,9 @@ All networking modules require `CONFIG_OVE_NET`. When it is not set, every funct
 ## String contracts
 
 Rust TLS hostnames use `Option<&str>` (255 bytes, NUL rejected), with
-private termination and native copying during handshake; certificate bytes
+private termination and native copying during handshake. Certificate bytes
 retain explicit lengths including NUL for PEM. `TlsConfigCStr` supports native
-interop. Verification requirements remain those of the native TLS API.
+interop. Both Rust configurations require a CA certificate and hostname.
 
 HTTP route registration rejects method over7 or path over63 bytes before slot
 reservation; WS routes have the same63-byte path limit. Rust text inputs use
@@ -294,9 +294,15 @@ The hostname must be a null-terminated C string. The timeout is in nanoseconds; 
 
 TLS wraps an existing TCP socket with mbedTLS encryption. Requires `CONFIG_OVE_NET_TLS`. The random generator is seeded from the board's entropy source (the STM32 hardware RNG; QEMU builds use a test-only source and say so), and certificate dates are checked against the clock `ove_sntp_sync()` sets, so verification fails until SNTP has synced once.
 
+Keep the connected TCP socket open, at a stable address and exclusive to TLS
+from handshake through session cleanup, even if the handshake fails. Pass a
+trusted CA certificate in PEM (include the terminating NUL in `ca_len`) or DER
+and the hostname to verify. A CA without a hostname causes
+`OVE_ERR_INVALID_PARAM`. Only the C API exposes `allow_insecure` for tests
+without a CA.
+
 ```c
-/* sock is an already-connected TCP socket */
-void tls_get(ove_socket_t sock)
+void tls_get(ove_socket_t sock, const unsigned char *ca, size_t ca_len)
 {
     ove_tls_t tls;
     ove_tls_storage_t tls_storage;
@@ -304,27 +310,39 @@ void tls_get(ove_socket_t sock)
         return;
 
     ove_tls_config_t cfg = {0};
-    cfg.hostname = "example.com";  /* SNI hostname for verification */
-    /* A non-NULL ca_cert is required for a verified handshake.  To opt out of
-     * certificate validation (test/dev only) set cfg.allow_insecure = 1 — the
-     * handshake refuses to complete otherwise. */
+    cfg.ca_cert = ca;
+    cfg.ca_cert_len = ca_len;
+    cfg.hostname = "example.com";
 
     static const char request[] = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
-    size_t sent;
-    char buf[512];
-    size_t received;
-    if (ove_tls_handshake(tls, sock, &cfg) == OVE_OK &&
-        ove_tls_send(tls, request, sizeof(request) - 1, &sent) == OVE_OK &&
-        ove_tls_recv(tls, buf, sizeof(buf), &received) == OVE_OK) {
-        /* buf holds the first `received` bytes of the response */
-    }
+    if (ove_tls_handshake(tls, sock, &cfg) == OVE_OK) {
+        size_t offset = 0;
+        const size_t len = sizeof(request) - 1;
+        while (offset < len) {
+            size_t sent;
+            if (ove_tls_send(tls, request + offset, len - offset, &sent) != OVE_OK ||
+                sent == 0)
+                break;
+            offset += sent;
+        }
 
-    ove_tls_close(tls);
+        char buf[512];
+        size_t received;
+        if (offset == len && ove_tls_recv(tls, buf, sizeof(buf), &received) == OVE_OK) {
+            /* Process the first received bytes of the response. */
+            ove_tls_close(tls);
+        }
+    }
     ove_tls_deinit(tls);
 }
 ```
 
-For certificate verification, set `cfg.ca_cert` and `cfg.ca_cert_len` to a PEM or DER certificate, and `cfg.hostname` to the name the server's certificate must carry: a CA without a hostname would verify the chain but not whose certificate it is, so the handshake refuses it with `OVE_ERR_INVALID_PARAM`.
+`ove_tls_close` only attempts to send `close_notify`. If TLS I/O fails or a
+nonempty send makes no progress, skip `ove_tls_close` and clean up without
+further TLS I/O. Always pair successful
+`ove_tls_init` with `ove_tls_deinit` or `ove_tls_create` with `ove_tls_destroy`.
+The caller closes TCP separately after cleanup. See
+[TLS sessions in C++, Rust and Zig](../internals/binding-semantics.md#tls-sessions).
 
 Sessions on different threads may run at the same time: mbedTLS's shared state (the PSA key store and random generator, and the zero-heap pool) is guarded by one oveRTOS mutex, held only inside mbedTLS and never while a session waits for the network. It is held for a whole RSA operation, though (verifying an RSA certificate chain, signing with an RSA client key), which makes every other session wait; on NuttX, which is built without `CONFIG_PRIORITY_INHERITANCE`, a high-priority session can then also wait for the threads that preempt a low-priority one. A single session must not be used from two threads at once.
 
