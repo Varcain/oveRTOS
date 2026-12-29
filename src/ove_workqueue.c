@@ -16,6 +16,12 @@ void ove_workqueue_deinit(ove_workqueue_t wq)
 		__builtin_trap();
 }
 
+void ove_work_deinit(ove_work_t work)
+{
+	if (work && ove_work_deinit_checked(work) != OVE_OK)
+		__builtin_trap();
+}
+
 #ifdef OVE_HEAP_WORKQUEUE
 
 #include "ove_backend_common.h"
@@ -65,12 +71,18 @@ int ove_work_init(ove_work_t *work, ove_work_fn handler)
 	return rc;
 }
 
+int ove_work_free_checked(ove_work_t work)
+{
+	int rc = ove_work_deinit_checked(work);
+	if (rc == OVE_OK)
+		OVE_BACKEND_FREE(work);
+	return rc;
+}
+
 void ove_work_free(ove_work_t work)
 {
-	if (work) {
-		ove_work_deinit(work);
-		OVE_BACKEND_FREE(work);
-	}
+	if (work && ove_work_free_checked(work) != OVE_OK)
+		__builtin_trap();
 }
 
 #endif /* OVE_HEAP_WORKQUEUE */

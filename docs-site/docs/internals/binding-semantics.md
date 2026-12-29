@@ -599,11 +599,17 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 
 - The interrupt submit never waits; the handler still runs on the queue's
   thread. There is no interrupt-safe delayed submit or cancel.
-- Stop submissions and release every submitted item before its queue. Give
-  the owner exclusive access during shutdown and use a different thread that
-  can block. Native `ove_workqueue_deinit_checked` and
-  `ove_workqueue_destroy_checked` leave the queue intact on `OVE_ERR_BUSY`,
-  including calls from its worker. The void cleanup calls trap on refusal.
+- Serialize cancellation with submissions and cleanup. Stop submissions and
+  release every submitted item before its queue. Give the owner exclusive
+  access during shutdown and use a different thread that can block.
+- Native `ove_work_deinit_checked` and `ove_work_free_checked` wait through
+  the last native item access on success. Like `ove_workqueue_deinit_checked`
+  and `ove_workqueue_destroy_checked`, they preserve ownership on
+  `OVE_ERR_BUSY`. A worker cannot cancel or close its own running item or
+  close its queue. It may also be refused for a sibling on the same queue.
+  The void cleanup calls trap on refusal.
+- Rebuild Zephyr callers with the updated work storage layout, which tracks
+  the thread running the callback.
 
 ---
 

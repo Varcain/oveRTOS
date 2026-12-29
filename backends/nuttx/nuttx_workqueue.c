@@ -29,6 +29,19 @@ enum {
 	WORK_CANCELLED,
 };
 
+static void work_complete(struct ove_work *work)
+{
+	/* Keep at most one completion token. On a single CPU the waiter
+	 * cannot run until the final access publishes idle. */
+	sched_lock();
+	work->wq = NULL;
+	int ret = nxsem_trywait(&work->completion_sem);
+	if ((ret != 0 && ret != -EAGAIN) || nxsem_post(&work->completion_sem) != 0)
+		__builtin_trap();
+	__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
+	sched_unlock();
+}
+
 static int wq_task_fn(int argc, char *argv[])
 {
 	struct ove_workqueue *nwq;
@@ -91,12 +104,8 @@ static int wq_task_fn(int argc, char *argv[])
 
 		flags = enter_critical_section();
 		nwq->active_work = NULL;
-		work->wq = NULL;
-		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
 		leave_critical_section(flags);
-		if (work->completion_sem_inited) {
-			nxsem_post(&work->completion_sem);
-		}
+		work_complete(work);
 	}
 
 	if (nxsem_post(&nwq->stopped_sem) != 0)
@@ -112,7 +121,8 @@ static void wait_for_completion(struct ove_work *w)
 		return;
 	}
 	while (__atomic_load_n(&w->state, __ATOMIC_ACQUIRE) != WORK_IDLE) {
-		nxsem_wait_uninterruptible(&w->completion_sem);
+		if (nxsem_wait_uninterruptible(&w->completion_sem) != 0)
+			__builtin_trap();
 	}
 }
 
@@ -165,8 +175,6 @@ static int wq_start(struct ove_workqueue *nwq, const char *name, ove_prio_t prio
 
 static void wq_stop(struct ove_workqueue *nwq)
 {
-	irqstate_t flags;
-
 	nwq->running = 0;
 	if (nxsem_post(&nwq->delay_sem) != 0 || nxsem_post(&nwq->not_empty) != 0 ||
 	    nxsem_wait_uninterruptible(&nwq->stopped_sem) != 0)
@@ -188,17 +196,12 @@ static void wq_stop(struct ove_workqueue *nwq)
 	errno = saved_errno;
 
 	/* Publish completion for entries the stopped worker never dequeued. */
-	flags = enter_critical_section();
 	while (nwq->count > 0) {
 		struct ove_work *work = nwq->ring[nwq->tail];
 		nwq->tail = (nwq->tail + 1) % OVE_WQ_QUEUE_DEPTH;
 		nwq->count--;
-		work->wq = NULL;
-		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-		if (work->completion_sem_inited && nxsem_post(&work->completion_sem) != 0)
-			__builtin_trap();
+		work_complete(work);
 	}
-	leave_critical_section(flags);
 	if (nxsem_destroy(&nwq->not_full) != 0 || nxsem_destroy(&nwq->not_empty) != 0 ||
 	    nxsem_destroy(&nwq->delay_sem) != 0 || nxsem_destroy(&nwq->stopped_sem) != 0)
 		__builtin_trap();
@@ -255,17 +258,16 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 	return OVE_OK;
 }
 
-void ove_work_deinit(ove_work_t work)
+int ove_work_deinit_checked(ove_work_t work)
 {
-	if (work == NULL) {
-		return;
-	}
-	(void)ove_work_cancel(work);
-	if (work->completion_sem_inited) {
-		nxsem_destroy(&work->completion_sem);
-		work->completion_sem_inited = 0;
-	}
+	int rc = ove_work_cancel(work);
+	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
+		return rc;
+	if (nxsem_destroy(&work->completion_sem) != 0)
+		__builtin_trap();
+	work->completion_sem_inited = 0;
 	work->handler = NULL;
+	return OVE_OK;
 }
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
@@ -368,27 +370,27 @@ int ove_work_cancel(ove_work_t work)
 	if (nw == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING))
+		return OVE_ERR_BUSY;
+
+	/* Exclude the worker through the wake so a timeout cannot leave
+	 * a stale delay token for the next submission. */
+	sched_lock();
 	int state = __atomic_load_n(&nw->state, __ATOMIC_ACQUIRE);
-	if (state == WORK_IDLE)
-		return OVE_ERR_INVAL;
-
-	int cancelled = 0;
-	if (state == WORK_QUEUED) {
-		int expected = WORK_QUEUED;
-		cancelled = __atomic_compare_exchange_n(&nw->state, &expected, WORK_CANCELLED, 0,
-							__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-	}
-
 	struct ove_workqueue *nwq = nw->wq;
-	if (cancelled && nwq != NULL) {
-		irqstate_t flags = enter_critical_section();
-		int active = nwq->active_work == nw && nwq->active_delaying;
-		leave_critical_section(flags);
-		if (active)
-			nxsem_post(&nwq->delay_sem);
+	if (nwq != NULL && nxsched_self()->pid == nwq->worker_pid) {
+		sched_unlock();
+		return OVE_ERR_BUSY;
 	}
+	if (state == WORK_QUEUED) {
+		__atomic_store_n(&nw->state, WORK_CANCELLED, __ATOMIC_RELEASE);
+		if (nwq->active_work == nw && nwq->active_delaying &&
+		    nxsem_post(&nwq->delay_sem) != 0)
+			__builtin_trap();
+	}
+	sched_unlock();
 	wait_for_completion(nw);
-	return cancelled ? OVE_OK : OVE_ERR_INVAL;
+	return state == WORK_QUEUED ? OVE_OK : OVE_ERR_INVAL;
 }
 
 /* WORK_QUEUED covers both queued and delayed items: the worker sleeps a

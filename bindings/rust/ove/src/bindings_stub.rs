@@ -2905,7 +2905,11 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Deinitialise a work item and release its RTOS resources.\n\n Synchronously cancels a queued or delayed submission and waits for a\n handler that is already running. After return, the caller-provided storage\n may be reused or leave scope. The target work queue must remain alive until\n this function returns.\n\n @param[in] work  Work handle returned by @ref ove_work_init_static.\n @note Call from thread context, never from the item's own handler or an ISR."]
+    #[doc = " @brief Drain a caller-backed work item and release its RTOS resources.\n\n Stop submissions, exclude concurrent callers and keep the queue alive\n until cleanup succeeds. Call from another thread that can block. Cleanup\n cancels pending work and waits for a running handler and native completion.\n Native cleanup failures trap.\n\n @param[in] work  Work handle returned by @ref ove_work_init_static.\n @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
+    pub fn ove_work_deinit_checked(work: ove_work_t) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " @brief Like @ref ove_work_deinit_checked, but ignore NULL and trap if\n        cleanup is refused."]
     pub fn ove_work_deinit(work: ove_work_t);
 }
 unsafe extern "C" {
@@ -2913,7 +2917,11 @@ unsafe extern "C" {
     pub fn ove_work_init(work: *mut ove_work_t, handler: ove_work_fn) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Free a heap-allocated work item.\n\n Synchronously drains the item and releases the memory allocated by\n @ref ove_work_init. The target work queue must remain alive until this\n function returns.\n\n @param[in] work  Work handle returned by @ref ove_work_init.\n @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE."]
+    #[doc = " @brief Drain and free a heap-allocated work item.\n\n Follow the same exclusive access and queue lifetime requirements as\n @ref ove_work_deinit_checked. Native cleanup failures trap.\n\n @param[in] work  Work handle returned by @ref ove_work_init.\n @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
+    pub fn ove_work_free_checked(work: ove_work_t) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " @brief Like @ref ove_work_free_checked, but ignore NULL and trap if\n        cleanup is refused."]
     pub fn ove_work_free(work: ove_work_t);
 }
 unsafe extern "C" {
@@ -2949,7 +2957,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Cancel a pending work item before it executes.\n\n Synchronously removes @p work before its handler is called. If the handler\n is already executing, waits for it to finish. After return, the work item's\n storage is no longer referenced asynchronously and may be deinitialised.\n Call from thread context: it may wait, so never from an interrupt.\n\n @param[in] work  Work item handle to cancel.\n @return OVE_OK if the item was successfully cancelled, @c OVE_ERR_INVAL\n         if the item was not pending, or another negative error code on failure."]
+    #[doc = " @brief Cancel a pending work item before it executes.\n\n Serialize cancellation with submissions and cleanup. Call from another\n thread that can block. Both OVE_OK and OVE_ERR_INVAL mean all native\n access has finished, including any running handler.\n\n @param[in] work  Work item handle to cancel.\n @return OVE_OK if cancelled, OVE_ERR_INVAL if no longer pending,\n         OVE_ERR_INVALID_PARAM for NULL or OVE_ERR_BUSY without cancelling\n         in a nonblocking context or the item's own handler. A worker\n         may also refuse cancellation of another item on the same queue."]
     pub fn ove_work_cancel(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

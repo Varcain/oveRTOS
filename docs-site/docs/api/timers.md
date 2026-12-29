@@ -244,9 +244,11 @@ stateDiagram-v2
 | `ove_workqueue_destroy_checked` | `int (ove_workqueue_t wq)` | Stop the worker and free a queue allocated by `ove_workqueue_create`. Requires `OVE_HEAP_WORKQUEUE`. |
 | `ove_workqueue_destroy` | `void (ove_workqueue_t wq)` | Same heap cleanup, but ignores NULL and traps on refusal. |
 | `ove_work_init_static` | `int (ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)` | Initialise a work item from caller-supplied storage. |
-| `ove_work_deinit` | `void (ove_work_t work)` | Synchronously drain a static work item and release its RTOS resources. |
+| `ove_work_deinit_checked` | `int (ove_work_t work)` | Drain a static work item and release its RTOS resources. On success the storage may be reused. |
+| `ove_work_deinit` | `void (ove_work_t work)` | Same cleanup, but ignores NULL and traps on refusal. |
 | `ove_work_init` | `int (ove_work_t *work, ove_work_fn handler)` | Heap-allocate a work item. Requires `OVE_HEAP_WORKQUEUE`. |
-| `ove_work_free` | `void (ove_work_t work)` | Synchronously drain and free a heap-allocated work item. |
+| `ove_work_free_checked` | `int (ove_work_t work)` | Drain and free a heap-allocated work item. Requires `OVE_HEAP_WORKQUEUE`. |
+| `ove_work_free` | `void (ove_work_t work)` | Same heap cleanup, but ignores NULL and traps on refusal. |
 | `ove_work_submit` | `int (ove_workqueue_t wq, ove_work_t work)` | Enqueue for immediate execution. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. On a full queue FreeRTOS returns `OVE_ERR_TIMEOUT`; NuttX waits for room. |
 | `ove_work_submit_from_isr` | `int (ove_workqueue_t wq, ove_work_t work)` | Enqueue for immediate execution from an interrupt. Never waits: `OVE_ERR_BUSY` if already active or the queue is stopping, `OVE_ERR_QUEUE_FULL` if the queue has no room (Zephyr's cannot fill). |
 | `ove_work_submit_delayed` | `int (ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms)` | Enqueue for execution after `delay_ms`. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. Not guaranteed today: FreeRTOS drops the item if the queue is full when the delay expires; NuttX sleeps the delay on the worker after dequeue, holding up the items behind it. |
@@ -260,14 +262,19 @@ Static-storage macros (in `ove/storage.h`):
 - `OVE_WORKQUEUE_DEFINE_STATIC(name, stack_sz, wq_name, prio)`
 - `OVE_WORK_DEFINE_STATIC(name, handler)`
 
-Stop submissions and free or deinitialise all submitted work items before
-closing their queue. The caller must enforce this order and exclude concurrent
-use during shutdown. Close from another thread that can block.
+Serialize cancellation with submissions and cleanup of the same item.
+Stop submissions and free or deinitialise every submitted item before
+closing its queue. The caller must enforce this order and exclude concurrent
+use during shutdown. A false pending snapshot gives no guarantee that the
+handler or native worker has finished.
 
-Both checked calls return `OVE_ERR_INVALID_PARAM` for NULL and `OVE_ERR_BUSY`
-on the queue's own worker or in a context that cannot wait, including the
-FreeRTOS timer daemon. On busy, the queue stays intact for a retry. Native
-shutdown failures trap. Only `OVE_OK` ends ownership.
+Cancel and close from another thread that can block. Cancellation and
+checked cleanup return `OVE_ERR_INVALID_PARAM` for NULL and `OVE_ERR_BUSY`
+in contexts that cannot wait, including the FreeRTOS timer daemon.
+A worker gets `OVE_ERR_BUSY` for its own queue and running item and may
+also get it for another item on the same queue. On busy, keep ownership
+and retry later. Native cleanup failures trap. Only successful cleanup
+ends ownership.
 
 A handler cannot submit its own item while it is running.
 Use a second item, timer, or an external submitter for recurring work.

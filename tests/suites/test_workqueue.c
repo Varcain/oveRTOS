@@ -104,6 +104,44 @@ static void test_wq_refuses_worker_close(void **state)
 	assert_int_equal(atomic_load(&s_close_result), OVE_ERR_BUSY);
 }
 
+static _Atomic int s_cancel_result;
+static _Atomic int s_item_close_result;
+
+static int close_item_checked(ove_work_t work)
+{
+#ifdef CONFIG_OVE_ZERO_HEAP
+	return ove_work_deinit_checked(work);
+#else
+	return ove_work_free_checked(work);
+#endif
+}
+
+static void close_item_from_worker(ove_work_t work)
+{
+	atomic_store(&s_cancel_result, ove_work_cancel(work));
+	atomic_store(&s_item_close_result, close_item_checked(work));
+	TEST_FLAG_SET(s_work_called, 1);
+}
+
+static void test_wq_refuses_worker_item_close(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&s_close_queue, &s_wq_storage, "item_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
+	ove_work_t work = NULL;
+#ifdef CONFIG_OVE_ZERO_HEAP
+	OVE_TEST_ASSERT_OK(ove_work_init_static(&work, &s_work_storage, close_item_from_worker));
+#else
+	OVE_TEST_ASSERT_OK(ove_work_init(&work, close_item_from_worker));
+#endif
+	OVE_TEST_ASSERT_OK(ove_work_submit(s_close_queue, work));
+	assert_true(wait_for_flag(&s_work_called, 1, 500));
+	assert_int_equal(atomic_load(&s_cancel_result), OVE_ERR_BUSY);
+	assert_int_equal(atomic_load(&s_item_close_result), OVE_ERR_BUSY);
+	OVE_TEST_ASSERT_OK(close_item_checked(work));
+	OVE_TEST_ASSERT_OK(close_queue_checked());
+}
+
 static void test_wq_create_destroy(void **state)
 {
 	(void)state;
@@ -685,6 +723,7 @@ int test_workqueue_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_wq_create_destroy, wq_setup),
 		cmocka_unit_test_setup(test_wq_refuses_worker_close, wq_setup),
+		cmocka_unit_test_setup(test_wq_refuses_worker_item_close, wq_setup),
 #ifdef CONFIG_OVE_RTOS_ZEPHYR
 		cmocka_unit_test_setup(test_wq_restart_static, wq_setup),
 #endif

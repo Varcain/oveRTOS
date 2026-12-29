@@ -13,6 +13,10 @@
 #include "ove_zephyr_priority.h"
 #include <zephyr/kernel.h>
 
+#ifdef CONFIG_SMP
+#error "oveRTOS work items require a single CPU to retire Zephyr delay timeouts"
+#endif
+
 enum {
 	WORK_IDLE,
 	WORK_PENDING,
@@ -27,8 +31,10 @@ static void zephyr_work_handler(struct k_work *work)
 	int expected = WORK_PENDING;
 	if (__atomic_compare_exchange_n(&zw->state, &expected, WORK_RUNNING, 0, __ATOMIC_ACQ_REL,
 					__ATOMIC_ACQUIRE)) {
+		__atomic_store_n(&zw->callback_thread, k_current_get(), __ATOMIC_RELEASE);
 		if (zw->handler != NULL)
 			zw->handler(zw);
+		__atomic_store_n(&zw->callback_thread, NULL, __ATOMIC_RELEASE);
 		__atomic_store_n(&zw->state, WORK_IDLE, __ATOMIC_RELEASE);
 	}
 }
@@ -106,18 +112,20 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 
 	storage->handler = handler;
 	storage->state = WORK_IDLE;
+	storage->callback_thread = NULL;
 	k_work_init_delayable(&storage->dwork, zephyr_work_handler);
 
 	*work = storage;
 	return OVE_OK;
 }
 
-void ove_work_deinit(ove_work_t work)
+int ove_work_deinit_checked(ove_work_t work)
 {
-	if (work != NULL) {
-		(void)ove_work_cancel(work);
-		work->handler = NULL;
-	}
+	int rc = ove_work_cancel(work);
+	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
+		return rc;
+	work->handler = NULL;
+	return OVE_OK;
 }
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
@@ -173,25 +181,20 @@ int ove_work_cancel(ove_work_t work)
 	if (work == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	int result = OVE_ERR_INVAL;
-	for (;;) {
-		int state = __atomic_load_n(&work->state, __ATOMIC_ACQUIRE);
-		if (state == WORK_IDLE)
-			return OVE_ERR_INVAL;
-		if (state == WORK_PENDING) {
-			int expected = WORK_PENDING;
-			if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_CANCELLED, 0,
-							 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-				continue;
-			result = OVE_OK;
-		}
-		break;
-	}
-	struct k_work_sync sync;
-	(void)k_work_cancel_delayable_sync(&work->dwork, &sync);
-	if (result == OVE_OK)
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    __atomic_load_n(&work->callback_thread, __ATOMIC_ACQUIRE) == k_current_get())
+		return OVE_ERR_BUSY;
+
+	int expected = WORK_PENDING;
+	bool cancelled = __atomic_compare_exchange_n(&work->state, &expected, WORK_CANCELLED, 0,
+						     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	/* The kernel still uses the item after the handler publishes idle.
+	 * Poll even then, without lending a stack semaphore to the kernel. */
+	while (k_work_cancel_delayable(&work->dwork) != 0)
+		k_sleep(K_TICKS(1));
+	if (cancelled)
 		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-	return result;
+	return cancelled ? OVE_OK : OVE_ERR_INVAL;
 }
 
 /* WORK_PENDING covers both queued and delayed items. */

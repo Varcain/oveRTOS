@@ -125,14 +125,13 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 	return OVE_OK;
 }
 
-void ove_work_deinit(ove_work_t work)
+int ove_work_deinit_checked(ove_work_t work)
 {
-	struct ove_work *w = work;
-	if (!w) {
-		return;
-	}
-	(void)ove_work_cancel(w);
-	w->handler = NULL;
+	int rc = ove_work_cancel(work);
+	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
+		return rc;
+	work->handler = NULL;
+	return OVE_OK;
 }
 
 int ove_work_submit(ove_workqueue_t wqh, ove_work_t work)
@@ -218,12 +217,17 @@ int ove_work_cancel(ove_work_t work)
 	if (!w) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING))
+		return OVE_ERR_BUSY;
 	struct ove_workqueue *wq = __atomic_load_n(&w->wq, __ATOMIC_ACQUIRE);
 	if (!wq) {
 		/* Never submitted — not pending. */
 		return OVE_ERR_INVAL;
 	}
-	pthread_mutex_lock(&wq->lock);
+	if (pthread_equal(pthread_self(), wq->thread))
+		return OVE_ERR_BUSY;
+	if (pthread_mutex_lock(&wq->lock) != 0)
+		__builtin_trap();
 	int was_pending = __atomic_load_n(&w->pending, __ATOMIC_ACQUIRE);
 	__atomic_store_n(&w->pending, 0, __ATOMIC_RELEASE);
 
@@ -243,9 +247,11 @@ int ove_work_cancel(ove_work_t work)
 	 * Without this, the caller could free the work while the worker
 	 * is still inside w->handler (the UAF TSan caught). */
 	while (w->in_progress) {
-		pthread_cond_wait(&wq->cond, &wq->lock);
+		if (pthread_cond_wait(&wq->cond, &wq->lock) != 0)
+			__builtin_trap();
 	}
-	pthread_mutex_unlock(&wq->lock);
+	if (pthread_mutex_unlock(&wq->lock) != 0)
+		__builtin_trap();
 	/* Contract: OVE_ERR_INVAL when the item was not pending. */
 	return was_pending ? OVE_OK : OVE_ERR_INVAL;
 }

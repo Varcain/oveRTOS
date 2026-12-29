@@ -181,13 +181,11 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 	return OVE_OK;
 }
 
-void ove_work_deinit(ove_work_t work)
+int ove_work_deinit_checked(ove_work_t work)
 {
-	if (work == NULL)
-		return;
 	int rc = ove_work_cancel(work);
 	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
-		__builtin_trap();
+		return rc;
 	if (work->delay_timer != NULL) {
 		if (xTimerDelete(work->delay_timer, portMAX_DELAY) != pdPASS)
 			__builtin_trap();
@@ -195,6 +193,7 @@ void ove_work_deinit(ove_work_t work)
 		work->delay_timer = NULL;
 	}
 	work->handler = NULL;
+	return OVE_OK;
 }
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
