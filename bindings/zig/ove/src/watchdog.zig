@@ -4,103 +4,83 @@
 //
 // This file is part of oveRTOS.
 
-//! Hardware watchdog — `Watchdog` with `start`/`feed`/`stop`.
-//!
-//! Wraps `ove/watchdog.h`. Once started, the watchdog must be fed before the
-//! configured timeout elapses; missing a feed triggers a hardware reset.
-//! Whether the timer is suspended during debugger halts is backend-specific.
-//! The public `Watchdog` type is gated on `pin.zero_heap`. Available when
-//! `CONFIG_OVE_WATCHDOG` is enabled.
+//! Hardware watchdog. Requires `CONFIG_OVE_WATCHDOG`.
 
 const std = @import("std");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
-const pin = @import("pin.zig");
 
-/// Hardware watchdog timer.
-///
-/// `deinit()` releases the handle and may leave the device armed. To disarm
-/// it, check that `stop()` succeeds first. If it fails, keep the handle and
-/// continue feeding the watchdog to avoid a reset.
-///
-/// Heap mode (value-returning create):
-///
-/// ```zig
-/// var wd = try ove.Watchdog.create(5000);
-/// defer wd.deinit();
-/// ```
-///
-/// Zero-heap mode (two-phase init):
-///
-/// ```zig
-/// var wd: ove.Watchdog = undefined;
-/// try wd.init(5000);
-/// defer wd.deinit();
-/// ```
-pub const Watchdog = if (pin.zero_heap) ZeroHeapWatchdog else HeapWatchdog;
+/// Board watchdog selector.
+pub const WatchdogId = enum(c.ove_watchdog_id_t) {
+    wdt0 = c.OVE_WATCHDOG_0,
+};
 
-const HeapWatchdog = struct {
-    handle: c.ove_watchdog_t,
+// Only the caller that exchanged free or its live generation for busy
+// may touch the native handle and counter. Publish after the C call ends.
+const free: u32 = 0;
+const busy = std.math.maxInt(u32);
+var state = std.atomic.Value(u32).init(free);
+var last_generation: u32 = 0;
+var handle: c.ove_watchdog_t = null;
 
-    pub fn create(timeout_ms: u32) Error!Watchdog {
-        var h: c.ove_watchdog_t = null;
-        try err.fromCode(c.ove_watchdog_create(&h, timeout_ms));
-        return .{ .handle = h };
+/// Exclusive claim in either heap mode. Obtain tokens only via `take`.
+/// Copies alias the same claim. Overlapping calls return `error.Busy`.
+/// Successful cleanup invalidates all copies, even after reacquisition.
+///
+/// Keep the token if starting or stopping fails. The device may be armed
+/// and need periodic feeds to avoid a reset.
+pub const Watchdog = enum(u32) {
+    _,
+
+    /// Configure the selected device with a nonzero timeout. Start separately.
+    /// Returns `error.NoSpace` if no fresh generation remains.
+    pub fn take(id: WatchdogId, timeout_ms: u32) Error!Watchdog {
+        if (!@hasDecl(c, "CONFIG_OVE_WATCHDOG")) return error.NotSupported;
+        if (timeout_ms == 0) return error.InvalidParam;
+        if (state.cmpxchgStrong(free, busy, .acquire, .monotonic) != null) return error.Busy;
+        errdefer state.store(free, .release);
+
+        if (last_generation == busy - 1) return error.NoSpace;
+        try err.fromCode(c.ove_watchdog_take(&handle, @intFromEnum(id), timeout_ms));
+        last_generation += 1;
+        const generation = last_generation;
+        state.store(generation, .release);
+        return @enumFromInt(generation);
     }
 
-    pub fn deinit(self: *Watchdog) void {
-        if (self.handle == null) return;
-        c.ove_watchdog_destroy(self.handle);
-        self.handle = null;
+    fn enter(self: Watchdog) Error!void {
+        const generation = @intFromEnum(self);
+        if (generation == free or generation == busy) return error.BadHandle;
+        if (state.cmpxchgStrong(generation, busy, .acquire, .monotonic)) |observed| {
+            return if (observed == busy) error.Busy else error.BadHandle;
+        }
+    }
+
+    /// Release once. Retry on `error.Busy`. Release alone does not guarantee
+    /// that the device stops or that the hardware can be configured again.
+    pub fn deinit(self: Watchdog) Error!void {
+        try self.enter();
+        c.ove_watchdog_release(handle);
+        handle = null;
+        state.store(free, .release);
     }
 
     pub fn start(self: Watchdog) Error!void {
-        try err.fromCode(c.ove_watchdog_start(self.handle));
+        try self.enter();
+        defer state.store(@intFromEnum(self), .release);
+        try err.fromCode(c.ove_watchdog_start(handle));
     }
 
     pub fn stop(self: Watchdog) Error!void {
-        try err.fromCode(c.ove_watchdog_stop(self.handle));
+        try self.enter();
+        defer state.store(@intFromEnum(self), .release);
+        try err.fromCode(c.ove_watchdog_stop(handle));
     }
 
     pub fn feed(self: Watchdog) Error!void {
-        try err.fromCode(c.ove_watchdog_feed(self.handle));
-    }
-};
-
-const ZeroHeapWatchdog = struct {
-    storage: c.ove_watchdog_storage_t,
-    handle: c.ove_watchdog_t,
-    tracker: pin.Tracker,
-
-    pub fn init(self: *Watchdog, timeout_ms: u32) Error!void {
-        self.storage = std.mem.zeroes(c.ove_watchdog_storage_t);
-        self.handle = null;
-        self.tracker = .{};
-        try err.fromCode(c.ove_watchdog_init(&self.handle, &self.storage, timeout_ms));
-        self.tracker.record(self);
-    }
-
-    pub fn deinit(self: *Watchdog) void {
-        self.tracker.assertSame(self, "ove.Watchdog");
-        if (self.handle == null) return;
-        c.ove_watchdog_deinit(self.handle);
-        self.handle = null;
-        self.tracker.clear();
-    }
-
-    pub fn start(self: *Watchdog) Error!void {
-        self.tracker.assertSame(self, "ove.Watchdog");
-        try err.fromCode(c.ove_watchdog_start(self.handle));
-    }
-
-    pub fn stop(self: *Watchdog) Error!void {
-        self.tracker.assertSame(self, "ove.Watchdog");
-        try err.fromCode(c.ove_watchdog_stop(self.handle));
-    }
-
-    pub fn feed(self: *Watchdog) Error!void {
-        self.tracker.assertSame(self, "ove.Watchdog");
-        try err.fromCode(c.ove_watchdog_feed(self.handle));
+        try self.enter();
+        defer state.store(@intFromEnum(self), .release);
+        try err.fromCode(c.ove_watchdog_feed(handle));
     }
 };

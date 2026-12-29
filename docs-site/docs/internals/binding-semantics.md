@@ -562,9 +562,19 @@ heap mode. Import `ove::WatchdogId` and remove caller-provided storage.
 The timeout must be nonzero. The owner is `Send` and `!Sync`.
 `start()`, `feed()` and `stop()` require mutable access.
 
+**Zig** — Replace `Watchdog.create(ms)` and `wd.init(ms)` with
+`const wd = try ove.Watchdog.take(.wdt0, ms);` in either heap mode.
+The selector type is `ove.WatchdogId`. Copies share one claim. Call
+`try wd.deinit();` once to release it. Overlapping calls, including
+cleanup, can return `error.Busy`. Retry after the active call finishes.
+Once released, copies return `error.BadHandle` when idle, even if a new
+owner has taken the device. To prevent token reuse, Zig returns
+`error.NoSpace` after 4,294,967,294 successful acquisitions.
+
 All callers of `ove_watchdog_take` share one claim per device and use
 internal static storage. A competing take with a valid timeout returns
-`Error::Busy` in C++ and Rust, including during initialisation and teardown.
+`Error::Busy` in C++ and Rust or `error.Busy` in Zig, including during
+initialisation and teardown.
 Failed initialisation releases the claim. Stopping retains ownership.
 Destruction releases the claim after native cleanup. Forgetting the Rust
 owner keeps the claim forever.

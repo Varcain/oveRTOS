@@ -7,7 +7,7 @@
 //! Internal helpers for embedded-storage RTOS wrappers.
 //!
 //! A handful of subsystems whose handle types are forced by the C layer
-//! (`Watchdog`, `NetIf`, `TcpStream`/`UdpSocket`, `Model`, `net_http.Client`,
+//! (`NetIf`, `TcpStream`/`UdpSocket`, `Model`, `net_http.Client`,
 //! `net_mqtt.Client`, `net_tls.Session`) embed kernel-object
 //! storage as a struct field under `CONFIG_OVE_ZERO_HEAP=y`.  In heap
 //! mode those wrappers carry a bare handle; the storage field is absent.
@@ -28,10 +28,9 @@
 //! ## Idiomatic usage at the call site
 //!
 //! ```zig
-//! var wd: ove.Watchdog = undefined;
-//! try wd.init(5000);         // if this fails, wd stays `undefined` — do
-//! defer wd.deinit();          //   not register the defer above this line
-//! try wd.start();
+//! var iface: ove.NetIf = undefined;
+//! try iface.init();
+//! defer iface.deinit();
 //! ```
 
 const std = @import("std");

@@ -1460,38 +1460,58 @@ fn testNvsBinaryData() !void {
 // Watchdog tests (5)
 // ---------------------------------------------------------------------------
 
-fn testWatchdogCreateDestroy() !void {
-    var wd = try ove.Watchdog.create(5000);
-    wd.deinit();
-}
-
-fn testWatchdogStart() !void {
-    var wd = try ove.Watchdog.create(5000);
-    defer wd.deinit();
+fn testWatchdogLifecycle() !void {
+    const id: ove.WatchdogId = .wdt0;
+    const wd = try ove.Watchdog.take(id, 5000);
     try wd.start();
+    for (0..10) |_| try wd.feed();
+    try wd.stop();
+    try wd.deinit();
 }
 
-fn testWatchdogFeed() !void {
-    var wd = try ove.Watchdog.create(5000);
-    defer wd.deinit();
-    try wd.start();
-    try wd.feed();
-    try wd.feed();
+fn testWatchdogInvalidTimeout() !void {
+    try expectErrorIs(ove.Watchdog.take(.wdt0, 0), error.InvalidParam);
+    const wd = try ove.Watchdog.take(.wdt0, 5000);
+    try wd.deinit();
 }
 
-fn testWatchdogRaiiDrop() !void {
-    var wd = try ove.Watchdog.create(5000);
-    wd.deinit();
+fn testWatchdogNativeOwner() !void {
+    const c = ove.ffi;
+    var native: c.ove_watchdog_t = null;
+    try ove.err.fromCode(c.ove_watchdog_take(&native, c.OVE_WATCHDOG_0, 5000));
+    try expectErrorIs(ove.Watchdog.take(.wdt0, 5000), error.Busy);
+    c.ove_watchdog_release(native);
+    const wd = try ove.Watchdog.take(.wdt0, 5000);
+    try wd.deinit();
 }
 
-fn testWatchdogFeedMultiple() !void {
-    var wd = try ove.Watchdog.create(5000);
-    defer wd.deinit();
-    try wd.start();
-    var i: u32 = 0;
-    while (i < 10) : (i += 1) {
-        try wd.feed();
-    }
+fn testWatchdogZigOwner() !void {
+    const c = ove.ffi;
+    const wd = try ove.Watchdog.take(.wdt0, 5000);
+    try expectErrorIs(ove.Watchdog.take(.wdt0, 0), error.InvalidParam);
+    try expectErrorIs(ove.Watchdog.take(.wdt0, 5000), error.Busy);
+    var native: c.ove_watchdog_t = null;
+    try expectErrorIs(ove.err.fromCode(c.ove_watchdog_take(&native, c.OVE_WATCHDOG_0, 5000)), error.Busy);
+    try wd.deinit();
+    try ove.err.fromCode(c.ove_watchdog_take(&native, c.OVE_WATCHDOG_0, 5000));
+    c.ove_watchdog_release(native);
+}
+
+fn testWatchdogStaleCopy() !void {
+    const wd = try ove.Watchdog.take(.wdt0, 5000);
+    const alias = wd;
+    try wd.deinit();
+    try expectErrorIs(alias.deinit(), error.BadHandle);
+    const next = try ove.Watchdog.take(.wdt0, 5000);
+    try expectErrorIs(alias.start(), error.BadHandle);
+    try next.start();
+    try expectErrorIs(alias.feed(), error.BadHandle);
+    try expectErrorIs(alias.stop(), error.BadHandle);
+    try expectErrorIs(alias.deinit(), error.BadHandle);
+    try expectErrorIs(ove.Watchdog.take(.wdt0, 5000), error.Busy);
+    try next.feed();
+    try next.stop();
+    try next.deinit();
 }
 
 // ---------------------------------------------------------------------------
@@ -2321,19 +2341,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .name = "binary_data", .func = testNvsBinaryData },
     });
 
-    // Watchdog/Inference/Audio use storage-backed `ZeroHeap*` type variants
-    // (or, for Audio, a Graph that needs setBufStorage) with a different API
-    // under CONFIG_OVE_ZERO_HEAP, so their heap-allocator suites are gated to
-    // heap mode.  The mode-agnostic primitives above run in both.
-    if (!ove.zero_heap) {
-        runSuite("Watchdog", &.{
-            .{ .name = "create_destroy", .func = testWatchdogCreateDestroy },
-            .{ .name = "start", .func = testWatchdogStart },
-            .{ .name = "feed", .func = testWatchdogFeed },
-            .{ .name = "raii_drop", .func = testWatchdogRaiiDrop },
-            .{ .name = "feed_multiple", .func = testWatchdogFeedMultiple },
-        });
-    }
+    runSuite("Watchdog", &.{
+        .{ .name = "lifecycle", .func = testWatchdogLifecycle },
+        .{ .name = "invalid_timeout", .func = testWatchdogInvalidTimeout },
+        .{ .name = "native_owner", .func = testWatchdogNativeOwner },
+        .{ .name = "zig_owner", .func = testWatchdogZigOwner },
+        .{ .name = "stale_copy", .func = testWatchdogStaleCopy },
+    });
 
     runSuite("Audio", &.{
         .{ .name = "graph_init_deinit", .func = testAudioGraphInitDeinit },

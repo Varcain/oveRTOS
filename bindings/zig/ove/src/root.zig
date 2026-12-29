@@ -99,10 +99,10 @@
 //! `FixedBufferAllocator` over a `.bss` byte buffer.
 //!
 //! A handful of subsystems whose handle type is forced by the C layer
-//! (`Watchdog`, `NetIf`, `TcpStream`, `UdpSocket`, `Model`, `net_http.Client`,
+//! (`NetIf`, `TcpStream`, `UdpSocket`, `Model`, `net_http.Client`,
 //! `net_mqtt.Client`, `net_tls.Session`) still ship a per-mode shape:
 //! heap mode is value-returning (`create()`); zero-heap mode uses
-//! two-phase init (`var w: Watchdog = undefined; try w.init(...)`).
+//! two-phase init (`var iface: NetIf = undefined; try iface.init()`).
 //!
 //! ### Pinning contract
 //!
@@ -126,7 +126,7 @@
 //! ```
 
 /// True when built against a `CONFIG_OVE_ZERO_HEAP` config — the static-storage
-/// mode where some types (Watchdog, infer.Model, net.*) use a different
+/// mode where some types (infer.Model, net.*) use a different
 /// (storage-backed) API.  Lets callers `comptime`-branch on the allocation mode.
 pub const zero_heap = @import("pin.zig").zero_heap;
 
@@ -218,9 +218,10 @@ pub const Stream = stream.Stream;
 
 /// Hardware watchdog timer management.
 pub const watchdog = @import("watchdog.zig");
-/// Watchdog handle.  Heap mode: `try ove.Watchdog.create(timeout_ms)`.
-/// Zero-heap mode: `var w: Watchdog = undefined; try w.init(timeout_ms)`.
-/// Must be fed periodically to prevent system reset.
+/// Explicit device selector for `Watchdog.take`.
+pub const WatchdogId = watchdog.WatchdogId;
+/// Claim with `const wd = try ove.Watchdog.take(.wdt0, timeout_ms);`
+/// in either heap mode. Release with `try wd.deinit();`.
 pub const Watchdog = watchdog.Watchdog;
 
 /// GPIO pin configuration and interrupt registration.
