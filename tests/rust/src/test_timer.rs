@@ -6,7 +6,7 @@
 
 use crate::framework::run_suite;
 use crate::test_entry;
-use ove::{Timer, Thread};
+use ove::{Error, Thread, Timer};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 static ONESHOT_COUNT: AtomicI32 = AtomicI32::new(0);
@@ -107,6 +107,17 @@ fn test_fn_callback_trampoline() {
     assert_eq!(TRAMPOLINE_FLAG.load(Ordering::SeqCst), 42);
 }
 
+fn test_close_idempotent_and_bad_handle() {
+    let mut t = Timer::new(periodic_cb, 50, false).unwrap();
+    t.start().unwrap();
+    t.close().unwrap();
+    t.close().unwrap();
+    assert_eq!(t.start(), Err(Error::BadHandle));
+    assert_eq!(t.stop(), Err(Error::BadHandle));
+    assert_eq!(t.reset(), Err(Error::BadHandle));
+    assert_eq!(t.period(), core::time::Duration::ZERO);
+}
+
 pub fn run() -> (usize, usize) {
     run_suite("Timer", &[
         test_entry!(test_create_destroy_oneshot),
@@ -119,5 +130,6 @@ pub fn run() -> (usize, usize) {
         test_entry!(test_double_start),
         test_entry!(test_raii_drop),
         test_entry!(test_fn_callback_trampoline),
+        test_entry!(test_close_idempotent_and_bad_handle),
     ])
 }

@@ -16,7 +16,7 @@
 use crate::framework::run_suite;
 use crate::test_entry;
 use ove::{
-    CondVar, CondVarStorage, Event, EventGroup, EventGroupStorage, EventStorage, Mutex,
+    CondVar, CondVarStorage, Error, Event, EventGroup, EventGroupStorage, EventStorage, Mutex,
     MutexStorage, Queue, QueueStorage, RecursiveMutex, RecursiveMutexStorage, Semaphore,
     SemaphoreStorage, Stream, StreamStorage, Timer, TimerStorage,
 };
@@ -93,9 +93,24 @@ fn timer_noop() {}
 
 fn test_timer_static() {
     static S: TimerStorage = TimerStorage::new();
-    let t = Timer::create(&S, timer_noop, 1000, true).unwrap();
+    let mut t = Timer::create(&S, timer_noop, 1000, true).unwrap();
     t.start().unwrap();
     t.stop().unwrap();
+    t.close().unwrap();
+    t.close().unwrap();
+    assert_eq!(t.start(), Err(Error::BadHandle));
+    assert_eq!(t.stop(), Err(Error::BadHandle));
+    assert_eq!(t.reset(), Err(Error::BadHandle));
+    assert_eq!(t.period(), core::time::Duration::ZERO);
+    let t2 = Timer::create(&S, timer_noop, 500, true).unwrap();
+    assert!(matches!(
+        Timer::create(&S, timer_noop, 500, true),
+        Err(Error::Busy)
+    ));
+    drop(t);
+    assert_eq!(t2.period(), core::time::Duration::from_millis(500));
+    t2.start().unwrap();
+    t2.stop().unwrap();
 }
 
 pub fn run() -> (usize, usize) {

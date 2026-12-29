@@ -291,9 +291,10 @@ macro_rules! queue {
 ///
 /// # Panics
 /// Panics on creation failure. Each zero-heap expansion has one storage
-/// slot, so repeating it before the previous timer finishes dropping or
-/// after forgetting that timer panics. Use [`crate::Timer::create`] to
-/// handle the error instead.
+/// slot, so repeating it before the previous timer completes cleanup (via
+/// [`crate::Timer::close`] or dropping in a valid context), or after
+/// forgetting or a refused drop of that timer, panics. Use
+/// [`crate::Timer::create`] to handle the error instead.
 ///
 /// # Example
 /// ```ignore
