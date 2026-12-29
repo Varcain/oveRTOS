@@ -96,9 +96,8 @@ const libc_allocator_impl = struct {
     }
 
     // libc malloc returns 8-byte (or stricter) aligned memory.  Callers
-    // requesting tighter alignment (e.g. Zephyr's MPU-aligned thread
-    // stacks, where `Thread(4096)`'s `Backing` wants 8192-byte
-    // alignment) need an over-allocate-and-align dance.  We can't lean
+    // requesting stricter alignment, such as kernel stacks on some
+    // Zephyr targets, need extra space for padding. We can't rely
     // on libc's `aligned_alloc` because the FreeRTOS heap-mode shim
     // (backends/freertos/freertos_libc_malloc.c) only wraps malloc /
     // free / calloc / realloc — an `aligned_alloc` call there would

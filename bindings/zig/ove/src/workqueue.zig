@@ -38,10 +38,7 @@ pub fn Workqueue(comptime stack_size: usize) type {
     return struct {
         const Self = @This();
 
-        // Zephyr MPU requires power-of-2 alignment + 128-byte guard pad
-        // on every kernel thread stack — reuse the thread module's
-        // helpers so the embedded stack matches what `ove_workqueue_init`
-        // expects.
+        // The worker needs the same kernel stack layout as a Thread.
         const Backing = struct {
             stack: [thread_mod.stackTotal(stack_size)]u8 align(thread_mod.stackAlign(stack_size)),
             storage: c.ove_workqueue_storage_t,

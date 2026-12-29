@@ -18,8 +18,8 @@
 //! `FixedBufferAllocator` over BSS).
 //!
 //! `stack_size` is a comptime parameter so the backing struct can size
-//! its embedded stack array inline; on Zephyr the binding rounds up to
-//! a power-of-two with a 128-byte MPU guard (see [`stackTotal`]).
+//! its embedded stack array inline. Zephyr stack layout comes from the
+//! target kernel configuration (see [`stackTotal`]).
 //!
 //! `spawn` accepts a function via comptime introspection and a tuple
 //! of runtime args.  If the callable's first parameter is [`StopToken`],
@@ -99,22 +99,27 @@ const pin = @import("pin.zig");
 
 const is_zephyr = @hasDecl(c, "CONFIG_OVE_RTOS_ZEPHYR");
 
-/// Compute thread stack alignment.  Zephyr MPU requires power-of-2
-/// alignment matching the total stack size; other backends need 8-byte
-/// alignment (ARM AAPCS).  Public so workqueue.zig can reuse the
-/// platform-aware sizing for its embedded worker stack.
-pub fn stackAlign(comptime stack_size: usize) comptime_int {
-    if (is_zephyr) {
-        return std.math.ceilPowerOfTwo(usize, stack_size + 128) catch 8192;
-    }
-    return 8;
+/// Keep at least 8-byte stack alignment for both threads and workqueues.
+pub fn stackAlign(comptime _: usize) comptime_int {
+    return if (is_zephyr) @max(8, c.OVE_ALIGNOF_KERNEL_STACK) else 8;
 }
 
+/// Mirror Zephyr's K_KERNEL_STACK_LEN with checked comptime arithmetic.
 pub fn stackTotal(comptime stack_size: usize) usize {
+    if (!is_zephyr) return stack_size;
+
+    const usable = comptime std.mem.alignForward(usize, stack_size, c.OVE_ALIGNOF_STACK_PTR);
+    const reserved: comptime_int = c.OVE_SIZEOF_KERNEL_STACK_RESERVED_PLUS_ONE - 1;
+    return comptime std.mem.alignForward(usize, usable + reserved, c.OVE_ALIGNOF_KERNEL_STACK);
+}
+
+// Check the embedded stack against Zephyr for an unaligned request.
+comptime {
     if (is_zephyr) {
-        return std.math.ceilPowerOfTwo(usize, stack_size + 128) catch 8192;
+        const stack = std.meta.fieldInfo(Thread(4097).Backing, .stack);
+        std.debug.assert(@sizeOf(stack.type) == c.OVE_SIZEOF_KERNEL_STACK_4097);
+        std.debug.assert(stack.alignment == @max(8, c.OVE_ALIGNOF_KERNEL_STACK));
     }
-    return stack_size;
 }
 
 /// Thread priority: a level from 0 to [`Priority.max`], higher preempting lower.
@@ -432,7 +437,7 @@ fn makeTrampoline(
 // ---------------------------------------------------------------------------
 
 /// RTOS thread.  `stack_size` is the user-requested stack in bytes; the
-/// actual allocation may be larger to satisfy Zephyr MPU alignment.
+/// actual allocation includes Zephyr's reserved bytes and alignment padding.
 /// `stack_size` must be at least 512 bytes. Size it for the actual workload.
 ///
 /// Stack + substrate storage live in allocator-managed memory; the
@@ -481,9 +486,8 @@ pub fn Thread(comptime stack_size: usize) type {
             const backing = try allocator.create(Backing);
             errdefer allocator.destroy(backing);
             // Deliberately do NOT zero `backing.stack`.  It is the worker's
-            // stack (8 KiB here, rounded up to 16 KiB on Zephyr's MPU): the
-            // substrate sets up the initial frame, the worker writes the rest
-            // as it runs, and `getStackUsage` reads the RTOS's own
+            // stack. The substrate sets up the initial frame, the worker writes
+            // the rest as it runs, and `getStackUsage` reads the RTOS's own
             // high-water-mark fill — nothing reads the stack before it is
             // written, so pre-zeroing it is pure spawn-time overhead.  It
             // dominated `thread/create_destroy` in the benchmarks (worst-case

@@ -273,6 +273,16 @@ function(ove_build_zig_lib TARGET)
 
     _ove_binding_write_sizes_probe(${ZIG_SIZES_C}
         "#include \"ove/ove.h\"\n#include \"ove/storage.h\"\n")
+    # The kernel headers are unavailable to Zig's @cImport. Encode the
+    # reserved prefix plus one so even a zero prefix has a sized symbol.
+    file(APPEND ${ZIG_SIZES_C} [=[
+#if defined(CONFIG_OVE_RTOS_ZEPHYR)
+unsigned char _alignof_stack_ptr[ARCH_STACK_PTR_ALIGN];
+unsigned char _alignof_kernel_stack[Z_KERNEL_STACK_OBJ_ALIGN];
+unsigned char _sizeof_kernel_stack_reserved_plus_one[K_KERNEL_STACK_RESERVED + 1];
+unsigned char _sizeof_kernel_stack_4097[K_KERNEL_STACK_LEN(4097)];
+#endif
+]=])
     _ove_binding_build_sizes_probe(_zig_ove_sizes ${TARGET} ${ZIG_SIZES_C})
     _ove_binding_extract_sizes(${ZIG_SIZES_ENV} _zig_ove_sizes
         "Extracting storage type sizes for Zig bindings")
