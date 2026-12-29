@@ -7,6 +7,7 @@
  */
 
 #include "ove/workqueue.h"
+#include "ove/irq.h"
 #include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove_freertos_priority.h"
@@ -27,11 +28,21 @@ enum {
 	WORK_CANCELLED,
 };
 
+static bool can_wait(void)
+{
+	return (ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) &&
+	       xTaskGetCurrentTaskHandle() != xTimerGetTimerDaemonTaskHandle();
+}
+
 static void work_complete(struct ove_work *work)
 {
+	/* A stale binary token is harmless. Keep a woken waiter from running
+	 * before the final access publishes idle on this single-core port. */
+	taskENTER_CRITICAL();
 	work->target_wq = NULL;
+	(void)xSemaphoreGive(work->completion_sem);
 	__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-	xSemaphoreGive(work->completion_sem);
+	taskEXIT_CRITICAL();
 }
 
 static void wq_thread(void *arg)
@@ -55,18 +66,12 @@ static void wq_thread(void *arg)
 		}
 	}
 	/* Signal that worker has finished processing */
-	xSemaphoreGive(wq->done_sem);
+	if (xSemaphoreGive(wq->done_sem) != pdTRUE)
+		__builtin_trap();
 	vTaskSuspend(NULL);
 }
 
-/* Wait until the worker has fully released this work item.
- *
- * The loop pattern handles three cases without races:
- *   1. Worker has not yet pulled the work — Take blocks for its ack.
- *   2. Worker is in the handler — Take blocks until completion.
- *   3. Worker just finished — idle is observed and a stale give may
- *      sit on the sem; subsequent Take drains it and we exit.
- */
+/* Recheck idle after a stale token or an interrupted wait. */
 static void wait_for_completion(struct ove_work *w)
 {
 	while (__atomic_load_n(&w->state, __ATOMIC_ACQUIRE) != WORK_IDLE) {
@@ -74,19 +79,29 @@ static void wait_for_completion(struct ove_work *w)
 	}
 }
 
+static void wait_for_ack(SemaphoreHandle_t done)
+{
+	/* An interrupted wait cannot revoke the worker's or daemon's borrow. */
+	while (xSemaphoreTake(done, portMAX_DELAY) != pdTRUE) {
+	}
+}
+
 static void work_timer_drain_done(void *param1, uint32_t param2)
 {
 	(void)param2;
-	xSemaphoreGive((SemaphoreHandle_t)param1);
+	if (xSemaphoreGive((SemaphoreHandle_t)param1) != pdTRUE)
+		__builtin_trap();
 }
 
 static void drain_timer_daemon(void)
 {
 	StaticSemaphore_t sem_buf;
 	SemaphoreHandle_t done = xSemaphoreCreateBinaryStatic(&sem_buf);
-	if (done != NULL &&
-	    xTimerPendFunctionCall(work_timer_drain_done, done, 0, portMAX_DELAY) == pdPASS)
-		xSemaphoreTake(done, portMAX_DELAY);
+	if (done == NULL ||
+	    xTimerPendFunctionCall(work_timer_drain_done, done, 0, portMAX_DELAY) != pdPASS)
+		__builtin_trap();
+	wait_for_ack(done);
+	vSemaphoreDelete(done);
 }
 
 static TickType_t work_delay_ticks(uint32_t delay_ms)
@@ -137,10 +152,13 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 void ove_workqueue_deinit(ove_workqueue_t wq)
 {
 	if (wq != NULL) {
+		if (!can_wait() || xTaskGetCurrentTaskHandle() == wq->task)
+			__builtin_trap();
 		struct ove_work *poison = NULL;
 		wq->running = 0;
-		xQueueSend(wq->queue, &poison, portMAX_DELAY);
-		xSemaphoreTake(wq->done_sem, portMAX_DELAY);
+		if (xQueueSend(wq->queue, &poison, portMAX_DELAY) != pdPASS)
+			__builtin_trap();
+		wait_for_ack(wq->done_sem);
 		vTaskDelete(wq->task);
 	}
 }
@@ -165,9 +183,12 @@ void ove_work_deinit(ove_work_t work)
 {
 	if (work == NULL)
 		return;
-	(void)ove_work_cancel(work);
+	int rc = ove_work_cancel(work);
+	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
+		__builtin_trap();
 	if (work->delay_timer != NULL) {
-		xTimerDelete(work->delay_timer, portMAX_DELAY);
+		if (xTimerDelete(work->delay_timer, portMAX_DELAY) != pdPASS)
+			__builtin_trap();
 		drain_timer_daemon();
 		work->delay_timer = NULL;
 	}
@@ -272,32 +293,33 @@ int ove_work_cancel(ove_work_t work)
 	if (work == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	for (;;) {
-		int state = __atomic_load_n(&work->state, __ATOMIC_ACQUIRE);
-		if (state == WORK_IDLE)
-			return OVE_ERR_INVAL;
-		if (state == WORK_DELAYED) {
-			int expected = WORK_DELAYED;
-			if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_CANCELLED, 0,
-							 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-				continue;
-			xTimerStop(work->delay_timer, portMAX_DELAY);
-			drain_timer_daemon();
-			work_complete(work);
-			return OVE_OK;
-		}
-		if (state == WORK_QUEUED) {
-			int expected = WORK_QUEUED;
-			if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_CANCELLED, 0,
-							 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-				continue;
-			wait_for_completion(work);
-			return OVE_OK;
-		}
-		/* Running, or another caller already requested cancellation. */
-		wait_for_completion(work);
-		return OVE_ERR_INVAL;
+	if (!can_wait())
+		return OVE_ERR_BUSY;
+
+	/* Snapshot the target and claim pending work before the worker or
+	 * daemon can advance it. The worker cannot drain its own siblings. */
+	TaskHandle_t caller = xTaskGetCurrentTaskHandle();
+	taskENTER_CRITICAL();
+	int state = __atomic_load_n(&work->state, __ATOMIC_ACQUIRE);
+	if (work->target_wq != NULL && work->target_wq->task == caller) {
+		taskEXIT_CRITICAL();
+		return OVE_ERR_BUSY;
 	}
+	if (state == WORK_DELAYED || state == WORK_QUEUED)
+		__atomic_store_n(&work->state, WORK_CANCELLED, __ATOMIC_RELEASE);
+	taskEXIT_CRITICAL();
+
+	if (state == WORK_IDLE)
+		return OVE_ERR_INVAL;
+	if (state == WORK_DELAYED) {
+		if (xTimerStop(work->delay_timer, portMAX_DELAY) != pdPASS)
+			__builtin_trap();
+		drain_timer_daemon();
+		work_complete(work);
+		return OVE_OK;
+	}
+	wait_for_completion(work);
+	return state == WORK_QUEUED ? OVE_OK : OVE_ERR_INVAL;
 }
 
 bool ove_work_is_pending(ove_work_t work)

@@ -114,8 +114,8 @@ static void test_wq_uses_supplied_stack_bounds(void **state)
 					      HALF_MIN_STACK_SIZE, s_wq_stack));
 	int rc = ove_work_submit(wq, work);
 	int ran = rc == OVE_OK && wait_for_flag(&s_work_called, 1, 500);
-	ove_workqueue_deinit(wq);
 	ove_work_deinit(work);
+	ove_workqueue_deinit(wq);
 
 	OVE_TEST_ASSERT_OK(rc);
 	assert_true(ran);
