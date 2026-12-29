@@ -192,9 +192,10 @@ target_link_options(context_timer PRIVATE -Wl,--wrap=posix_irq_enter_isr
 instrument(context_timer)
 add_executable(contracts_posix_timer posix_timer.c "${OVE_POSIX_IRQ_SOURCE}")
 target_compile_definitions(contracts_posix_timer PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_ASYNC=1
-    OVE_TIMER_BACKEND_SOURCE="${OVE_POSIX_TIMER_SOURCE}")
+    OVE_TIMER_BACKEND_SOURCE="${OVE_POSIX_TIMER_SOURCE}"
+    OVE_COMMON_TIMER_SOURCE="${OVE_ROOT}/src/ove_timer.c")
 target_include_directories(contracts_posix_timer PRIVATE "${timer_dir}" "${OVE_ROOT}/include"
-    "${OVE_ROOT}/tests/host/posix/include")
+    "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
 target_link_libraries(contracts_posix_timer PRIVATE pthread)
 instrument(contracts_posix_timer)
 set(cases_contracts_posix_timer controls self isr critical lock signal unlock join mutex cond)

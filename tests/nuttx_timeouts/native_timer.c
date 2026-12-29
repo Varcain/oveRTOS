@@ -243,7 +243,7 @@ static void *trap_thread_entry(void *arg)
 	current_tcb = req->tcb;
 	trap_armed = true;
 	if (req->checked) {
-		*req->rc_out = timer_deinit_checked(req->handle);
+		*req->rc_out = ove_timer_deinit_checked(req->handle);
 	} else {
 		ove_timer_deinit(req->handle);
 	}

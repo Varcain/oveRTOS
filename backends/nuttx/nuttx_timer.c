@@ -143,7 +143,7 @@ static int timer_setup(struct ove_timer *ctx, ove_timer_fn callback, void *user_
 
 /* Stop future firings, cancel pending work, then block until any dequeued or
  * running handler finishes its final storage access. */
-static int timer_deinit_checked(ove_timer_t timer)
+int ove_timer_deinit_checked(ove_timer_t timer)
 {
 	if (timer == NULL) {
 		return OVE_ERR_INVALID_PARAM;
@@ -209,7 +209,7 @@ int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_time
 
 void ove_timer_deinit(ove_timer_t timer)
 {
-	if (timer != NULL && timer_deinit_checked(timer) != OVE_OK) {
+	if (timer != NULL && ove_timer_deinit_checked(timer) != OVE_OK) {
 		__builtin_trap();
 	}
 }

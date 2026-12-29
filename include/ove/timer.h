@@ -107,9 +107,10 @@ OVE_NODISCARD int ove_timer_init(ove_timer_t *timer, ove_timer_storage_t *storag
  * @brief Stop and release resources held by a timer initialised with
  *        ove_timer_init().
  *
- * Stops the timer if it is running and waits for a callback that is running
- * to return, so the caller can reuse the storage once this returns. Never
- * call it from the timer's own callback, which would wait for itself.
+ * Legacy void wrapper around @ref ove_timer_deinit_checked. A NULL handle is a
+ * no-op. Stops the timer if it is running and waits for a callback that is
+ * running to return, so the caller can reuse the storage once this returns.
+ * Never call it from the timer's own callback, which would wait for itself.
  *
  * Use a thread allowed to block (@c OVE_SYNC_CONTEXT_BLOCKING), outside the
  * FreeRTOS timer service task, all host timer callbacks, and the timer's
@@ -122,9 +123,41 @@ OVE_NODISCARD int ove_timer_init(ove_timer_t *timer, ove_timer_storage_t *storag
  *
  * @param[in] timer  Handle returned by ove_timer_init().
  *
- * @see ove_timer_init
+ * @see ove_timer_init, ove_timer_deinit_checked
  */
 void ove_timer_deinit(ove_timer_t timer);
+
+/**
+ * @brief Stop and release resources held by a timer initialised with
+ *        ove_timer_init(), reporting context refusal instead of trapping.
+ *
+ * Stops the timer if it is running and waits for a running callback to return,
+ * so the caller can safely reuse the backing storage and release callback data
+ * only once @c OVE_OK is returned — not merely when a refused call returns.
+ *
+ * Must be called from a thread allowed to block
+ * (@c OVE_SYNC_CONTEXT_BLOCKING), outside the FreeRTOS timer service task, all
+ * host timer callbacks, and the timer's own running Zephyr system work-queue
+ * or NuttX HPWORK callback (retiring an unrelated timer from Zephyr's system
+ * worker or NuttX HPWORK, or draining from an external thread, remains
+ * allowed). When @c OVE_ERR_BUSY is returned before state mutation, the timer
+ * remains live and callbacks may continue to fire; the handle, backing
+ * storage, and callback data must remain valid until a later retry succeeds
+ * with @c OVE_OK. Any unrecoverable failure after teardown begins traps even
+ * in release builds.
+ *
+ * @note Requires @c CONFIG_OVE_TIMER.
+ *
+ * @param[in] timer  Handle returned by ove_timer_init().
+ * @return OVE_OK on success, OVE_ERR_INVALID_PARAM if @p timer is NULL,
+ *         OVE_ERR_BUSY if called from a non-blocking context, own-callback
+ *         self-teardown, or before teardown can be queued without mutating
+ *         timer state (retryable), or OVE_ERR_NOT_SUPPORTED when
+ *         @c CONFIG_OVE_TIMER is disabled.
+ *
+ * @see ove_timer_init, ove_timer_deinit, ove_timer_destroy_checked
+ */
+OVE_NODISCARD int ove_timer_deinit_checked(ove_timer_t timer);
 
 /**
  * @brief Initialise a software timer with a nanosecond period using
@@ -245,16 +278,41 @@ OVE_NODISCARD int ove_timer_create_ns(ove_timer_t *timer, ove_timer_fn callback,
 /**
  * @brief Stop and free a timer allocated with ove_timer_create().
  *
- * Waits for a running callback to return before freeing. The same context
- * restrictions and failure handling as @ref ove_timer_deinit apply.
+ * Legacy void wrapper: a NULL handle is a no-op; otherwise waits for a running
+ * callback to return before freeing. The same context restrictions and
+ * fail-stop failure handling as @ref ove_timer_deinit apply.
  *
  * @note Requires @c CONFIG_OVE_TIMER and @c OVE_HEAP_TIMER.
  *
  * @param[in] timer  Handle returned by ove_timer_create().
  *
- * @see ove_timer_create
+ * @see ove_timer_create, ove_timer_destroy_checked
  */
 void ove_timer_destroy(ove_timer_t timer);
+
+/**
+ * @brief Stop and free a timer allocated with ove_timer_create(), reporting
+ *        context refusal instead of trapping.
+ *
+ * Calls @ref ove_timer_deinit_checked and frees the heap-allocated storage
+ * only when it returns @c OVE_OK. When @c OVE_ERR_BUSY is returned, the timer
+ * remains live and callbacks may continue to fire; the handle, timer state,
+ * and heap backing are preserved unchanged, and callback data must remain
+ * valid until a later retry succeeds with @c OVE_OK (not merely until the
+ * refused call returns). Any unrecoverable failure after teardown begins traps
+ * even in release builds without freeing storage.
+ *
+ * @note Requires @c CONFIG_OVE_TIMER and @c OVE_HEAP_TIMER.
+ *
+ * @param[in] timer  Handle returned by ove_timer_create().
+ * @return OVE_OK on success (heap storage freed once), OVE_ERR_INVALID_PARAM
+ *         if @p timer is NULL, OVE_ERR_BUSY if refused before mutation
+ *         (handle and heap backing preserved for retry), or
+ *         OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_TIMER is disabled.
+ *
+ * @see ove_timer_create, ove_timer_destroy, ove_timer_deinit_checked
+ */
+OVE_NODISCARD int ove_timer_destroy_checked(ove_timer_t timer);
 
 #endif /* OVE_HEAP_TIMER */
 
@@ -349,6 +407,11 @@ static inline void ove_timer_deinit(ove_timer_t t)
 {
 	(void)t;
 }
+OVE_NODISCARD static inline int ove_timer_deinit_checked(ove_timer_t t)
+{
+	(void)t;
+	return OVE_ERR_NOT_SUPPORTED;
+}
 
 OVE_NODISCARD static inline int ove_timer_create(ove_timer_t *t, ove_timer_fn cb, void *ud,
 						 uint32_t p, int os)
@@ -391,6 +454,13 @@ static inline void ove_timer_destroy(ove_timer_t t)
 {
 	(void)t;
 }
+#ifdef OVE_HEAP_TIMER
+OVE_NODISCARD static inline int ove_timer_destroy_checked(ove_timer_t t)
+{
+	(void)t;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+#endif /* OVE_HEAP_TIMER */
 OVE_NODISCARD static inline int ove_timer_start(ove_timer_t t)
 {
 	(void)t;

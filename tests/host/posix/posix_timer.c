@@ -121,7 +121,7 @@ static int timer_setup(struct ove_timer *t, ove_timer_fn callback, void *user_da
 	return OVE_OK;
 }
 
-static int timer_deinit_checked(ove_timer_t t)
+int ove_timer_deinit_checked(ove_timer_t t)
 {
 	if (!t)
 		return OVE_ERR_INVALID_PARAM;
@@ -160,7 +160,7 @@ int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_time
 
 void ove_timer_deinit(ove_timer_t timer)
 {
-	if (timer && timer_deinit_checked(timer) != OVE_OK)
+	if (timer && ove_timer_deinit_checked(timer) != OVE_OK)
 		__builtin_trap();
 }
 

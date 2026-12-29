@@ -186,9 +186,10 @@ static int retire(enum fault trial)
 		return 2;
 	fault = trial;
 	if (trial >= DENIED && trial <= FIRST_PEND) {
-		if (timer_deinit_checked(timer) != OVE_ERR_BUSY || storage.callback != callback ||
-		    head || tail || pending || takes || creates != (trial >= CREATE) ||
-		    releases != (trial == FIRST_PEND) || queries != (trial != DENIED))
+		if (ove_timer_deinit_checked(timer) != OVE_ERR_BUSY ||
+		    storage.callback != callback || head || tail || pending || takes ||
+		    creates != (trial >= CREATE) || releases != (trial == FIRST_PEND) ||
+		    queries != (trial != DENIED))
 			return 1;
 		fault = NONE;
 		creates = releases = 0;
@@ -204,7 +205,7 @@ static int retire(enum fault trial)
 
 int main(int argc, char **argv)
 {
-	if (argc != 2 || timer_deinit_checked(NULL) != OVE_ERR_INVALID_PARAM)
+	if (argc != 2 || ove_timer_deinit_checked(NULL) != OVE_ERR_INVALID_PARAM)
 		return 2;
 	ove_timer_deinit(NULL);
 	if (!strcmp(argv[1], "legacy"))

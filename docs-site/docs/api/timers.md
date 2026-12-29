@@ -30,14 +30,16 @@ Where the callback runs, by backend:
 | Zephyr | system work queue | cooperative (-1, above every preemptible thread); `OVE_PRIO_NORMAL + 1` with the Linux personality |
 | NuttX | high-priority work queue (HPWORK) | native 224, above `OVE_PRIO_REALTIME` |
 
-The host test backend runs callbacks on a dispatcher thread. On Zephyr and NuttX, firings that pile up while a call is still pending may be merged into one. `ove_timer_stop()` may still let one call that is already running or queued run once (on FreeRTOS more, see the API table); `ove_timer_deinit()` and `ove_timer_destroy()` wait for a running call to finish, so never call them from the callback itself.
+The host test backend runs callbacks on a dispatcher thread. On Zephyr and NuttX, firings that pile up while a call is still pending may be merged into one. `ove_timer_stop()` may still let one call that is already running or queued run once (on FreeRTOS more, see the API table); `ove_timer_deinit()`, `ove_timer_deinit_checked()`, `ove_timer_destroy()`, and `ove_timer_destroy_checked()` wait for a running call to finish, so never expect a timer to retire itself from its own callback.
 
 ### Cleanup context
 
 Before cleanup, ensure callers outside the timer's own callback, including
-ISRs, have finished using the timer and cannot start new operations. Keep callback data
-alive until cleanup returns. Do not stop the thread performing cleanup or
-hold a lock the callback needs while waiting for it to finish.
+ISRs, have finished using the timer and cannot start new operations. Keep
+callback data and backing storage alive until cleanup succeeds (`OVE_OK` for
+checked APIs, or return from legacy void cleanup) — not merely until a refused
+checked call returns. Do not stop the thread performing cleanup or hold a lock
+the callback needs while waiting for it to finish.
 
 Release a live timer only from a thread where `ove_sync_context()` reports
 `OVE_SYNC_CONTEXT_BLOCKING`. On FreeRTOS the scheduler must be running, and
@@ -45,9 +47,21 @@ the timer service task cannot release any timer. On Zephyr and NuttX, a timer
 cannot retire itself from its own running system work-queue or HPWORK
 callback, while retiring an unrelated timer from that worker or draining from
 an external thread remains allowed. On host POSIX, all timer callbacks and
-async critical sections are excluded. Cleanup traps on refusal or
-unrecoverable failure (including an unproven NuttX drain), even in release
-builds.
+async critical sections are excluded.
+
+`ove_timer_deinit_checked()` and `ove_timer_destroy_checked()` report
+inadmissible contexts and own-callback self-teardown with `OVE_ERR_BUSY`
+before mutating timer state. After `OVE_ERR_BUSY`, the timer remains live and
+callbacks may continue to fire, so the handle, backing storage (or heap
+allocation), and callback data must remain valid until a later retry from a
+valid context succeeds with `OVE_OK`. Both return `OVE_ERR_INVALID_PARAM` on
+`NULL`, `OVE_ERR_NOT_SUPPORTED` when `CONFIG_OVE_TIMER` is disabled, and
+`OVE_OK` once the timer is stopped and drained (`ove_timer_destroy_checked()`
+frees heap storage only on `OVE_OK`).
+The legacy void wrappers `ove_timer_deinit()` and `ove_timer_destroy()` treat
+`NULL` as a no-op and trap on non-`NULL` refusal. Unrecoverable failure after
+teardown begins (including an unproven NuttX drain) traps even in release
+builds on both checked and legacy paths.
 
 ### State Machine
 
@@ -111,9 +125,11 @@ static void on_timer(ove_timer_t timer, void *user_data)
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `ove_timer_init` | `int (ove_timer_t *timer, ove_timer_storage_t *storage, ove_timer_fn callback, void *user_data, uint32_t period_ms, int one_shot)` | Initialise a timer from caller-supplied storage in the stopped state. |
-| `ove_timer_deinit` | `void (ove_timer_t timer)` | Stop and release the timer in a valid [cleanup context](#cleanup-context). The caller retains the storage. |
+| `ove_timer_deinit` | `void (ove_timer_t timer)` | Legacy void wrapper: `NULL` is a no-op; otherwise stops and releases the timer in a valid [cleanup context](#cleanup-context), trapping on refusal. The caller retains the storage. |
+| `ove_timer_deinit_checked` | `int (ove_timer_t timer)` | Stop and drain the timer. Returns `OVE_OK` on success, `OVE_ERR_INVALID_PARAM` on `NULL`, `OVE_ERR_BUSY` before mutating state on an inadmissible [cleanup context](#cleanup-context) or own-callback self-teardown (retryable), or `OVE_ERR_NOT_SUPPORTED` when `CONFIG_OVE_TIMER` is disabled. |
 | `ove_timer_create` | `int (ove_timer_t *timer, ove_timer_fn callback, void *user_data, uint32_t period_ms, int one_shot)` | Heap-allocate a timer in the stopped state. Requires `OVE_HEAP_TIMER`. |
-| `ove_timer_destroy` | `void (ove_timer_t timer)` | Stop and free a heap-allocated timer in a valid [cleanup context](#cleanup-context). |
+| `ove_timer_destroy` | `void (ove_timer_t timer)` | Legacy void wrapper: `NULL` is a no-op; otherwise stops, drains, and frees a heap-allocated timer in a valid [cleanup context](#cleanup-context), trapping on refusal. Requires `OVE_HEAP_TIMER`. |
+| `ove_timer_destroy_checked` | `int (ove_timer_t timer)` | Calls `ove_timer_deinit_checked()` and frees heap storage only on `OVE_OK`. Returns `OVE_ERR_INVALID_PARAM` on `NULL`, `OVE_ERR_BUSY` before state mutation while keeping handle and heap backing intact for retry, or `OVE_ERR_NOT_SUPPORTED` when `CONFIG_OVE_TIMER` is disabled. Requires `OVE_HEAP_TIMER`. |
 | `ove_timer_start` | `int (ove_timer_t timer)` | Arm the timer. If already running, restarts from the beginning of the period. |
 | `ove_timer_stop` | `int (ove_timer_t timer)` | Stop the timer. A callback already running or queued may still run once; on FreeRTOS, where stop only queues a command for the timer task, more than once if the caller outranks that task, and it returns `OVE_ERR_TIMEOUT` without stopping when the command queue is full. |
 | `ove_timer_reset` | `int (ove_timer_t timer)` | Atomically stop+start — useful for watchdog-style "kick" patterns. |

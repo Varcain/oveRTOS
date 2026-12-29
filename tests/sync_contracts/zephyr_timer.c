@@ -271,7 +271,7 @@ static int retire(struct slot *s, bool submit, bool dispatch, enum trap_expect t
 		ove_timer_deinit(timer);
 		return 1;
 	}
-	if (timer_deinit_checked(timer) != OVE_ERR_BUSY || worker_queries || !intact(s))
+	if (ove_timer_deinit_checked(timer) != OVE_ERR_BUSY || worker_queries || !intact(s))
 		return 1;
 	denied = false;
 	if (submit) {
@@ -294,7 +294,7 @@ static int retire(struct slot *s, bool submit, bool dispatch, enum trap_expect t
 			ove_timer_deinit(timer);
 			return 1;
 		}
-		if (timer_deinit_checked(timer) != OVE_ERR_BUSY || !intact(s))
+		if (ove_timer_deinit_checked(timer) != OVE_ERR_BUSY || !intact(s))
 			return 1;
 		current = &caller;
 	} else if (submit) {
@@ -332,7 +332,7 @@ static int run_other_on_worker(void)
 	slots[0].storage.work.handler(&slots[0].storage.work);
 	/* Another timer queued on the same worker must retire while slots[0] runs. */
 	slots[1].storage.timer.expiry(&slots[1].storage.timer);
-	if (timer_deinit_checked(running_t) != OVE_ERR_BUSY || !intact(&slots[0]))
+	if (ove_timer_deinit_checked(running_t) != OVE_ERR_BUSY || !intact(&slots[0]))
 		return 1;
 	ove_timer_deinit(other_t);
 	if (slots[1].armed || slots[1].queued || slots[1].running || slots[1].waits ||
@@ -364,7 +364,7 @@ static int run_other_on_worker(void)
 int main(int argc, char **argv)
 {
 	ove_timer_t tmp = NULL;
-	if (argc != 2 || timer_deinit_checked(NULL) != OVE_ERR_INVALID_PARAM ||
+	if (argc != 2 || ove_timer_deinit_checked(NULL) != OVE_ERR_INVALID_PARAM ||
 	    ove_timer_get_period_ns(NULL) != 0 ||
 	    ove_timer_init_ns(NULL, &slots[0].storage, callback, NULL, 10, 0) !=
 		    OVE_ERR_INVALID_PARAM ||

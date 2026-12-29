@@ -342,6 +342,76 @@ static void test_timer_create_null_callback(void **state)
 }
 #endif
 
+static void test_timer_deinit_checked_null(void **state)
+{
+	(void)state;
+	assert_int_equal(ove_timer_deinit_checked(NULL), OVE_ERR_INVALID_PARAM);
+}
+
+static void test_timer_deinit_checked_idle(void **state)
+{
+	(void)state;
+	ove_timer_t t = NULL;
+	OVE_TEST_ASSERT_OK(ove_timer_init(&t, &s_tmr_storage, oneshot_cb, NULL, 100, 1));
+	assert_non_null(t);
+	OVE_TEST_ASSERT_OK(ove_timer_deinit_checked(t));
+}
+
+static void test_timer_deinit_checked_waits_for_active_callback(void **state)
+{
+	(void)state;
+	s_slow_cb_entered = 0;
+	s_slow_cb_completed = 0;
+
+	ove_timer_t t = NULL;
+	OVE_TEST_ASSERT_OK(ove_timer_init(&t, &s_tmr_storage, slow_cb, NULL, 20, 1));
+	OVE_TEST_ASSERT_OK(ove_timer_start(t));
+
+	for (int i = 0; i < 1000 && !s_slow_cb_entered; i++)
+		test_msleep(1);
+	assert_int_equal(s_slow_cb_entered, 1);
+	assert_int_equal(s_slow_cb_completed, 0);
+
+	OVE_TEST_ASSERT_OK(ove_timer_deinit_checked(t));
+	assert_int_equal(s_slow_cb_completed, 1);
+}
+
+#ifdef OVE_HEAP_TIMER
+static void test_timer_destroy_checked_null(void **state)
+{
+	(void)state;
+	assert_int_equal(ove_timer_destroy_checked(NULL), OVE_ERR_INVALID_PARAM);
+}
+
+static void test_timer_destroy_checked_idle(void **state)
+{
+	(void)state;
+	ove_timer_t t = NULL;
+	OVE_TEST_ASSERT_OK(ove_timer_create(&t, oneshot_cb, NULL, 100, 1));
+	assert_non_null(t);
+	OVE_TEST_ASSERT_OK(ove_timer_destroy_checked(t));
+}
+
+static void test_timer_destroy_checked_waits_for_active_callback(void **state)
+{
+	(void)state;
+	s_slow_cb_entered = 0;
+	s_slow_cb_completed = 0;
+
+	ove_timer_t t = NULL;
+	OVE_TEST_ASSERT_OK(ove_timer_create(&t, slow_cb, NULL, 20, 1));
+	OVE_TEST_ASSERT_OK(ove_timer_start(t));
+
+	for (int i = 0; i < 1000 && !s_slow_cb_entered; i++)
+		test_msleep(1);
+	assert_int_equal(s_slow_cb_entered, 1);
+	assert_int_equal(s_slow_cb_completed, 0);
+
+	OVE_TEST_ASSERT_OK(ove_timer_destroy_checked(t));
+	assert_int_equal(s_slow_cb_completed, 1);
+}
+#endif
+
 /* ── setup/teardown ──────────────────────────────────────────────────── */
 
 static int timer_setup(void **state)
@@ -377,6 +447,16 @@ int test_timer_run(void)
 #ifndef CONFIG_OVE_ZERO_HEAP
 		cmocka_unit_test_setup(test_timer_create_null_handle, timer_setup),
 		cmocka_unit_test_setup(test_timer_create_null_callback, timer_setup),
+#endif
+		cmocka_unit_test_setup(test_timer_deinit_checked_null, timer_setup),
+		cmocka_unit_test_setup(test_timer_deinit_checked_idle, timer_setup),
+		cmocka_unit_test_setup(test_timer_deinit_checked_waits_for_active_callback,
+				       timer_setup),
+#ifdef OVE_HEAP_TIMER
+		cmocka_unit_test_setup(test_timer_destroy_checked_null, timer_setup),
+		cmocka_unit_test_setup(test_timer_destroy_checked_idle, timer_setup),
+		cmocka_unit_test_setup(test_timer_destroy_checked_waits_for_active_callback,
+				       timer_setup),
 #endif
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

@@ -54,5 +54,16 @@ void ove_timer_destroy(ove_timer_t timer)
 	}
 }
 
+int ove_timer_destroy_checked(ove_timer_t timer)
+{
+	if (timer == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	int ret = ove_timer_deinit_checked(timer);
+	if (ret != OVE_OK)
+		return ret;
+	OVE_BACKEND_FREE(timer);
+	return OVE_OK;
+}
+
 #endif
 #endif
