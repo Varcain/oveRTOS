@@ -357,7 +357,7 @@ impl<T: Copy + 'static, const N: usize> Sender<T, N> {
         self.state
             .queue
             .try_send(&item)
-            .inspect(|_| self.state.readable.signal())
+            .inspect(|()| self.state.readable.signal())
             .map_err(|error| match error {
                 Error::QueueFull => TrySendError::Full(item),
                 other => TrySendError::Backend(item, other),
