@@ -10,16 +10,9 @@
 //! producer/consumer/UI flow as the C, C++, Rust, and heap-mode Zig
 //! examples.
 //!
-//!   - File-scope `var x: T = undefined;` declarations reserve BSS
-//!     space — the wrapper struct in zero-heap mode embeds the kernel
-//!     storage AND (for Thread/Workqueue) the thread stack inline as
-//!     struct fields.
-//!   - Two-phase init: `try x.init(...);` fills in `&self.storage` /
-//!     `&self.stack` and calls `ove_*_init` against those addresses.
-//!     The wrappers are pinned for the rest of their lifetime; the
-//!     binding's debug-mode `Tracker` panics on any move after init().
-//!   - `Type.create()` is not even declared in this build — there are
-//!     no `_create()` / `_destroy()` symbols linked anywhere.
+//! `create` and `spawn` return wrappers that own their allocations.
+//! This app supplies a fixed buffer for the queue, timer and thread
+//! backing, including the thread stacks.
 //!
 //! LVGL specifics: LVGL allocates from a fixed BSS pool that never
 //! expands (its built-in TLSF pool of the board's LV_MEM_SIZE; on Zephyr,
@@ -76,9 +69,7 @@ const app_title = switch (ove.target.current_rtos) {
 };
 
 // ---------------------------------------------------------------------------
-// Shared state — wrappers embed kernel storage and (for Thread) the
-// stack as struct fields.  Each `var x: T = undefined;` reserves the
-// full sizeof(T) in BSS; init() populates the bytes in place.
+// File-scope owners live as long as the workers and timer.
 // ---------------------------------------------------------------------------
 
 var queue: Queue(u32, 8) = undefined;
@@ -179,8 +170,6 @@ fn producerEntry() void {
     while (true) {
         count += 1;
 
-        // In zero-heap mode the wrapper is pinned; methods take *Self,
-        // so we call directly on the file-scope `queue` variable.
         queue.sendFor(&count, .millis(1000)) catch |e| {
             switch (e) {
                 error.Timeout => std.log.warn("Producer: send timeout", .{}),
@@ -209,7 +198,7 @@ fn consumerEntry() void {
 }
 
 // ---------------------------------------------------------------------------
-// App entry — zero-heap uses two-phase init against caller-owned storage.
+// App entry
 // ---------------------------------------------------------------------------
 
 fn appMain() void {

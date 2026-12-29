@@ -60,7 +60,7 @@
 //! | `infer` | TFLite Micro inference (per-mode `Model`) |
 //! | `pm` | Power management (states, wake sources, policy/notify handlers) |
 //! | `lvgl` | LVGL UI toolkit bindings |
-//! | `containers`, `static_cell`, `allocators`, `target` | Utility containers and runtime helpers |
+//! | `containers`, `allocators`, `target` | Utility containers and runtime helpers |
 //!
 //! ## Known gaps
 //!
@@ -316,9 +316,6 @@ pub const i2c = @import("i2c.zig");
 
 /// Power management framework: sleep states, wake sources, power domains.
 pub const pm = @import("pm.zig");
-
-/// Init-once cell for zero-heap static allocation patterns.
-pub const StaticCell = @import("static_cell.zig").StaticCell;
 
 /// General-purpose, fixed-capacity containers (Vec, String) and a stdlib
 /// allocator helper (`fixedBufferAlloc`).  Use these for heap-free

@@ -52,6 +52,23 @@ enclosing type implements `Unpin`. Preserve pinning when using `InitMut::get_mut
 
 ---
 
+## Zig static storage
+
+Zig no longer exports `ove.StaticCell(T)`. Use a file-scope `var owner: T = undefined;`
+when startup initializes the owner before any access. Use `var owner: ?T = null;`
+to represent an empty slot, or an array of optional owners for independent
+instances. Serialize initialization, reject duplicate initialization explicitly
+and synchronize access if workers can run during startup.
+
+In either heap mode, choose the allocator for each `Queue.create` or
+`Thread.spawn` call.
+For static backing, supply a `std.heap.FixedBufferAllocator` over your own
+buffer. Keep the allocator state and backing at stable addresses until all
+users have stopped and each owner has been released once. Borrow owners by
+pointer to avoid copying them.
+
+---
+
 ## Timeouts
 
 Relative synchronization and IPC waits use the native engine budget in C, C++,

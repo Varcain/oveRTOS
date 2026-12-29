@@ -6,13 +6,11 @@
 
 //! oveRTOS Zig Networking Example — zero-heap mode.
 //!
-//! Mirrors apps/zig/heap/example_net.  The zero-heap binding shape uses
-//! `pub fn init(self: *T) Error!void` two-phase init in place of heap-
-//! mode value-returning `create()`.  Threads, network interface, and
-//! HTTP/MQTT clients are all declared as `var x: T = undefined;` and
-//! initialised explicitly.  Protocol pools (lwIP heap, mbedTLS arena,
-//! MQTT rx/tx, HTTP response borrow buffer) live in BSS, sized at
-//! compile time.
+//! Mirrors apps/zig/heap/example_net. The network interface, sockets
+//! and HTTP/MQTT clients use in-place `init`. The network thread uses
+//! `spawn` with a fixed buffer allocator. Protocol pools (lwIP heap,
+//! mbedTLS arena, MQTT rx/tx, HTTP response borrow buffer) live in BSS,
+//! sized at compile time.
 
 const std = @import("std");
 const ove = @import("ove");
@@ -34,16 +32,10 @@ const Address = ove.Address;
 var pass_count: u32 = 0;
 var fail_count: u32 = 0;
 
-// File-scope thread (zero-heap embeds storage + stack inline).
-//
-// 16 KiB rather than the 8 KiB used by the C variant: Zig adds a bit
-// per frame (Tracker.assertSame on every method, error-union return
-// slots), and the lwIP TCP recv path is 14 frames deep with the
-// 512-byte `buf` in testTcp on top. With an 8 KiB array the stack
-// pointer walks off the bottom during sock.recv and trashes BSS that
-// follows the thread struct — most notably the FreeRTOS list at the
-// head of the lwIP sys_arch mbox pool, which corrupts an
-// xEventListItem into a self-loop that hangs the next vListInsert.
+// File-scope thread owner. The arena must fit the stack, kernel storage
+// and alignment padding. The deep lwIP TCP receive path previously
+// overflowed an 8 KiB stack in sock.recv and corrupted the FreeRTOS
+// mailbox list, so this worker requests 16 KiB.
 var net_thread: ove.Thread(16384) = undefined;
 
 fn testCase(name: []const u8) void {

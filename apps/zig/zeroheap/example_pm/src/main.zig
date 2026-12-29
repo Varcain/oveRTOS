@@ -6,11 +6,8 @@
 
 //! oveRTOS Zig Power Management Example — zero-heap mode.
 //!
-//! Threads use file-scope `var x: Thread(N) = undefined;` declarations
-//! followed by two-phase `try x.init(...)`.  In zero-heap mode the
-//! Thread wrapper embeds the kernel storage and stack inline as struct
-//! members; init() populates them in place against the file-scope
-//! address.
+//! `spawn` allocates each thread's stack and kernel storage from the
+//! fixed buffer. The returned thread owners live at file scope.
 
 const std = @import("std");
 const ove = @import("ove");

@@ -133,15 +133,15 @@ comptime { ove.exportMain(appMain); }
 
 ## Zero-heap variant — same call sites, FBA allocator
 
-The zero-heap version of this app lives at `apps/zig/zeroheap/example/src/main.zig`. Every `create(allocator)` call is identical to heap mode; only the allocator changes:
+The zero-heap example in `apps/zig/zeroheap/example/src/main.zig` uses the same
+`create` and `spawn` calls as the heap build. The file-scope wrappers own
+allocations from a shared 64 KiB buffer. Size the buffer for your target's
+kernel storage, queue data, thread stacks and alignment padding.
 
 ```zig
-// Static-backed BSS arena routes every byte to caller-owned memory.
-var arena_bytes: [4096]u8 = undefined;
+var arena_bytes: [64 * 1024]u8 = undefined;
 var fba: std.heap.FixedBufferAllocator = undefined;
 
-// Wrappers as `undefined` storage at file scope (movable in heap mode,
-// pinned by the debug tracker in zero-heap).
 var queue: ove.Queue(u32, 8) = undefined;
 var producer_th: ove.Thread(4096) = undefined;
 
