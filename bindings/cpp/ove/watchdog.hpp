@@ -28,7 +28,9 @@ namespace ove
  *
  * The watchdog resets the system if `feed()` is not called within the
  * configured timeout.  Use `start()` to arm the watchdog after construction.
- * The destructor stops and releases the underlying kernel resource.
+ * Destruction or move assignment can release a handle while the device
+ * stays armed. To disarm it, check that `stop()` succeeds first. If it
+ * fails, keep the object and continue feeding the watchdog to avoid a reset.
  *
  * @note Not copyable.  Move-only when heap allocation is enabled.
  */
@@ -64,7 +66,7 @@ class Watchdog
 	}
 
 	/**
-	 * @brief Destroys the watchdog, stopping it and releasing the kernel resource.
+	 * @brief Releases the handle. The watchdog may remain armed.
 	 */
 	~Watchdog() noexcept
 	{

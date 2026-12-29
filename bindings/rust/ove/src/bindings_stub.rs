@@ -3050,7 +3050,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Initialise a watchdog timer using caller-provided static storage.\n\n Configures the watchdog with a timeout of @p timeout_ms milliseconds.\n The watchdog does not start counting until @ref ove_watchdog_start is\n called. The caller must ensure @p storage remains valid for the watchdog's\n lifetime.\n\n @param[out] wdt         Receives the initialised watchdog handle.\n @param[in]  storage     Pointer to statically-allocated watchdog storage.\n @param[in]  timeout_ms  Watchdog timeout period in milliseconds.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Initialise a watchdog timer using caller-provided static storage.\n\n Configures the watchdog with a timeout of @p timeout_ms milliseconds.\n Use @ref ove_watchdog_start to arm the watchdog. Reserve @p storage\n exclusively for this handle until @ref ove_watchdog_deinit returns.\n\n @param[out] wdt         Receives the initialised watchdog handle.\n @param[in]  storage     Pointer to statically-allocated watchdog storage.\n @param[in]  timeout_ms  Watchdog timeout period in milliseconds.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_init(
         wdt: *mut ove_watchdog_t,
         storage: *mut ove_watchdog_storage_t,
@@ -3058,14 +3058,14 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Deinitialise a statically-allocated watchdog timer.\n\n Stops the watchdog if running and releases all associated RTOS resources.\n The backing storage memory is not freed.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_init.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Deinitialise a statically-allocated watchdog timer.\n\n The caller may reuse the storage after return. The device may remain\n armed. To disarm it, call @ref ove_watchdog_stop and check for success\n before releasing the handle.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_init.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_deinit(wdt: ove_watchdog_t);
 }
 unsafe extern "C" {
     pub fn ove_watchdog_create(wdt: *mut ove_watchdog_t, timeout_ms: u32) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Destroy a heap-allocated watchdog timer.\n\n Stops the watchdog if running and frees all resources. Must only be called\n on handles obtained from @ref ove_watchdog_create.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_create.\n @note Requires @c CONFIG_OVE_WATCHDOG and @c OVE_HEAP_WATCHDOG."]
+    #[doc = " @brief Destroy a heap-allocated watchdog timer.\n\n Frees the handle. The device may remain armed. To disarm it, call\n @ref ove_watchdog_stop and check for success before freeing the handle.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_create.\n @note Requires @c CONFIG_OVE_WATCHDOG and @c OVE_HEAP_WATCHDOG."]
     pub fn ove_watchdog_destroy(wdt: ove_watchdog_t);
 }
 unsafe extern "C" {
@@ -3073,7 +3073,7 @@ unsafe extern "C" {
     pub fn ove_watchdog_start(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Stop (disarm) the watchdog timer.\n\n Halts the countdown. The watchdog will not reset the system while stopped.\n Call @ref ove_watchdog_start to re-arm.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Stop (disarm) the watchdog timer.\n\n If stopping fails or is unsupported, keep the handle and continue\n feeding the running watchdog to avoid a reset. Restart support depends\n on the device and driver.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_stop(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

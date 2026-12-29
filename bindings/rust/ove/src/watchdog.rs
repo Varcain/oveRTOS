@@ -26,6 +26,10 @@ use crate::error::{Error, Result};
 // `// SAFETY:` comment.
 
 /// RAII watchdog timer.
+///
+/// Dropping the handle may leave the device armed. Keep the handle alive
+/// and continue feeding the running watchdog to avoid a reset. The driver
+/// may reject a later attempt to initialise the device.
 pub struct Watchdog {
     handle: bindings::ove_watchdog_t,
 }

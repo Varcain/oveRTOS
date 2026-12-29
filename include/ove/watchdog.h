@@ -44,9 +44,8 @@ extern "C" {
  * @brief Initialise a watchdog timer using caller-provided static storage.
  *
  * Configures the watchdog with a timeout of @p timeout_ms milliseconds.
- * The watchdog does not start counting until @ref ove_watchdog_start is
- * called. The caller must ensure @p storage remains valid for the watchdog's
- * lifetime.
+ * Use @ref ove_watchdog_start to arm the watchdog. Reserve @p storage
+ * exclusively for this handle until @ref ove_watchdog_deinit returns.
  *
  * @param[out] wdt         Receives the initialised watchdog handle.
  * @param[in]  storage     Pointer to statically-allocated watchdog storage.
@@ -60,8 +59,9 @@ OVE_NODISCARD int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t 
 /**
  * @brief Deinitialise a statically-allocated watchdog timer.
  *
- * Stops the watchdog if running and releases all associated RTOS resources.
- * The backing storage memory is not freed.
+ * The caller may reuse the storage after return. The device may remain
+ * armed. To disarm it, call @ref ove_watchdog_stop and check for success
+ * before releasing the handle.
  *
  * @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_init.
  * @note Requires @c CONFIG_OVE_WATCHDOG.
@@ -72,8 +72,8 @@ void ove_watchdog_deinit(ove_watchdog_t wdt);
  * @brief Allocate and initialise a heap-backed watchdog timer.
  *
  * Configures the watchdog with a timeout of @p timeout_ms milliseconds.
- * The watchdog does not start counting until @ref ove_watchdog_start is
- * called. The returned handle must be freed with @ref ove_watchdog_destroy.
+ * Use @ref ove_watchdog_start to arm the watchdog. Free the returned
+ * handle with @ref ove_watchdog_destroy.
  *
  * @param[out] wdt         Receives the created watchdog handle.
  * @param[in]  timeout_ms  Watchdog timeout period in milliseconds.
@@ -86,8 +86,8 @@ OVE_NODISCARD int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms);
 /**
  * @brief Destroy a heap-allocated watchdog timer.
  *
- * Stops the watchdog if running and frees all resources. Must only be called
- * on handles obtained from @ref ove_watchdog_create.
+ * Frees the handle. The device may remain armed. To disarm it, call
+ * @ref ove_watchdog_stop and check for success before freeing the handle.
  *
  * @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_create.
  * @note Requires @c CONFIG_OVE_WATCHDOG and @c OVE_HEAP_WATCHDOG.
@@ -110,8 +110,9 @@ OVE_NODISCARD int ove_watchdog_start(ove_watchdog_t wdt);
 /**
  * @brief Stop (disarm) the watchdog timer.
  *
- * Halts the countdown. The watchdog will not reset the system while stopped.
- * Call @ref ove_watchdog_start to re-arm.
+ * If stopping fails or is unsupported, keep the handle and continue
+ * feeding the running watchdog to avoid a reset. Restart support depends
+ * on the device and driver.
  *
  * @param[in] wdt  Watchdog handle.
  * @return OVE_OK on success, negative error code on failure.

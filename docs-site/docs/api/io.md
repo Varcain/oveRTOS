@@ -117,34 +117,42 @@ struct ove_board_desc {
 
 ## Watchdog
 
-The watchdog subsystem (`ove/watchdog.h`) provides a portable interface for arming, servicing, and disarming a hardware or software watchdog timer. If the watchdog is not fed within the configured timeout after being started, the system resets.
+Use `ove/watchdog.h` to arm and feed a hardware or software watchdog.
+If the countdown expires, the backend can reset the system.
 
 ### Watchdog Lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> IDLE: create() / init()
-    IDLE --> RUNNING: start()
+    [*] --> READY: create() / init()
+    READY --> RUNNING: start() succeeds
     RUNNING --> RUNNING: feed() resets countdown
-    RUNNING --> IDLE: stop()
-    RUNNING --> [*]: timeout expires, system RESET
-    IDLE --> [*]: destroy() / deinit()
+    RUNNING --> STOPPED: stop() succeeds
+    STOPPED --> [*]: destroy() / deinit()
+    READY --> [*]: destroy() / deinit()
 ```
 
-1. **IDLE** -- The watchdog is configured but not counting. Safe to remain in this state indefinitely.
-2. **RUNNING** -- Countdown active. Call `feed()` periodically at intervals shorter than `timeout_ms` or the system will reset.
-3. **RESET** -- The system resets if the watchdog expires while RUNNING. This is a terminal event; there is no recovery path.
+**Releasing the handle can leave the watchdog armed.** To disarm it, call
+`ove_watchdog_stop()` and check for `OVE_OK` before cleanup. If stopping fails,
+keep the handle and continue feeding the running watchdog to avoid a reset.
+For example, `ove_watchdog_stop()` returns `OVE_ERR_NOT_SUPPORTED` for the
+STM32 IWDG on FreeRTOS and the STM32F746 Discovery IWDG on NuttX.
+
+You can reuse caller storage after `ove_watchdog_deinit()` returns. The
+driver may still reject a new configuration or a restart. The Zephyr
+backend installs a timeout during initialisation and makes no attempt
+to remove it during deinit.
 
 ### Watchdog API
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `ove_watchdog_init` | `(wdt, storage, timeout_ms) → int` | Initialise using caller-supplied static storage |
-| `ove_watchdog_deinit` | `(wdt) → void` | Stop and release resources; storage is not freed |
-| `ove_watchdog_create` | `(wdt, timeout_ms) → int` | Allocate and initialise from heap (or static in zero-heap mode) |
-| `ove_watchdog_destroy` | `(wdt) → void` | Stop and free a heap-allocated watchdog |
+| `ove_watchdog_deinit` | `(wdt) → void` | Release the handle so the caller can reuse its storage |
+| `ove_watchdog_create` | `(wdt, timeout_ms) → int` | Allocate and initialise a handle in heap mode |
+| `ove_watchdog_destroy` | `(wdt) → void` | Free a heap-allocated handle |
 | `ove_watchdog_start` | `(wdt) → int` | Arm the watchdog; begin countdown |
-| `ove_watchdog_stop` | `(wdt) → int` | Disarm the watchdog; halt countdown without reset |
+| `ove_watchdog_stop` | `(wdt) → int` | Disarm the watchdog if supported |
 | `ove_watchdog_feed` | `(wdt) → int` | Reset the countdown to `timeout_ms`; must be called periodically |
 
 ### Example: Feeding the Watchdog from a Heartbeat Thread

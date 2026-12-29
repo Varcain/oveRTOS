@@ -20,13 +20,15 @@ const pin = @import("pin.zig");
 
 /// Hardware watchdog timer.
 ///
+/// `deinit()` releases the handle and may leave the device armed. To disarm
+/// it, check that `stop()` succeeds first. If it fails, keep the handle and
+/// continue feeding the watchdog to avoid a reset.
+///
 /// Heap mode (value-returning create):
 ///
 /// ```zig
 /// var wd = try ove.Watchdog.create(5000);
 /// defer wd.deinit();
-/// try wd.start();
-/// // periodically: try wd.feed();
 /// ```
 ///
 /// Zero-heap mode (two-phase init):
