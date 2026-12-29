@@ -13,21 +13,100 @@
 use crate::bindings;
 use crate::error::{Error, Result};
 
-// SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
-// calls below): any handle passed to the C API is non-null and refers to a
-// live RTOS object — wrapper constructors establish validity via
-// `Error::from_code`, and `Drop` (or an explicit `deinit`) is the only place
-// a handle is released. Pointer and slice arguments reference caller-owned
-// memory valid for the duration of the call; the C side copies whatever it
-// retains and does not alias them past return (verified against the
-// signatures in `include/ove/*.h`). Blocks that deviate — `transmute`, raw
-// pointer casts from user data, slice reconstruction via `from_raw_parts`,
-// or storing a callback across the FFI boundary — carry their own
-// `// SAFETY:` comment.
+#[cfg(zero_heap)]
+use core::{
+    cell::UnsafeCell,
+    mem::MaybeUninit,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+// Cover Zephyr's kernel stack guard and alignment on supported ARM boards.
+// The struct's tail padding rounds up non-aligned sizes.
+#[cfg(zero_heap)]
+#[repr(C)]
+#[cfg_attr(rtos_zephyr, repr(align(128)))]
+#[cfg_attr(not(rtos_zephyr), repr(align(8)))]
+struct Stack<const N: usize> {
+    bytes: [u8; N],
+    #[cfg(rtos_zephyr)]
+    reserve: [u8; 128],
+}
+
+/// Static backing for one queue and its worker stack of `N` bytes.
+/// Choose at least 512 bytes and allow for the deepest handler call.
+#[cfg(zero_heap)]
+pub struct WorkqueueStorage<const N: usize> {
+    claimed: AtomicBool,
+    queue: UnsafeCell<MaybeUninit<bindings::ove_workqueue_storage_t>>,
+    stack: UnsafeCell<MaybeUninit<Stack<N>>>,
+}
+
+// SAFETY: Only the claim holder can access either cell, including through C.
+#[cfg(zero_heap)]
+unsafe impl<const N: usize> Sync for WorkqueueStorage<N> {}
+
+#[cfg(zero_heap)]
+impl<const N: usize> Default for WorkqueueStorage<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(zero_heap)]
+impl<const N: usize> WorkqueueStorage<N> {
+    /// Reserve an empty slot for a static or an element of a static array.
+    pub const fn new() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+            queue: UnsafeCell::new(MaybeUninit::zeroed()),
+            stack: UnsafeCell::new(MaybeUninit::zeroed()),
+        }
+    }
+
+    /// Start a worker. Returns [`Error::Busy`] until the last owner has
+    /// successfully closed the queue. Failed initialization frees the slot.
+    pub fn create(
+        &'static self,
+        name: &'static core::ffi::CStr,
+        priority: crate::Priority,
+    ) -> Result<Workqueue> {
+        if self.claimed.swap(true, Ordering::Acquire) {
+            return Err(Error::Busy);
+        }
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: Both cells have stable addresses and stay claimed until
+        // native initialization fails or checked shutdown completes.
+        let rc = unsafe {
+            bindings::ove_workqueue_init(
+                &mut handle,
+                self.queue.get().cast(),
+                name.as_ptr(),
+                priority.raw(),
+                N,
+                self.stack.get().cast(),
+            )
+        };
+        if let Err(err) = Error::from_code(rc) {
+            self.claimed.store(false, Ordering::Release);
+            return Err(err);
+        }
+        Ok(Workqueue {
+            handle,
+            claimed: &self.claimed,
+        })
+    }
+}
 
 /// A workqueue that executes deferred work items on a dedicated thread.
+///
+/// Release all submitted items before closing or dropping their queue.
+/// Use [`Self::close`] to handle refusal. Forgetting the queue or dropping it
+/// when shutdown is refused retains the backing permanently.
+#[derive(Debug)]
 pub struct Workqueue {
     handle: bindings::ove_workqueue_t,
+    #[cfg(zero_heap)]
+    claimed: &'static AtomicBool,
 }
 
 impl Workqueue {
@@ -52,45 +131,51 @@ impl Workqueue {
         Ok(Self { handle })
     }
 
-    /// Create from caller-provided static storage and stack.
-    /// `stack_size` must be at least 512 bytes. Size it for the worker.
-    ///
-    /// # Safety
-    /// - `storage` must outlive the `Workqueue` and not be shared.
-    /// - `stack` must be aligned to at least 8 bytes, provide at least
-    ///   `stack_size` bytes and outlive the `Workqueue`.
-    #[cfg(zero_heap)]
-    pub unsafe fn from_static(
-        storage: *mut bindings::ove_workqueue_storage_t,
-        name: &'static core::ffi::CStr,
-        priority: crate::Priority,
-        stack_size: usize,
-        stack: *mut core::ffi::c_void,
-    ) -> Result<Self> {
-        let mut handle: bindings::ove_workqueue_t = core::ptr::null_mut();
-        let rc = unsafe {
-            bindings::ove_workqueue_init(
-                &mut handle,
-                storage,
-                name.as_ptr(),
-                priority.raw(),
-                stack_size,
-                stack,
-            )
-        };
+    /// Stop the worker from another thread that can block, after releasing
+    /// all work items. Retry on [`Error::Busy`]. Repeated close succeeds.
+    pub fn close(&mut self) -> Result<()> {
+        if self.handle.is_null() {
+            return Ok(());
+        }
+        // SAFETY: Exclusive access excludes simultaneous use via this owner.
+        // On refusal the native handle and its backing remain live.
+        #[cfg(not(zero_heap))]
+        let rc = unsafe { bindings::ove_workqueue_destroy_checked(self.handle) };
+        #[cfg(zero_heap)]
+        let rc = unsafe { bindings::ove_workqueue_deinit_checked(self.handle) };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        self.handle = core::ptr::null_mut();
+        #[cfg(zero_heap)]
+        self.claimed.store(false, Ordering::Release);
+        Ok(())
     }
 
-    /// Return the underlying `ove_workqueue_t` handle for advanced
-    /// FFI interop.  Normal app code should pass the [`Workqueue`]
-    /// itself to [`Work::submit`] / [`Work::submit_delayed`].
+    /// Borrow the native handle for FFI. Returns null after successful close.
     pub fn handle(&self) -> bindings::ove_workqueue_t {
         self.handle
     }
+
+    fn live_handle(&self) -> Result<bindings::ove_workqueue_t> {
+        if self.handle.is_null() {
+            Err(Error::BadHandle)
+        } else {
+            Ok(self.handle)
+        }
+    }
 }
 
-crate::ove_handle_impl!(Workqueue, ove_workqueue_destroy, ove_workqueue_deinit);
+impl Drop for Workqueue {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+// SAFETY: Ownership can move between threads. The backing never moves,
+// and native shutdown checks whether the calling context can wait.
+unsafe impl Send for Workqueue {}
+// SAFETY: Native queue submission supports multiple producers. Shutdown
+// requires exclusive access and cannot overlap a shared borrow.
+unsafe impl Sync for Workqueue {}
 
 /// A work item that can be submitted to a [`Workqueue`].
 pub struct Work {
@@ -137,7 +222,7 @@ impl Work {
     /// # Errors
     /// Returns an error if the workqueue is shutting down or the item is already pending.
     pub fn submit(&self, wq: &Workqueue) -> Result<()> {
-        let rc = unsafe { bindings::ove_work_submit(wq.handle(), self.handle) };
+        let rc = unsafe { bindings::ove_work_submit(wq.live_handle()?, self.handle) };
         Error::from_code(rc)
     }
 
@@ -150,7 +235,7 @@ impl Work {
     /// workqueue is stopping; [`Error::QueueFull`] if the queue has no room
     /// (Zephyr's cannot fill).
     pub fn submit_from_isr(&self, wq: &Workqueue) -> Result<()> {
-        let rc = unsafe { bindings::ove_work_submit_from_isr(wq.handle(), self.handle) };
+        let rc = unsafe { bindings::ove_work_submit_from_isr(wq.live_handle()?, self.handle) };
         Error::from_code(rc)
     }
 
@@ -164,7 +249,8 @@ impl Work {
     /// # Errors
     /// Returns an error if the workqueue is shutting down or the item is already pending.
     pub fn submit_delayed(&self, wq: &Workqueue, delay_ms: u32) -> Result<()> {
-        let rc = unsafe { bindings::ove_work_submit_delayed(wq.handle(), self.handle, delay_ms) };
+        let rc =
+            unsafe { bindings::ove_work_submit_delayed(wq.live_handle()?, self.handle, delay_ms) };
         Error::from_code(rc)
     }
 

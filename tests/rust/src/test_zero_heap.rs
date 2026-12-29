@@ -17,8 +17,8 @@ use crate::framework::run_suite;
 use crate::test_entry;
 use ove::{
     CondVar, CondVarStorage, Error, Event, EventGroup, EventGroupStorage, EventStorage, Mutex,
-    MutexStorage, Queue, QueueStorage, RecursiveMutex, RecursiveMutexStorage, Semaphore,
-    SemaphoreStorage, Stream, StreamStorage, Timer, TimerStorage,
+    MutexStorage, Priority, Queue, QueueStorage, RecursiveMutex, RecursiveMutexStorage, Semaphore,
+    SemaphoreStorage, Stream, StreamStorage, Timer, TimerStorage, WorkqueueStorage,
 };
 
 fn test_mutex_static() {
@@ -113,6 +113,32 @@ fn test_timer_static() {
     t2.stop().unwrap();
 }
 
+fn test_workqueue_static() {
+    static SLOTS: [WorkqueueStorage<4096>; 2] = [WorkqueueStorage::new(), WorkqueueStorage::new()];
+    let create = || SLOTS[0].create(c"first", Priority::Normal);
+    let mut first = create().unwrap();
+    let second = SLOTS[1].create(c"second", Priority::Normal).unwrap();
+    assert_ne!(first.handle(), second.handle());
+    assert!(matches!(create(), Err(Error::Busy)));
+    first.close().unwrap();
+    let next = create().unwrap();
+    first.close().unwrap();
+    drop(first);
+    assert!(matches!(create(), Err(Error::Busy)));
+    drop(next);
+    create().unwrap();
+}
+
+fn test_workqueue_macro() {
+    let create = || ove::workqueue!(c"first", Priority::Normal, 4096);
+    let first = create().unwrap();
+    assert!(matches!(create(), Err(Error::Busy)));
+    let second = ove::workqueue!(c"second", Priority::Normal, 4096).unwrap();
+    assert_ne!(first.handle(), second.handle());
+    drop(first);
+    create().unwrap();
+}
+
 pub fn run() -> (usize, usize) {
     run_suite(
         "ZeroHeapStatic",
@@ -126,6 +152,8 @@ pub fn run() -> (usize, usize) {
             test_entry!(test_queue_static),
             test_entry!(test_stream_static),
             test_entry!(test_timer_static),
+            test_entry!(test_workqueue_static),
+            test_entry!(test_workqueue_macro),
         ],
     )
 }

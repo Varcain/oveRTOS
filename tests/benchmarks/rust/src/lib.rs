@@ -920,12 +920,12 @@ fn workqueue_is_enabled() -> bool {
 
 #[cfg(not(zero_heap))]
 fn wq_create_destroy_run() {
-    let _wq = ove::workqueue!(c"bench_wq", Priority::Normal, 2048);
+    let _wq = ove::workqueue!(c"bench_wq", Priority::Normal, 2048).unwrap();
 }
 
 fn wq_submit_setup() {
     WQ_WORK_SEM.init(ove::semaphore!(0, 1));
-    WQ_BENCH.init(ove::workqueue!(c"bench_wq", Priority::Normal, 2048));
+    WQ_BENCH.init(ove::workqueue!(c"bench_wq", Priority::Normal, 2048).unwrap());
     WQ_WORK.init(ove::work!(ove::work_handler!(wq_work_handler)));
 }
 
@@ -952,7 +952,7 @@ fn wq_submit_teardown() {
 #[cfg(not(zero_heap))]
 fn wq_memory_run() {
     WQ_MEM
-        .try_init(ove::workqueue!(c"bench_wq", Priority::Normal, 2048))
+        .try_init(ove::workqueue!(c"bench_wq", Priority::Normal, 2048).unwrap())
         .ok();
 }
 #[cfg(not(zero_heap))]

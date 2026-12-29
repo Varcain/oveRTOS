@@ -595,6 +595,29 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 | Already pending or running | `Error::Busy` | `Error::Busy` | `error.Busy` |
 | No room (interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
 
+Rust's `ove::workqueue!(c"worker", Priority::Normal, 4096)` returns
+`Result<Workqueue>` in both modes. Use `?` to propagate errors. In heap mode
+each call uses `Workqueue::new`. In zero-heap mode each macro expansion
+owns one static slot. A second call at the same site returns `Error::Busy`
+while the queue is live. For multiple queues at one site, replace raw
+`Workqueue::from_static` calls with a typed array.
+
+```rust
+use ove::{Priority, WorkqueueStorage};
+
+static SLOTS: [WorkqueueStorage<4096>; 2] =
+    [WorkqueueStorage::new(), WorkqueueStorage::new()];
+let mut first = SLOTS[0].create(c"first", Priority::Normal)?;
+let second = SLOTS[1].create(c"second", Priority::Normal)?;
+first.close()?;
+```
+
+Each slot reserves the queue and worker stack together. Failed creation
+releases both. After releasing all items, call `queue.close()` from another
+thread that can block. Retry on `Error::Busy`. Only successful shutdown
+allows reuse. Forgetting a live owner or a refused close during `Drop` retains
+the allocation or static slot permanently.
+
 **Contract notes**
 
 - The interrupt submit never waits; the handler still runs on the queue's
