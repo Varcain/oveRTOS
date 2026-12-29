@@ -853,11 +853,12 @@ this borrow. C++ and Zig callers must enforce it themselves.
   In both modes the allocator supplies stable native session storage and
   must outlive the session. mbedTLS still uses its heap or configured pool.
 
-In all three bindings `close()` attempts to send `close_notify` and releases
-TLS resources. Rust drop, C++ destruction and Zig `deinit()` release them
-silently. If TLS I/O fails or a nonempty send makes no progress, use silent
-cleanup and skip all further TLS I/O, including `close()`. Close TCP separately
-after TLS cleanup.
+In all three bindings `close()` normally attempts to send `close_notify`
+before releasing TLS resources. After a fatal TLS error, peer shutdown or
+a nonempty send that makes no progress, further valid sends and receives
+return `NetClosed` until cleanup and `close()` releases resources silently.
+Rust drop, C++ destruction and Zig `deinit()` always release them silently.
+Close TCP separately after TLS cleanup.
 
 ## HTTP clients
 

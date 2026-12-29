@@ -337,9 +337,11 @@ void tls_get(ove_socket_t sock, const unsigned char *ca, size_t ca_len)
 }
 ```
 
-`ove_tls_close` only attempts to send `close_notify`. If TLS I/O fails or a
-nonempty send makes no progress, skip `ove_tls_close` and clean up without
-further TLS I/O. Always pair successful
+`ove_tls_close` attempts to send `close_notify` and ends TLS I/O. A fatal
+TLS error, peer shutdown or a nonempty send that makes no progress also
+ends I/O. Once I/O ends, further valid sends and receives return
+`OVE_ERR_NET_CLOSED` and `ove_tls_close` sends no alert. The session still
+holds the socket. Always pair successful
 `ove_tls_init` with `ove_tls_deinit` or `ove_tls_create` with `ove_tls_destroy`.
 The caller closes TCP separately after cleanup. See
 [TLS sessions in C++, Rust and Zig](../internals/binding-semantics.md#tls-sessions).
