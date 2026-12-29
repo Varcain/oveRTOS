@@ -112,15 +112,19 @@ lv::Label::create(scr)
 
 ## Entry point
 
+The zero-heap example uses a local static so the graphics thread starts
+after the UI guard releases the lock.
+
 ```cpp
 OVE_MAIN()
 {
     OVE_LOG_INF("C++ example: init");
 
-    /* Objects are auto-created at file scope via constructors.
-     * Just init LVGL and start the scheduler. */
-    ove::lvgl::init();
+    if (lv::init() != OVE_OK)
+        return;
     { lv::LvglGuard g; create_ui(); }
+
+    static ove::Thread<4096> gfx_thread(graphics_thread, OVE_PRIO_HIGH, "graphics");
 
     if (auto r = ui_timer.start(); !r) {
         OVE_LOG_ERR("UI timer start failed: %d", static_cast<int>(r.error()));
@@ -145,7 +149,7 @@ No manual `_create()` / `_destroy()` — C++ constructors and destructors handle
 | `ove::Result<T>` | — | `std::expected<T, ove::Error>` for fallible ops |
 | `lv::LvglGuard` | `ove_lvgl_lock/unlock` | RAII LVGL locking |
 | `lv::Label::create()` | `lv_label_create` | Fluent widget builder |
-| `ove::run()` | `ove_run` | Start scheduler |
+| `ove::run()` | `ove_run` | Complete application startup and apply the heap policy |
 
 ## How to build
 

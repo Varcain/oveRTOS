@@ -43,7 +43,11 @@ Zero-heap variants live alongside under `apps/<lang>/zeroheap/example/`. Each br
 | `ove_thread_create` / `sleep_ms` | Thread lifecycle and rate-limiting |
 | `ove_lvgl_lock` / `unlock` / `handler` | Thread-safe LVGL access |
 | `OVE_LOG_INF` / `OVE_LOG_WRN` | Compile-time filtered logging |
-| `ove_run` | Start the RTOS scheduler |
+| `ove_run` | Complete application startup and apply the heap policy |
+
+On FreeRTOS, startup workers begin running at `ove_run()`. NuttX, Zephyr and
+the host test backend can run them as soon as they are created. All ports
+initialize LVGL and release the initial UI lock before launching graphics.
 
 ## How to build
 

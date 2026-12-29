@@ -23,7 +23,7 @@ ove_thread_create(&producer_thread_handle, "producer", producer_thread, NULL,
 
 ## Zero-heap mode — `OVE_*_DEFINE_STATIC()`
 
-`apps/c/zeroheap/example/src/app.c` declares the same objects at file scope. Each macro emits a `static ove_*_storage_t` plus a handle, and registers a constructor that calls `_init()` before `main()`:
+`OVE_*_DEFINE_STATIC` constructors initialize the queue, mutex, timer, producer and consumer before `ove_main`. For graphics, `OVE_THREAD_DEFINE` reserves storage and `ove_main` calls `OVE_THREAD_INIT_DEFINED` after UI setup.
 
 ```c
 OVE_QUEUE_DEFINE_STATIC(counter_queue, sizeof(uint32_t), 8);
@@ -102,29 +102,13 @@ static void ui_timer_cb(ove_timer_t timer, void *user_data)
 
 ## Entry point
 
-```c
-void ove_main(void)
-{
-    ove_queue_create(&counter_queue, sizeof(uint32_t), 8);
-    ove_mutex_create(&value_mutex);
+After creating the queue and mutex, the heap example calls `ove_lvgl_init()`.
+If initialization fails, it destroys the mutex and queue and returns.
+On success it builds the UI under the LVGL lock, releases the lock and
+creates the inactive UI timer. It then launches graphics, the producer
+and the consumer.
 
-    /* Create threads */
-    struct ove_thread_desc desc = {
-        .name = "producer", .entry = producer_thread,
-        .priority = OVE_PRIO_NORMAL,
-    };
-    ove_thread_create(&thread_handle, 4096, &desc);
-
-    /* ... consumer, graphics threads similarly ... */
-
-    ove_lvgl_init();
-    ove_lvgl_lock();
-    create_ui();
-    ove_lvgl_unlock();
-
-    ove_run();  /* starts the scheduler */
-}
-```
+Both modes start the timer after creating the workers and call `ove_run()`.
 
 ## Key APIs demonstrated
 
@@ -138,7 +122,7 @@ void ove_main(void)
 | `ove_thread_create` / `ove_thread_sleep_ms` | Thread lifecycle |
 | `OVE_LOG_INF` / `OVE_LOG_WRN` | Compile-time filtered logging |
 | `ove_lvgl_lock` / `ove_lvgl_unlock` | Safe multi-threaded LVGL access |
-| `ove_run` | Start the RTOS scheduler |
+| `ove_run` | Complete application startup and apply the heap policy |
 
 ## How to build
 

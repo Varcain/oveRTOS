@@ -34,6 +34,18 @@ fn app_main() {
     let queue: Arc<Queue<u32, 8>> = Arc::new(Queue::new().expect("queue"));
     let last_value: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
+    UI_TIMER.init(Timer::new(ui_timer_cb, 200, false).expect("timer"));
+    if lvgl::init().is_err() {
+        return;
+    }
+    {
+        let _g = lvgl::lock();
+        create_ui();
+    }
+    if UI_TIMER.start().is_err() {
+        return;
+    }
+
     let q = Arc::clone(&queue);
     let _producer = Thread::builder()
         .name(c"producer")
@@ -75,16 +87,7 @@ fn app_main() {
         })
         .expect("consumer spawn");
 
-    UI_TIMER.init(Timer::new(ui_timer_cb, 200, false).expect("timer"));
-    if lvgl::init().is_err() {
-        return;
-    }
-    {
-        let _g = lvgl::lock();
-        create_ui();
-    }
-    let _ = UI_TIMER.start();
-
+    // Start the graphics worker and detach all three workers.
     ove::run();
 }
 ```
@@ -205,7 +208,7 @@ handle.request_stop();
 | `Result<T, ove::Error>` | `int rc` | Typed errors; narrow per-op sets |
 | `core::time::Duration` | `uint64_t timeout_ns` | Typed timeouts |
 | `lvgl::init()` / `lvgl::lock()` | `ove_lvgl_init` | LVGL bring-up + cross-thread mutex |
-| `ove::run()` | `ove_run` | Start scheduler |
+| `ove::run()` | `ove_run` | Complete application startup and apply the heap policy |
 
 ## How to build
 

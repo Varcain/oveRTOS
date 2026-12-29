@@ -80,8 +80,14 @@ in heap mode and static storage in zero-heap mode.
 #[ove::main]
 fn app_main() {
     ove::log::try_init();
+    UI_TIMER.init(ove::timer!(ui_timer_cb, 100, false));
+    if lvgl::init().is_err() { return; }
+    {
+        let _guard = lvgl::lock();
+        create_ui();
+    }
+    if UI_TIMER.start().is_err() { return; }
     ove::thread!("graphics", graphics_entry, Priority::High, 16384).detach();
-    /* … create the UI, then */
     ove::run();
 }
 ```

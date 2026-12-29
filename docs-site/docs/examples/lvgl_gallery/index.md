@@ -46,7 +46,7 @@ The gallery's browser demos are not yet built for the docs site: [C++](demo:free
 
 - [C++](cpp.md) — `ove::lvgl::*` typed wrappers, fluent style builder
 - [Rust](rust.md) — safe wrappers and LVGL pool-backed widget storage
-- [Zig](zig.md) — comptime widget construction, `defer`-based teardown
+- [Zig](zig.md) — guarded UI setup and runtime page selection
 
 ## What to read it for
 

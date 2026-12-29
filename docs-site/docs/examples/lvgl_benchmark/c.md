@@ -63,7 +63,9 @@ static void next_scene_timer_cb(lv_timer_t *timer)
 
 ## Locking
 
-The benchmark builds and tears down widgets from the graphics thread, so it doesn't need explicit `ove_lvgl_lock()` calls. If your own benchmark variation builds widgets from another thread (a network response, a sensor sample), wrap the construction:
+After successful initialization, the benchmark builds the first scene under
+the LVGL lock and releases it before starting graphics. Later scenes run
+inside the locked handler. Other threads must also lock around widget changes.
 
 ```c
 ove_lvgl_lock();

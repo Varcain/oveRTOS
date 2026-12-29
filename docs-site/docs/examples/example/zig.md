@@ -91,6 +91,18 @@ fn appMain() void {
 
     queue = ove.Queue(u32, 8).create(app_allocator) catch return;
 
+    ove.lvgl.init() catch return;
+    {
+        const guard = ove.lvgl.lock();
+        defer guard.deinit();
+        createUi();
+    }
+    _ = ove.Thread(4096).spawn(
+        app_allocator,
+        .{ .name = "graphics", .priority = .high },
+        graphicsEntry, .{},
+    ) catch return;
+
     _ = ove.Thread(4096).spawn(
         app_allocator,
         .{ .name = "producer", .priority = .normal },
@@ -109,12 +121,6 @@ fn appMain() void {
         uiTimerCallback, .{},
     ) catch return;
 
-    ove.lvgl.init() catch return;
-    {
-        const guard = ove.lvgl.lock();
-        defer guard.deinit();
-        createUi();
-    }
     ui_timer.?.start() catch return;
 
     ove.run();
@@ -194,7 +200,7 @@ try std.fmt.format(w, "value = {d}\n", .{42});
 | `std.atomic.Value(u32)` | (lock-free) | Lock-free shared state |
 | `ove.thread.sleepMs(n)` | `ove_thread_sleep_ms(n)` | Sleep current thread |
 | `ove.lvgl.init()` | `ove_lvgl_init` | LVGL bring-up |
-| `ove.run()` | `ove_run` | Start scheduler |
+| `ove.run()` | `ove_run` | Complete application startup and apply the heap policy |
 | `ove.exportMain(fn)` | (entry-point shim) | Wire Zig fn as `ove_main` |
 
 ## How to build

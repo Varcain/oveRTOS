@@ -48,23 +48,14 @@ const pages = [_]Page{
 
 ## Entry point
 
-```zig
-fn appMain() void {
-    var guard = ove.lvgl.lock();
-    defer guard.deinit();
+`appMain` returns immediately if `lvgl.init()` fails. On success it calls
+`createUi()` inside a block guarded by `lvgl.lock()`. This builds the
+navigation bar and first page. When the block ends, `defer guard.deinit()`
+releases the lock before `GraphicsThread.spawn` can start the worker.
 
-    const screen = lvgl.Object.activeScreen();
-    var tabs = lvgl.TabView.new(screen, lvgl.Direction.top, 40);
-    inline for (pages) |p| {
-        const tab = tabs.addTab(p.name);
-        p.build(tab);
-    }
-}
-
-comptime { ove.exportMain(appMain); }
-```
-
-`inline for` unrolls the loop at comptime — each page builder is called directly, no function-pointer dispatch through the table. The table itself stays for readability.
+Next, `appMain` creates and starts the 100 ms periodic UI timer and calls
+`ove.run()`. Navigation calls `rebuildPage()`, which selects the current
+page at runtime and calls `pages[page].build(c)`.
 
 ## LVGL configuration
 

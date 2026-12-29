@@ -2,7 +2,7 @@
 
 Source: `apps/cpp/heap/lvgl_gallery/src/app.cpp` (both modes).
 
-The C++ port uses `ove::lvgl::*` typed wrappers for every widget and the fluent style builder for configuration. Page navigation is via `ove::lvgl::TileView`.
+The C++ port uses `ove::lvgl::*` typed wrappers for every widget and the fluent style builder for configuration. The top bar has previous and next buttons.
 
 ## Build
 
@@ -34,7 +34,6 @@ struct Page {
 };
 
 static const Page pages[] = {
-    { "Object",   build_object_page   },
     { "Label",    build_label_page    },
     { "Slider",   build_slider_page   },
     { "Switch",   build_switch_page   },
@@ -44,22 +43,24 @@ static const Page pages[] = {
 
 ## Top navigation
 
-A `TabView` (or `Window` on smaller displays) renders the page selector. The widget hierarchy is built once at startup:
+The gallery builds the navigation controls and the first page under the
+LVGL lock. The first page creates the counter state when observers are
+enabled. The zero-heap entry point starts graphics after the guard expires.
 
 ```cpp
-void ove_main() {
-    auto guard = ove::LvglGuard{};   /* RAII lock for the build */
-    auto tabs = ove::lvgl::TabView(lv_screen_active(), LV_DIR_TOP, 40);
-    for (const auto &p : pages) {
-        auto tab = tabs.add_tab(p.name);
-        p.build(tab);
+OVE_MAIN()
+{
+    if (ove_lvgl_init() != OVE_OK)
+        return;
+    {
+        lv::LvglGuard guard;
+        create_ui();
     }
-    /* guard releases here */
+    static ove::Thread<16384> gfx_thread(graphics_thread, nullptr,
+                                         OVE_PRIO_HIGH, "graphics");
     ove::run();
 }
 ```
-
-`ove::LvglGuard` is move-deleted so it stays scoped to the build window. After `ove::run()`, the graphics thread owns LVGL.
 
 ## Fluent styles
 
