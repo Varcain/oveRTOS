@@ -199,6 +199,15 @@ target_include_directories(contracts_posix_timer PRIVATE "${timer_dir}" "${OVE_R
 target_link_libraries(contracts_posix_timer PRIVATE pthread)
 instrument(contracts_posix_timer)
 set(cases_contracts_posix_timer controls self isr critical lock signal unlock join mutex cond)
+add_executable(contracts_posix_workqueue posix_workqueue.c)
+target_compile_definitions(contracts_posix_workqueue PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_WORKQUEUE=1
+    OVE_WORKQUEUE_BACKEND_SOURCE="${OVE_ROOT}/tests/host/posix/posix_workqueue.c"
+    OVE_COMMON_WORKQUEUE_SOURCE="${OVE_ROOT}/src/ove_workqueue.c")
+target_include_directories(contracts_posix_workqueue PRIVATE "${CMAKE_BINARY_DIR}" "${OVE_ROOT}/include"
+    "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
+target_link_libraries(contracts_posix_workqueue PRIVATE pthread)
+instrument(contracts_posix_workqueue)
+set(cases_contracts_posix_workqueue controls self lock signal unlock join mutex cond)
 add_executable(contracts_cpp_timer cpp_timer.cpp)
 target_include_directories(contracts_cpp_timer PRIVATE "${timer_dir}"
     "${OVE_ROOT}/include" "${OVE_ROOT}/bindings/cpp"
@@ -312,7 +321,7 @@ foreach(binary IN LISTS binaries)
     endif()
     foreach(case IN LISTS cases_${binary})
         add_test(NAME ${binary}.${case} COMMAND ${binary} ${case})
-        if(binary MATCHES "^contracts_.*_timer$")
+        if(binary MATCHES "^contracts_.*_(timer|workqueue)$")
             set_tests_properties(${binary}.${case} PROPERTIES TIMEOUT 5)
         endif()
     endforeach()

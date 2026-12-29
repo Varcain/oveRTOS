@@ -99,13 +99,15 @@ void ove_workqueue_deinit(ove_workqueue_t wqh)
 	if (!wq) {
 		return;
 	}
-	pthread_mutex_lock(&wq->lock);
+	/* Returning permits immediate storage reuse. Only a successful join
+	 * proves the worker has finished accessing the queue. */
+	if (pthread_equal(pthread_self(), wq->thread) || pthread_mutex_lock(&wq->lock) != 0)
+		__builtin_trap();
 	wq->running = 0;
-	pthread_cond_signal(&wq->cond);
-	pthread_mutex_unlock(&wq->lock);
-	pthread_join(wq->thread, NULL);
-	pthread_mutex_destroy(&wq->lock);
-	pthread_cond_destroy(&wq->cond);
+	if (pthread_cond_signal(&wq->cond) != 0 || pthread_mutex_unlock(&wq->lock) != 0 ||
+	    pthread_join(wq->thread, NULL) != 0 || pthread_mutex_destroy(&wq->lock) != 0 ||
+	    pthread_cond_destroy(&wq->cond) != 0)
+		__builtin_trap();
 }
 
 int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)
