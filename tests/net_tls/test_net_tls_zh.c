@@ -416,6 +416,7 @@ static void test_concurrent_sessions_share_the_pool(void **state)
 }
 
 #include "mqtt_lifecycle.h"
+#include "tls_guard.h"
 
 int main(int argc, char **argv)
 {
@@ -434,6 +435,7 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_pool_exhaustion_is_no_memory),
 		cmocka_unit_test(test_concurrent_sessions_share_the_pool),
 		cmocka_unit_test(test_mqtt_real_tls_reconnect_and_cleanup),
+		cmocka_unit_test(test_tls_terminal_io),
 	};
 	return cmocka_run_group_tests_name("net_tls_zh", tests, NULL, NULL);
 }

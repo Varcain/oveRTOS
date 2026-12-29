@@ -124,7 +124,9 @@ impl SessionStorage {
 }
 
 /// A connected TLS session. Drop frees resources without notifying the
-/// peer. Use [`Self::close`] to send a shutdown alert first.
+/// peer. Use [`Self::close`] to attempt a shutdown alert first. After a fatal
+/// TLS error or peer shutdown, I/O returns [`Error::NetClosed`] and close
+/// releases resources silently.
 ///
 /// ```compile_fail,E0505
 /// fn premature_drop(mut socket: ove::net::TcpStream, cfg: &ove::net_tls::TlsConfig<'_>) {
@@ -242,7 +244,7 @@ impl<'a> Session<'a> {
         Ok(received)
     }
 
-    /// Send `close_notify` and release the stream without closing it.
+    /// Attempt `close_notify` and release the stream without closing it.
     pub fn close(self) {
         unsafe { bindings::ove_tls_close(self.handle) }
     }

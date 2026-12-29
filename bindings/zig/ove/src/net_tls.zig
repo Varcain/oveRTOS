@@ -47,7 +47,9 @@ pub const Config = struct {
 };
 
 /// Movable TLS owner. After moving, use only the new owner. Serialize all
-/// operations and keep the allocator alive through cleanup.
+/// operations and keep the allocator alive through cleanup. After a fatal
+/// TLS error or peer shutdown, I/O returns error.NetClosed and close()
+/// releases resources silently.
 ///
 /// ```zig
 /// var tls = try ove.TlsSession.connect(allocator, &stream, config);

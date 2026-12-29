@@ -554,6 +554,11 @@ if(OVE_TEST_BUILD_NET_TLS AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
         set_target_properties(ove_test_net_tls_zh PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
     endfunction()
     ove_test_add_net_tls_zh()
+    foreach(target ove_test_net_tls ove_test_net_tls_zh)
+        foreach(call setup handshake read write close_notify)
+            target_link_options(${target} PRIVATE "LINKER:--wrap=mbedtls_ssl_${call}")
+        endforeach()
+    endforeach()
 endif()
 
 # --- CTest registration ---

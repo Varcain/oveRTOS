@@ -641,6 +641,7 @@ static void test_mqtt_tls_publish_spans_records(void **state)
 }
 
 #include "mqtt_lifecycle.h"
+#include "tls_guard.h"
 
 int main(int argc, char **argv)
 {
@@ -669,6 +670,7 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_psa_mac_compute_over_dirty_stack),
 		cmocka_unit_test(test_https_concurrent_sessions),
 		cmocka_unit_test(test_mqtt_real_tls_reconnect_and_cleanup),
+		cmocka_unit_test(test_tls_terminal_io),
 	};
 	int failed = cmocka_run_group_tests_name("net_tls", tests, NULL, NULL);
 

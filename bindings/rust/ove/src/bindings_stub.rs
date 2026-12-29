@@ -3670,7 +3670,7 @@ unsafe extern "C" {
     pub fn ove_tls_deinit(tls: ove_tls_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Perform the TLS handshake over an established socket.\n\n TLS may retain the socket address even if the handshake fails. From\n this call until ove_tls_deinit() or ove_tls_destroy() completes, keep\n the socket open, at a stable address and exclusive to this session.\n\n @param[in] tls  TLS handle.\n @param[in] sock Connected socket to wrap.\n @param[in] cfg  TLS configuration (certs, hostname).\n @return OVE_OK on success; @c OVE_ERR_INVALID_PARAM when only one of\n         @c client_cert and @c client_key is set, when the key does not\n         match the certificate, without a CA and @c allow_insecure, or\n         with a CA but no @c hostname;\n         @c OVE_ERR_NO_MEMORY when mbedTLS runs out of memory (the heap,\n         or the CONFIG_OVE_NET_TLS_HEAP_SIZE pool in zero-heap builds);\n         otherwise a negative error code (other mbedTLS failures are\n         @c OVE_ERR_NOT_SUPPORTED, with the mbedTLS code logged).  Some\n         shortfalls mbedTLS itself reports as other failures, and they\n         return @c OVE_ERR_NOT_SUPPORTED too: while parsing the client key\n         (as a key in no known format), in the TLS 1.3 key schedule (a\n         generic error), while verifying the server's certificate (as a\n         certificate that failed verification) and while verifying the\n         server's handshake signature (as a handshake failure)."]
+    #[doc = " @brief Perform the TLS handshake over an established socket.\n\n Attempt the handshake only once per initialized session. A second\n attempt returns @c OVE_ERR_INVALID_PARAM.\n\n TLS may retain the socket address even if the handshake fails. From\n this call until ove_tls_deinit() or ove_tls_destroy() completes, keep\n the socket open, at a stable address and exclusive to this session.\n\n @param[in] tls  TLS handle.\n @param[in] sock Connected socket to wrap.\n @param[in] cfg  TLS configuration (certs, hostname).\n @return OVE_OK on success; @c OVE_ERR_INVALID_PARAM when only one of\n         @c client_cert and @c client_key is set, when the key does not\n         match the certificate, without a CA and @c allow_insecure, or\n         with a CA but no @c hostname;\n         @c OVE_ERR_NO_MEMORY when mbedTLS runs out of memory (the heap,\n         or the CONFIG_OVE_NET_TLS_HEAP_SIZE pool in zero-heap builds);\n         otherwise a negative error code (other mbedTLS failures are\n         @c OVE_ERR_NOT_SUPPORTED, with the mbedTLS code logged).  Some\n         shortfalls mbedTLS itself reports as other failures, and they\n         return @c OVE_ERR_NOT_SUPPORTED too: while parsing the client key\n         (as a key in no known format), in the TLS 1.3 key schedule (a\n         generic error), while verifying the server's certificate (as a\n         certificate that failed verification) and while verifying the\n         server's handshake signature (as a handshake failure)."]
     pub fn ove_tls_handshake(
         tls: ove_tls_t,
         sock: ove_socket_t,
@@ -3678,7 +3678,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Send data over an encrypted TLS session.\n\n Sends at most one record, CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN bytes\n (4 KB by default), per call: when @p len is larger, @p sent is less\n than @p len and the caller sends the rest with further calls.\n\n @param[in]  tls  TLS handle (after successful handshake).\n @param[in]  data Pointer to data to send.\n @param[in]  len  Number of bytes to send.\n @param[out] sent Number of bytes actually sent (may be NULL only when\n                  @p len fits one record).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Send data over an encrypted TLS session.\n\n Sends at most one record, CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN bytes\n (4 KB by default), per call: when @p len is larger, @p sent is less\n than @p len and the caller sends the rest with further calls.\n A nonempty send that makes no progress fails. After a fatal TLS\n error, peer shutdown or ove_tls_close(), further sends and receives\n return @c OVE_ERR_NET_CLOSED.\n\n @param[in]  tls  TLS handle (after successful handshake).\n @param[in]  data Pointer to data to send.\n @param[in]  len  Number of bytes to send.\n @param[out] sent Number of bytes actually sent (may be NULL only when\n                  @p len fits one record).\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_tls_send(
         tls: ove_tls_t,
         data: *const core::ffi::c_void,
@@ -3687,7 +3687,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Receive data from an encrypted TLS session.\n\n @param[in]  tls      TLS handle (after successful handshake).\n @param[out] buf      Buffer to receive into.\n @param[in]  len      Buffer size in bytes.\n @param[out] received Number of bytes received (may be NULL).\n @return OVE_OK on success, OVE_ERR_NET_CLOSED if peer closed."]
+    #[doc = " @brief Receive data from an encrypted TLS session.\n\n A connected session returns zero bytes immediately when @p len is\n zero. After a fatal TLS error, peer shutdown or ove_tls_close(),\n further sends and receives return @c OVE_ERR_NET_CLOSED.\n\n @param[in]  tls      TLS handle (after successful handshake).\n @param[out] buf      Buffer to receive into.\n @param[in]  len      Buffer size in bytes.\n @param[out] received Number of bytes received (may be NULL).\n @return OVE_OK on success, OVE_ERR_NET_CLOSED if peer closed."]
     pub fn ove_tls_recv(
         tls: ove_tls_t,
         buf: *mut core::ffi::c_void,
@@ -3696,7 +3696,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Attempt to send close_notify after a successful handshake.\n\n If TLS I/O fails or a nonempty send makes no progress, skip this\n call and release the session without further TLS I/O.\n\n The session still holds the socket. Release the session with\n ove_tls_deinit() or ove_tls_destroy() before closing the socket separately.\n\n @param[in] tls TLS handle."]
+    #[doc = " @brief Attempt to send close_notify after a successful handshake.\n\n Ends TLS I/O. Sends no alert after a fatal TLS error, peer shutdown\n or a previous call to ove_tls_close().\n\n The session still holds the socket. Release the session with\n ove_tls_deinit() or ove_tls_destroy() before closing the socket separately.\n\n @param[in] tls TLS handle."]
     pub fn ove_tls_close(tls: ove_tls_t);
 }
 unsafe extern "C" {

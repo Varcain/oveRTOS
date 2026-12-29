@@ -53,7 +53,9 @@ struct Config {
  *
  * Use connect() to initialise TLS and perform the handshake. Serialize all
  * operations on this session. Destruction frees TLS resources silently.
- * Call close() first to send a TLS shutdown notification.
+ * Call close() first to attempt a TLS shutdown notification. After a fatal
+ * TLS error or peer shutdown, I/O returns Error::NetClosed and close()
+ * releases resources silently.
  */
 class Session
 {

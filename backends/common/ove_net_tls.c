@@ -300,8 +300,8 @@ int ove_tls_init(ove_tls_t *tls, ove_tls_storage_t *storage)
 		return tls_failed("random generator seed", ret);
 	}
 
-	t->ssl = ssl;
-	t->ssl_ctx = NULL; /* set during handshake */
+	t->ssl = ssl; /* Retain for cleanup even when I/O is no longer safe. */
+	t->ssl_ctx = NULL;
 	t->conf = conf;
 	t->entropy = entropy;
 	t->ctr_drbg = ctr_drbg;
@@ -371,6 +371,10 @@ int ove_tls_handshake(ove_tls_t tls, ove_socket_t sock, const ove_tls_config_t *
 	if (!tls || !sock)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_tls *t = tls;
+	/* mbedTLS permits only one setup attempt per initialized context. */
+	if (t->sock)
+		return OVE_ERR_INVALID_PARAM;
+	t->sock = sock;
 
 	int have_cert = cfg && cfg->client_cert && cfg->client_cert_len > 0;
 	int have_key = cfg && cfg->client_key && cfg->client_key_len > 0;
@@ -458,7 +462,6 @@ int ove_tls_handshake(ove_tls_t tls, ove_socket_t sock, const ove_tls_config_t *
 	}
 
 	/* Wire BIO callbacks to our socket */
-	t->sock = sock;
 	mbedtls_ssl_set_bio(ssl, sock, bio_send, bio_recv, NULL);
 
 	/* Perform handshake */
@@ -467,6 +470,7 @@ int ove_tls_handshake(ove_tls_t tls, ove_socket_t sock, const ove_tls_config_t *
 			return tls_failed("handshake", ret);
 	}
 
+	t->ssl_ctx = ssl;
 	return OVE_OK;
 }
 
@@ -476,16 +480,22 @@ int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size_t *sent)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_tls *t = tls;
 
-	int ret = mbedtls_ssl_write(t->ssl, data, len);
-	if (ret < 0)
+	if (!t->ssl_ctx)
+		return OVE_ERR_NET_CLOSED;
+	int ret = mbedtls_ssl_write(t->ssl_ctx, data, len);
+	if (ret < 0 || (ret == 0 && len != 0)) {
+		t->ssl_ctx = NULL;
 		return OVE_ERR_NOT_SUPPORTED;
+	}
 	if (sent)
 		*sent = (size_t)ret;
 	return OVE_OK;
 }
 
-static int tls_read_result(int ret, size_t *received)
+static int tls_read_result(ove_tls_t tls, int ret, size_t *received)
 {
+	if (ret <= 0)
+		tls->ssl_ctx = NULL;
 	if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
 		return OVE_ERR_NET_CLOSED;
 	if (ret < 0)
@@ -495,11 +505,24 @@ static int tls_read_result(int ret, size_t *received)
 	return OVE_OK;
 }
 
-int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received)
+static int tls_read_check(ove_tls_t tls, void *buf, size_t len, size_t *received)
 {
 	if (!tls || !buf)
 		return OVE_ERR_INVALID_PARAM;
-	return tls_read_result(mbedtls_ssl_read(tls->ssl, buf, len), received);
+	if (!tls->ssl_ctx)
+		return OVE_ERR_NET_CLOSED;
+	/* An empty read can return zero without reaching EOF. */
+	if (len == 0 && received)
+		*received = 0;
+	return OVE_OK;
+}
+
+int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received)
+{
+	int rc = tls_read_check(tls, buf, len, received);
+	if (rc != OVE_OK || len == 0)
+		return rc;
+	return tls_read_result(tls, mbedtls_ssl_read(tls->ssl_ctx, buf, len), received);
 }
 
 #if defined(CONFIG_OVE_NET_MQTT) && defined(CONFIG_OVE_NET_TLS)
@@ -544,28 +567,31 @@ static int timed_recv(void *ctx, unsigned char *buf, size_t len)
 
 int ove_tls_recv_timed(ove_tls_t tls, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
 {
+	int rc = tls_read_check(tls, buf, len, received);
+	if (rc != OVE_OK || len == 0)
+		return rc;
 	/* Only the BIO waits, so buffered plaintext remains available even on a poll.
 	 * mbedTLS shares one context between both callbacks for this serialized read. */
 	struct timed_bio bio = {
 		.sock = tls->sock, .start = ove_time_now_steady_ns(), .timeout = timeout_ns};
-	mbedtls_ssl_set_bio(tls->ssl, &bio, timed_send, timed_recv, NULL);
+	mbedtls_ssl_set_bio(tls->ssl_ctx, &bio, timed_send, timed_recv, NULL);
 	int ret;
 	do {
-		ret = mbedtls_ssl_read(tls->ssl, buf, len);
+		ret = mbedtls_ssl_read(tls->ssl_ctx, buf, len);
 	} while (ret == MBEDTLS_ERR_SSL_WANT_READ && !bio.expired);
-	mbedtls_ssl_set_bio(tls->ssl, tls->sock, bio_send, bio_recv, NULL);
+	mbedtls_ssl_set_bio(tls->ssl_ctx, tls->sock, bio_send, bio_recv, NULL);
 	if (ret == MBEDTLS_ERR_SSL_WANT_READ && bio.expired)
 		return OVE_ERR_TIMEOUT;
-	return tls_read_result(ret, received);
+	return tls_read_result(tls, ret, received);
 }
 #endif
 
 void ove_tls_close(ove_tls_t tls)
 {
-	if (!tls)
+	if (!tls || !tls->ssl_ctx)
 		return;
-	struct ove_tls *t = tls;
-	mbedtls_ssl_close_notify(t->ssl);
+	mbedtls_ssl_close_notify(tls->ssl_ctx);
+	tls->ssl_ctx = NULL;
 }
 
 #ifndef CONFIG_OVE_ZERO_HEAP

@@ -102,6 +102,9 @@ void ove_tls_deinit(ove_tls_t tls);
 /**
  * @brief Perform the TLS handshake over an established socket.
  *
+ * Attempt the handshake only once per initialized session. A second
+ * attempt returns @c OVE_ERR_INVALID_PARAM.
+ *
  * TLS may retain the socket address even if the handshake fails. From
  * this call until ove_tls_deinit() or ove_tls_destroy() completes, keep
  * the socket open, at a stable address and exclusive to this session.
@@ -132,6 +135,9 @@ OVE_NODISCARD int ove_tls_handshake(ove_tls_t tls, ove_socket_t sock, const ove_
  * Sends at most one record, CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN bytes
  * (4 KB by default), per call: when @p len is larger, @p sent is less
  * than @p len and the caller sends the rest with further calls.
+ * A nonempty send that makes no progress fails. After a fatal TLS
+ * error, peer shutdown or ove_tls_close(), further sends and receives
+ * return @c OVE_ERR_NET_CLOSED.
  *
  * @param[in]  tls  TLS handle (after successful handshake).
  * @param[in]  data Pointer to data to send.
@@ -145,6 +151,10 @@ OVE_NODISCARD int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size
 /**
  * @brief Receive data from an encrypted TLS session.
  *
+ * A connected session returns zero bytes immediately when @p len is
+ * zero. After a fatal TLS error, peer shutdown or ove_tls_close(),
+ * further sends and receives return @c OVE_ERR_NET_CLOSED.
+ *
  * @param[in]  tls      TLS handle (after successful handshake).
  * @param[out] buf      Buffer to receive into.
  * @param[in]  len      Buffer size in bytes.
@@ -156,8 +166,8 @@ OVE_NODISCARD int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *rec
 /**
  * @brief Attempt to send close_notify after a successful handshake.
  *
- * If TLS I/O fails or a nonempty send makes no progress, skip this
- * call and release the session without further TLS I/O.
+ * Ends TLS I/O. Sends no alert after a fatal TLS error, peer shutdown
+ * or a previous call to ove_tls_close().
  *
  * The session still holds the socket. Release the session with
  * ove_tls_deinit() or ove_tls_destroy() before closing the socket separately.
