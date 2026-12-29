@@ -300,8 +300,17 @@ directly.
   `Result<(), SendError<T>>` and `Result<(), TrySendError<T>>` respectively.
   Both errors retain the unsent item for `into_inner()`. Match
   `TrySendError::Full(item)` for backpressure. All four operations preserve
-  native failures in `Backend`. Calls already blocked on a queue can remain
-  blocked after the last peer drops.
+  native failures in `Backend`, including event wait failures.
+- Each Rust channel owns two private events for readable and writable
+  state. The last drop on either side wakes blocked peers. Waiters
+  recheck the queue and pass on the signal because events coalesce.
+  Waiter order is unspecified. A successful send racing the last
+  receiver drop does not guarantee consumption. On FreeRTOS, keep
+  the default task notification slot available for event waits.
+- Use RESOURCE for channel creation and handle drops, and BLOCKING for
+  transfers, including polls. Forgetting handles or dropping them in an
+  unsupported context can retain storage. A last drop without PRODUCER
+  permission can leave peers blocked.
 - Zig's forever-blocking `recv()` is infallible (`T`, not `!T`): a forever wait
   either returns an item or the program is mis-built.
 - Native initialization validates nonzero dimensions, size overflow and provider

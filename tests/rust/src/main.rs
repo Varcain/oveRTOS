@@ -5,6 +5,7 @@
 // This file is part of oveRTOS.
 
 mod framework;
+mod test_channel;
 mod test_native_strings;
 mod test_watchdog;
 
@@ -25,8 +26,6 @@ mod test_event;
 mod test_condvar;
 #[cfg(not(zero_heap))]
 mod test_queue;
-#[cfg(not(zero_heap))]
-mod test_channel;
 #[cfg(not(zero_heap))]
 mod test_timer;
 #[cfg(not(zero_heap))]
@@ -130,6 +129,7 @@ fn main() {
     #[cfg(zero_heap)]
     let suites: &[(&str, fn() -> (usize, usize))] = &[
         ("ZeroHeapStatic", test_zero_heap::run),
+        ("Channel", test_channel::run),
         ("Watchdog", test_watchdog::run),
     ];
 

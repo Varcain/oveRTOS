@@ -19,8 +19,14 @@ defconfig:
   - CONFIG_OVE_TIMER=y        # for sleep / timeout demos
 ```
 
-Channels require both QUEUE and SYNC. For heap mode enable
-`features = ["alloc"]` (already implied by `std`).
+Each channel uses one queue and two events, so enable both QUEUE and SYNC.
+For heap mode enable `features = ["alloc"]` (already implied by `std`).
+
+Create and drop handles in a RESOURCE context. Forgetting a handle or
+dropping it in an unsupported context can retain storage indefinitely.
+If the last peer drops without PRODUCER permission, waiters can stay
+blocked. Use a BLOCKING context even for `try_send` and `try_recv`.
+On FreeRTOS, reserve the default task notification slot for event waits.
 
 ## Heap mode
 
@@ -101,9 +107,7 @@ fn round_trip() {
 ```
 
 Each slot supports one live channel. After all handles and clones drop,
-`split()` starts empty. Create and drop handles in a RESOURCE context.
-Forgetting a handle or dropping it in an unsupported context can retain
-the backing indefinitely.
+`split()` starts empty.
 
 ## What you get over `Queue<T, N>` directly
 
@@ -112,7 +116,8 @@ the backing indefinitely.
 - **Disconnection** — after the last sender drops, `recv()` drains
   buffered items before returning `RecvError::Disconnected`. With no
   receivers, `send(item)` returns `SendError::Disconnected(item)`.
-  Dropping a peer cannot yet wake a call blocked on the queue.
+  The last drop on either side wakes blocked peers. A send that races
+  the last receiver drop may succeed even if nobody reads the item.
 - **Retrying a send** — `TrySendError::Full(item)` lets you retry when
   space becomes available. Both send error types provide `into_inner()`
   to recover the item. The `Backend` variants preserve the native error.
