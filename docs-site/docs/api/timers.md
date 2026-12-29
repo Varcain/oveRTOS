@@ -238,9 +238,11 @@ stateDiagram-v2
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `ove_workqueue_init` | `int (ove_workqueue_t *wq, ove_workqueue_storage_t *storage, const char *name, ove_prio_t priority, size_t stack_size, void *stack)` | Initialise a work queue from caller-supplied storage and stack buffer. Spawns the worker thread. |
-| `ove_workqueue_deinit` | `void (ove_workqueue_t wq)` | Stop the worker and release the queue. |
+| `ove_workqueue_deinit_checked` | `int (ove_workqueue_t wq)` | Stop the worker and release the queue. On success the caller can reuse the storage and stack. |
+| `ove_workqueue_deinit` | `void (ove_workqueue_t wq)` | Same cleanup, but ignores NULL and traps on refusal. |
 | `ove_workqueue_create` | `int (ove_workqueue_t *wq, const char *name, ove_prio_t priority, size_t stack_size)` | Heap-allocate the queue and its stack. Requires `OVE_HEAP_WORKQUEUE`. |
-| `ove_workqueue_destroy` | `void (ove_workqueue_t wq)` | Stop the worker and free a heap-allocated queue. |
+| `ove_workqueue_destroy_checked` | `int (ove_workqueue_t wq)` | Stop the worker and free a queue allocated by `ove_workqueue_create`. Requires `OVE_HEAP_WORKQUEUE`. |
+| `ove_workqueue_destroy` | `void (ove_workqueue_t wq)` | Same heap cleanup, but ignores NULL and traps on refusal. |
 | `ove_work_init_static` | `int (ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)` | Initialise a work item from caller-supplied storage. |
 | `ove_work_deinit` | `void (ove_work_t work)` | Synchronously drain a static work item and release its RTOS resources. |
 | `ove_work_init` | `int (ove_work_t *work, ove_work_fn handler)` | Heap-allocate a work item. Requires `OVE_HEAP_WORKQUEUE`. |
@@ -258,9 +260,17 @@ Static-storage macros (in `ove/storage.h`):
 - `OVE_WORKQUEUE_DEFINE_STATIC(name, stack_sz, wq_name, prio)`
 - `OVE_WORK_DEFINE_STATIC(name, handler)`
 
-Destroy or deinitialise work items before their queue. A handler cannot submit
-its own item while it is running; use a second item, timer, or an external
-submitter for recurring work.
+Stop submissions and free or deinitialise all submitted work items before
+closing their queue. The caller must enforce this order and exclude concurrent
+use during shutdown. Close from another thread that can block.
+
+Both checked calls return `OVE_ERR_INVALID_PARAM` for NULL and `OVE_ERR_BUSY`
+on the queue's own worker or in a context that cannot wait, including the
+FreeRTOS timer daemon. On busy, the queue stays intact for a retry. Native
+shutdown failures trap. Only `OVE_OK` ends ownership.
+
+A handler cannot submit its own item while it is running.
+Use a second item, timer, or an external submitter for recurring work.
 
 ### Example: Deferred I/O from an Interrupt
 

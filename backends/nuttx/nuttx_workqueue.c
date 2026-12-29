@@ -167,10 +167,6 @@ static void wq_stop(struct ove_workqueue *nwq)
 {
 	irqstate_t flags;
 
-	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
-	    nxsched_self()->pid == nwq->worker_pid)
-		__builtin_trap();
-
 	nwq->running = 0;
 	if (nxsem_post(&nwq->delay_sem) != 0 || nxsem_post(&nwq->not_empty) != 0 ||
 	    nxsem_wait_uninterruptible(&nwq->stopped_sem) != 0)
@@ -230,11 +226,15 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 	return OVE_OK;
 }
 
-void ove_workqueue_deinit(ove_workqueue_t wq)
+int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 {
-	if (wq != NULL) {
-		wq_stop(wq);
-	}
+	if (wq == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    nxsched_self()->pid == wq->worker_pid)
+		return OVE_ERR_BUSY;
+	wq_stop(wq);
+	return OVE_OK;
 }
 
 int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)

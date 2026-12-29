@@ -599,6 +599,11 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 
 - The interrupt submit never waits; the handler still runs on the queue's
   thread. There is no interrupt-safe delayed submit or cancel.
+- Stop submissions and release every submitted item before its queue. Give
+  the owner exclusive access during shutdown and use a different thread that
+  can block. Native `ove_workqueue_deinit_checked` and
+  `ove_workqueue_destroy_checked` leave the queue intact on `OVE_ERR_BUSY`,
+  including calls from its worker. The void cleanup calls trap on refusal.
 
 ---
 

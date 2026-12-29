@@ -149,18 +149,20 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 	return OVE_OK;
 }
 
-void ove_workqueue_deinit(ove_workqueue_t wq)
+int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 {
-	if (wq != NULL) {
-		if (!can_wait() || xTaskGetCurrentTaskHandle() == wq->task)
-			__builtin_trap();
-		struct ove_work *poison = NULL;
-		wq->running = 0;
-		if (xQueueSend(wq->queue, &poison, portMAX_DELAY) != pdPASS)
-			__builtin_trap();
-		wait_for_ack(wq->done_sem);
-		vTaskDelete(wq->task);
-	}
+	if (wq == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	if (!can_wait() || xTaskGetCurrentTaskHandle() == wq->task)
+		return OVE_ERR_BUSY;
+
+	struct ove_work *poison = NULL;
+	wq->running = 0;
+	if (xQueueSend(wq->queue, &poison, portMAX_DELAY) != pdPASS)
+		__builtin_trap();
+	wait_for_ack(wq->done_sem);
+	vTaskDelete(wq->task);
+	return OVE_OK;
 }
 
 int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)

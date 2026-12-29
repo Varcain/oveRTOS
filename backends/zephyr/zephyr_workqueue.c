@@ -76,13 +76,13 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 	return OVE_OK;
 }
 
-void ove_workqueue_deinit(ove_workqueue_t wq)
+int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 {
 	if (wq == NULL)
-		return;
+		return OVE_ERR_INVALID_PARAM;
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
 	    k_current_get() == k_work_queue_thread_get(&wq->work_q))
-		__builtin_trap();
+		return OVE_ERR_BUSY;
 
 	/* Stop requires a plugged queue and joins the worker before the
 	 * caller can reuse either the queue or its stack. */
@@ -95,6 +95,7 @@ void ove_workqueue_deinit(ove_workqueue_t wq)
 		wq->stack = NULL;
 		wq->heap_stack = 0;
 	}
+	return OVE_OK;
 }
 
 int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)

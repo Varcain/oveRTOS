@@ -70,6 +70,40 @@ static void running_handler(ove_work_t work)
 
 /* ── tests ───────────────────────────────────────────────────────────── */
 
+static ove_workqueue_t s_close_queue;
+static _Atomic int s_close_result;
+
+static int close_queue_checked(void)
+{
+#ifdef CONFIG_OVE_ZERO_HEAP
+	return ove_workqueue_deinit_checked(s_close_queue);
+#else
+	return ove_workqueue_destroy_checked(s_close_queue);
+#endif
+}
+
+static void close_from_worker(ove_work_t work)
+{
+	(void)work;
+	atomic_store(&s_close_result, close_queue_checked());
+	TEST_FLAG_SET(s_work_called, 1);
+}
+
+static void test_wq_refuses_worker_close(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&s_close_queue, &s_wq_storage, "close_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
+	ove_work_t work = NULL;
+	OVE_TEST_ASSERT_OK(ove_work_init_static(&work, &s_work_storage, close_from_worker));
+	OVE_TEST_ASSERT_OK(ove_work_submit(s_close_queue, work));
+	bool ran = wait_for_flag(&s_work_called, 1, 500);
+	ove_work_deinit(work);
+	OVE_TEST_ASSERT_OK(close_queue_checked());
+	assert_true(ran);
+	assert_int_equal(atomic_load(&s_close_result), OVE_ERR_BUSY);
+}
+
 static void test_wq_create_destroy(void **state)
 {
 	(void)state;
@@ -650,6 +684,7 @@ int test_workqueue_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_wq_create_destroy, wq_setup),
+		cmocka_unit_test_setup(test_wq_refuses_worker_close, wq_setup),
 #ifdef CONFIG_OVE_RTOS_ZEPHYR
 		cmocka_unit_test_setup(test_wq_restart_static, wq_setup),
 #endif

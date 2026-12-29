@@ -35,7 +35,6 @@ static int observe(enum step step)
 #define pthread_cond_destroy(c) observe(COND)
 #define __builtin_trap() longjmp(trap, 1)
 #include OVE_WORKQUEUE_BACKEND_SOURCE
-#undef __builtin_trap
 #undef pthread_equal
 #undef pthread_mutex_lock
 #undef pthread_cond_signal
@@ -55,8 +54,23 @@ static void observe_free(void *ptr)
 
 #undef OVE_BACKEND_FREE
 #define OVE_BACKEND_FREE(ptr) observe_free(ptr)
-#include OVE_COMMON_WORKQUEUE_SOURCE
 #endif
+#include OVE_COMMON_WORKQUEUE_SOURCE
+#undef __builtin_trap
+
+void posix_irq_enter_isr(void);
+void posix_irq_leave_isr(void);
+
+static int close_checked(ove_workqueue_t handle)
+{
+	if (setjmp(trap))
+		exit(1);
+#ifdef OVE_HEAP_WORKQUEUE
+	return ove_workqueue_destroy_checked(handle);
+#else
+	return ove_workqueue_deinit_checked(handle);
+#endif
+}
 
 static bool trapped(ove_workqueue_t handle)
 {
@@ -76,11 +90,31 @@ int main(int argc, char **argv)
 					    "join",	"mutex", "cond"};
 	if (argc != 2)
 		return 2;
-	if (trapped(NULL) || last != NONE)
+	if (close_checked(NULL) != OVE_ERR_INVALID_PARAM || trapped(NULL) || last != NONE)
 		return 1;
 	self = !strcmp(argv[1], "self");
-	if (self)
-		return !trapped(&queue) || last != NONE || !queue.running;
+	bool isr = !strcmp(argv[1], "isr");
+	bool critical = !strcmp(argv[1], "critical");
+	if (self || isr || critical) {
+		if (isr)
+			posix_irq_enter_isr();
+		ove_irq_key_t key = critical ? ove_irq_lock() : 0;
+		if (close_checked(&queue) != OVE_ERR_BUSY || !trapped(&queue) || last != NONE ||
+		    !queue.running)
+			return 1;
+		if (critical)
+			ove_irq_unlock(key);
+		if (isr)
+			posix_irq_leave_isr();
+		self = false;
+		if (close_checked(&queue) != OVE_OK)
+			return 1;
+#ifdef OVE_HEAP_WORKQUEUE
+		return last != FREE || queue.running;
+#else
+		return last != COND || queue.running;
+#endif
+	}
 	while (fault <= COND && strcmp(argv[1], names[fault]))
 		++fault;
 	if (fault > COND)

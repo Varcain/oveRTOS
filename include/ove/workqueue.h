@@ -85,14 +85,23 @@ OVE_NODISCARD int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_
 				     void *stack);
 
 /**
- * @brief Deinitialise a statically-allocated work queue.
+ * @brief Stop a caller-backed queue and release its RTOS resources.
  *
- * Stops the underlying thread and releases all RTOS resources. Deinitialise
- * every work item submitted to this queue before deinitialising the queue;
- * this explicit ordering also drains delayed and running submissions.
+ * Exclude concurrent use and deinitialise or free every submitted work item
+ * before shutdown. The caller must enforce this order. Call from another
+ * thread that can block. Native shutdown failures trap.
  *
  * @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.
- * @note Requires @c CONFIG_OVE_WORKQUEUE.
+ * @return OVE_OK when the queue storage and stack may be reused,
+ *         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY on the queue worker
+ *         or in a context that cannot wait (queue unchanged, retry later),
+ *         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled.
+ */
+OVE_NODISCARD int ove_workqueue_deinit_checked(ove_workqueue_t wq);
+
+/**
+ * @brief Like @ref ove_workqueue_deinit_checked, but ignore NULL and trap
+ *        if shutdown is refused.
  */
 void ove_workqueue_deinit(ove_workqueue_t wq);
 
@@ -175,14 +184,22 @@ OVE_NODISCARD int ove_workqueue_create(ove_workqueue_t *wq, const char *name, ov
 				       size_t stack_size);
 
 /**
- * @brief Destroy a heap-allocated work queue.
+ * @brief Stop and free a heap-allocated queue.
  *
- * Stops the underlying thread and frees all resources. Every submitted work
- * item must first be deinitialised or freed. Must only be called on handles
- * from @ref ove_workqueue_create.
+ * Follow the same item-first order and exclusive access requirements as
+ * @ref ove_workqueue_deinit_checked. Native shutdown failures trap.
  *
  * @param[in] wq  Work queue handle returned by @ref ove_workqueue_create.
- * @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE.
+ * @return OVE_OK after freeing the queue, OVE_ERR_INVALID_PARAM for NULL,
+ *         OVE_ERR_BUSY on the queue worker or in a context that cannot wait
+ *         (queue unchanged, retry later), or OVE_ERR_NOT_SUPPORTED when
+ *         @c CONFIG_OVE_WORKQUEUE is disabled.
+ */
+OVE_NODISCARD int ove_workqueue_destroy_checked(ove_workqueue_t wq);
+
+/**
+ * @brief Like @ref ove_workqueue_destroy_checked, but ignore NULL and trap
+ *        if shutdown is refused.
  */
 void ove_workqueue_destroy(ove_workqueue_t wq);
 #endif /* OVE_HEAP_WORKQUEUE */
@@ -306,6 +323,11 @@ OVE_NODISCARD static inline int ove_workqueue_init(ove_workqueue_t *wq, ove_work
 	(void)stack;
 	return OVE_ERR_NOT_SUPPORTED;
 }
+OVE_NODISCARD static inline int ove_workqueue_deinit_checked(ove_workqueue_t wq)
+{
+	(void)wq;
+	return OVE_ERR_NOT_SUPPORTED;
+}
 static inline void ove_workqueue_deinit(ove_workqueue_t wq)
 {
 	(void)wq;
@@ -320,6 +342,13 @@ OVE_NODISCARD static inline int ove_workqueue_create(ove_workqueue_t *wq, const 
 	(void)s;
 	return OVE_ERR_NOT_SUPPORTED;
 }
+#ifdef OVE_HEAP_WORKQUEUE
+OVE_NODISCARD static inline int ove_workqueue_destroy_checked(ove_workqueue_t wq)
+{
+	(void)wq;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+#endif
 static inline void ove_workqueue_destroy(ove_workqueue_t wq)
 {
 	(void)wq;

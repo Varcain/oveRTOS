@@ -8,7 +8,15 @@
 
 #include "ove/workqueue.h"
 
-#if defined(CONFIG_OVE_WORKQUEUE) && defined(OVE_HEAP_WORKQUEUE)
+#ifdef CONFIG_OVE_WORKQUEUE
+
+void ove_workqueue_deinit(ove_workqueue_t wq)
+{
+	if (wq && ove_workqueue_deinit_checked(wq) != OVE_OK)
+		__builtin_trap();
+}
+
+#ifdef OVE_HEAP_WORKQUEUE
 
 #include "ove_backend_common.h"
 
@@ -28,12 +36,18 @@ int ove_workqueue_create(ove_workqueue_t *wq, const char *name, ove_prio_t prior
 	return rc;
 }
 
+int ove_workqueue_destroy_checked(ove_workqueue_t wq)
+{
+	int rc = ove_workqueue_deinit_checked(wq);
+	if (rc == OVE_OK)
+		OVE_BACKEND_FREE(wq);
+	return rc;
+}
+
 void ove_workqueue_destroy(ove_workqueue_t wq)
 {
-	if (wq) {
-		ove_workqueue_deinit(wq);
-		OVE_BACKEND_FREE(wq);
-	}
+	if (wq && ove_workqueue_destroy_checked(wq) != OVE_OK)
+		__builtin_trap();
 }
 
 int ove_work_init(ove_work_t *work, ove_work_fn handler)
@@ -59,4 +73,5 @@ void ove_work_free(ove_work_t work)
 	}
 }
 
-#endif
+#endif /* OVE_HEAP_WORKQUEUE */
+#endif /* CONFIG_OVE_WORKQUEUE */

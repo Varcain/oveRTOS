@@ -93,21 +93,25 @@ int ove_workqueue_init(ove_workqueue_t *wqh, ove_workqueue_storage_t *storage, c
 	return OVE_OK;
 }
 
-void ove_workqueue_deinit(ove_workqueue_t wqh)
+int ove_workqueue_deinit_checked(ove_workqueue_t wqh)
 {
 	struct ove_workqueue *wq = wqh;
-	if (!wq) {
-		return;
-	}
-	/* Returning permits immediate storage reuse. Only a successful join
+	if (!wq)
+		return OVE_ERR_INVALID_PARAM;
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    pthread_equal(pthread_self(), wq->thread))
+		return OVE_ERR_BUSY;
+
+	/* Success permits immediate storage reuse. Only a successful join
 	 * proves the worker has finished accessing the queue. */
-	if (pthread_equal(pthread_self(), wq->thread) || pthread_mutex_lock(&wq->lock) != 0)
+	if (pthread_mutex_lock(&wq->lock) != 0)
 		__builtin_trap();
 	wq->running = 0;
 	if (pthread_cond_signal(&wq->cond) != 0 || pthread_mutex_unlock(&wq->lock) != 0 ||
 	    pthread_join(wq->thread, NULL) != 0 || pthread_mutex_destroy(&wq->lock) != 0 ||
 	    pthread_cond_destroy(&wq->cond) != 0)
 		__builtin_trap();
+	return OVE_OK;
 }
 
 int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)

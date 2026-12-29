@@ -199,15 +199,16 @@ target_include_directories(contracts_posix_timer PRIVATE "${timer_dir}" "${OVE_R
 target_link_libraries(contracts_posix_timer PRIVATE pthread)
 instrument(contracts_posix_timer)
 set(cases_contracts_posix_timer controls self isr critical lock signal unlock join mutex cond)
-add_executable(contracts_posix_workqueue posix_workqueue.c)
+add_executable(contracts_posix_workqueue posix_workqueue.c "${OVE_POSIX_IRQ_SOURCE}")
 target_compile_definitions(contracts_posix_workqueue PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_WORKQUEUE=1
+    CONFIG_OVE_ASYNC=1
     OVE_WORKQUEUE_BACKEND_SOURCE="${OVE_ROOT}/tests/host/posix/posix_workqueue.c"
     OVE_COMMON_WORKQUEUE_SOURCE="${OVE_ROOT}/src/ove_workqueue.c")
 target_include_directories(contracts_posix_workqueue PRIVATE "${CMAKE_BINARY_DIR}" "${OVE_ROOT}/include"
     "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
 target_link_libraries(contracts_posix_workqueue PRIVATE pthread)
 instrument(contracts_posix_workqueue)
-set(cases_contracts_posix_workqueue controls self lock signal unlock join mutex cond)
+set(cases_contracts_posix_workqueue controls self isr critical lock signal unlock join mutex cond)
 add_executable(contracts_cpp_timer cpp_timer.cpp)
 target_include_directories(contracts_cpp_timer PRIVATE "${timer_dir}"
     "${OVE_ROOT}/include" "${OVE_ROOT}/bindings/cpp"

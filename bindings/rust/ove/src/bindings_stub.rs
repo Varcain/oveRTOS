@@ -2889,7 +2889,11 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Deinitialise a statically-allocated work queue.\n\n Stops the underlying thread and releases all RTOS resources. Deinitialise\n every work item submitted to this queue before deinitialising the queue;\n this explicit ordering also drains delayed and running submissions.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.\n @note Requires @c CONFIG_OVE_WORKQUEUE."]
+    #[doc = " @brief Stop a caller-backed queue and release its RTOS resources.\n\n Exclude concurrent use and deinitialise or free every submitted work item\n before shutdown. The caller must enforce this order. Call from another\n thread that can block. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.\n @return OVE_OK when the queue storage and stack may be reused,\n         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY on the queue worker\n         or in a context that cannot wait (queue unchanged, retry later),\n         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled."]
+    pub fn ove_workqueue_deinit_checked(wq: ove_workqueue_t) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " @brief Like @ref ove_workqueue_deinit_checked, but ignore NULL and trap\n        if shutdown is refused."]
     pub fn ove_workqueue_deinit(wq: ove_workqueue_t);
 }
 unsafe extern "C" {
@@ -2921,7 +2925,11 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Destroy a heap-allocated work queue.\n\n Stops the underlying thread and frees all resources. Every submitted work\n item must first be deinitialised or freed. Must only be called on handles\n from @ref ove_workqueue_create.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_create.\n @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE."]
+    #[doc = " @brief Stop and free a heap-allocated queue.\n\n Follow the same item-first order and exclusive access requirements as\n @ref ove_workqueue_deinit_checked. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_create.\n @return OVE_OK after freeing the queue, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY on the queue worker or in a context that cannot wait\n         (queue unchanged, retry later), or OVE_ERR_NOT_SUPPORTED when\n         @c CONFIG_OVE_WORKQUEUE is disabled."]
+    pub fn ove_workqueue_destroy_checked(wq: ove_workqueue_t) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " @brief Like @ref ove_workqueue_destroy_checked, but ignore NULL and trap\n        if shutdown is refused."]
     pub fn ove_workqueue_destroy(wq: ove_workqueue_t);
 }
 unsafe extern "C" {
