@@ -276,7 +276,7 @@ directly.
 
 | Contract | C++ | Rust `Queue` | Zig | Rust `channel` |
 |---|---|---|---|---|
-| Blocking receive | `receive(T&)` (abort on fail) | `recv() -> Result<T>` | `recv() -> T` (infallible, forever) | `Receiver::recv() -> Result<T, RecvError>` |
+| Blocking receive | `receive() -> Result<T>` or `receive(T&) -> Result<void>` | `recv() -> Result<T>` | `recv() -> T` (infallible, forever) | `Receiver::recv() -> Result<T, RecvError>` |
 | Bounded-wait receive | `try_receive_for(T&, dur) -> Result<void>` | `try_recv_for(dur) -> Result<T>` | `recvFor(dur) -> …!T` | — |
 | **Non-blocking receive** | `try_receive() -> Result<T>` (value); legacy `try_receive(T&) -> bool` | `try_recv() -> Result<T>` (`QueueEmpty`) | `tryRecv() -> ?T` | `try_recv() -> Result<T, TryRecvError>` |
 | Send (bounded-wait) | `try_send_for(const T&, dur) -> Result<void>` | `try_send_for(dur) -> Result<()>` | `sendFor(dur) -> …!void` | — |
@@ -287,6 +287,12 @@ directly.
 
 **Contract notes**
 
+- In C++, check the result of every blocking queue transfer. Both
+  `send(item)` and `receive(out)` now return `Result<void>`. Read `out`
+  only after success. Use `receive()` to get the item in a `Result<T>`
+  when `T` supports nonthrowing default and move construction. All three
+  operations request an indefinite wait, propagate native errors and return
+  `Error::BadHandle` for a null queue handle.
 - **Non-blocking receive returns the item by value**, sharing one return channel
   with the empty/closed signal: C++ `Result<T>`, Rust `Result<T>`, Zig `?T`. The
   C++ `bool try_receive(T&)` out-param form remains for hot paths; new code

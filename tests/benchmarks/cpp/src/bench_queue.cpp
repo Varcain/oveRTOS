@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <optional>
 
 using namespace std::chrono_literals;
@@ -36,9 +37,8 @@ static void queue_send_recv_setup()
 static void queue_send_recv_run()
 {
 	uint32_t val = 42;
-	uint32_t buf;
-	bench_q->send(val);
-	bench_q->receive(buf);
+	if (!bench_q->send(val) || !bench_q->receive())
+		std::abort();
 }
 
 static void queue_send_recv_teardown()
@@ -61,7 +61,8 @@ static void producer_thread(void *arg)
 	(void)arg;
 	uint32_t val = 0;
 	while (!throughput_done.load(std::memory_order_acquire)) {
-		throughput_q->send(val);
+		if (!throughput_q->send(val))
+			std::abort();
 		val++;
 	}
 }
@@ -75,8 +76,8 @@ static void queue_throughput_setup()
 
 static void queue_throughput_run()
 {
-	uint32_t buf;
-	throughput_q->receive(buf);
+	if (!throughput_q->receive())
+		std::abort();
 }
 
 static void queue_throughput_teardown()

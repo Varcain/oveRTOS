@@ -31,7 +31,9 @@
 #include <ove/types.hpp>
 #include <ove/error.hpp>
 
+#include <memory>
 #include <type_traits>
+#include <utility>
 
 #ifdef CONFIG_OVE_QUEUE
 
@@ -140,14 +142,14 @@ template <typename T, size_t MaxItems = 0> class Queue
 	/**
 	 * @brief Sends an item to the back of the queue, blocking indefinitely.
 	 *
-	 * Forever-wait form: failure means the handle is unusable.  Aborts
-	 * via @c OVE_STATIC_INIT_ASSERT (same pattern as @ref Mutex::lock,
-	 * @ref Semaphore::acquire).
+	 * @return Success once queued, Error::BadHandle for an empty handle,
+	 *         or the native transfer error.
 	 */
-	void send(const T &item)
+	[[nodiscard]] Result<void> send(const T &item) noexcept
 	{
-		const int err = ove_queue_send(handle_, &item, OVE_WAIT_FOREVER);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		return from_rc(ove_queue_send(handle_, std::addressof(item), OVE_WAIT_FOREVER));
 	}
 
 	/**
@@ -195,15 +197,32 @@ template <typename T, size_t MaxItems = 0> class Queue
 	/**
 	 * @brief Receives an item from the front of the queue, blocking indefinitely.
 	 *
-	 * Forever-wait form: failure means the handle is unusable.  Aborts
-	 * via @c OVE_STATIC_INIT_ASSERT.
-	 *
-	 * @param[out] out Reference to storage for the received item.
+	 * @param[out] out Caller storage. Read the item only on success.
+	 * @return Success once received, Error::BadHandle for an empty handle,
+	 *         or the native transfer error.
 	 */
-	void receive(T &out)
+	[[nodiscard]] Result<void> receive(T &out) noexcept
 	{
-		const int err = ove_queue_receive(handle_, &out, OVE_WAIT_FOREVER);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		return from_rc(ove_queue_receive(handle_, std::addressof(out), OVE_WAIT_FOREVER));
+	}
+
+	/**
+	 * @brief Blocks for the next item and returns it by value.
+	 *
+	 * @return The item on success or the same error as receive(T&).
+	 * @note Use receive(T&) when construction or transfer into the
+	 *       result could throw or is unavailable.
+	 */
+	[[nodiscard]] Result<T> receive() noexcept
+		requires(std::is_nothrow_default_constructible_v<T> &&
+			 std::is_nothrow_move_constructible_v<T>)
+	{
+		T out;
+		if (auto status = receive(out); !status)
+			return std::unexpected(status.error());
+		return Result<T>(std::in_place, std::move(out));
 	}
 
 	/**

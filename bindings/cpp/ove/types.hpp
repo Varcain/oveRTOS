@@ -75,7 +75,7 @@ concept ThreadEntry = std::convertible_to<F, void (*)(void *)>;
  * @code
  * using namespace std::chrono_literals;
  * (void)queue.try_send_for(item, 100ms);  // bounded-wait form returns Result<void>
- * queue.send(item);                       // forever-blocking form returns void
+ * if (!queue.send(item)) return;          // blocking send also returns Result<void>
  * mtx.lock();                             // Mutex uses void-return indefinite form
  * sock.recv(buf, sizeof(buf), ove::wait_forever);  // socket recv takes the sentinel
  * @endcode

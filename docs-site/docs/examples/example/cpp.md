@@ -26,10 +26,13 @@ static ove::Thread<4096> cons_thread(consumer_thread, nullptr,
 Fallible operations across the binding return `ove::Result<T>` — an alias for `std::expected<T, ove::Error>` — instead of raw `int` rc-codes. The error side is a typed `enum class ove::Error` mirroring every substrate `OVE_ERR_*` constant. Both can flow through `std::error_code` via the bundled category.
 
 ```cpp
-// Forever-blocking forms assert on failure (programming error):
-mtx.lock();                    // no return; aborts on substrate failure
-queue.send(item);              // forever-wait variant
-queue.receive(out);
+// Blocking queue operations can fail even without a deadline.
+if (auto sent = queue.send(item); !sent)
+    return report_error(sent.error());
+auto received = queue.receive();
+if (!received)
+    return report_error(received.error());
+use(*received);
 
 // Bounded forms return Result<void>:
 if (auto r = mtx.try_lock_for(100ms); r) {

@@ -464,7 +464,8 @@ template <size_t StackSize = 0> class Thread
 	 * ove::Thread<4096> th(
 	 *     [&](ove::stop_token tok) {
 	 *         while (!tok.stop_requested()) {
-	 *             q.send(Msg{channel_id});
+	 *             if (!q.send(Msg{channel_id}))
+	 *                 return;
 	 *         }
 	 *     },
 	 *     OVE_PRIO_NORMAL, "w");

@@ -23,9 +23,8 @@ static void cpp_consumer_thread(void *arg)
 static void cpp_blocking_receiver(void *arg)
 {
 	auto *q = static_cast<ove::Queue<int, 10> *>(arg);
-	int val;
-	q->receive(val);
-	s_cpp_blocking_received.store(val);
+	if (auto val = q->receive())
+		s_cpp_blocking_received.store(*val);
 }
 
 } /* extern "C" */
@@ -166,7 +165,7 @@ static void test_cpp_queue_send_wait_forever(void **state)
 	test_msleep(50);
 
 	int v = 123;
-	(void)q.try_send(v);
+	assert_true(q.send(v).has_value());
 
 	test_msleep(100);
 	assert_int_equal(s_cpp_blocking_received.load(), 123);
@@ -195,6 +194,18 @@ static void test_cpp_queue_move_construct(void **state)
 	ove::Queue<int, 5> b(std::move(a));
 	assert_true(b.valid());
 	assert_false(a.valid());
+
+	auto sent = a.send(42);
+	assert_false(sent.has_value());
+	assert_true(sent.error() == ove::Error::BadHandle);
+	auto received = a.receive();
+	assert_false(received.has_value());
+	assert_true(received.error() == ove::Error::BadHandle);
+	int out = 17;
+	auto status = a.receive(out);
+	assert_false(status.has_value());
+	assert_true(status.error() == ove::Error::BadHandle);
+	assert_int_equal(out, 17);
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
@@ -275,11 +286,24 @@ static void test_cpp_queue_trivially_copyable_constraint(void **state)
 		      "vector should not be trivially copyable — sanity check");
 }
 
-/* Method-return-type pins.  Catches an accidental revert of the
- * `try_send_for/until` / `try_receive_for/until` migration from `int`
- * to `Result<void>` at compile time.  Forever (`send`/`receive`) and
- * immediate (`try_send`/`try_receive`) forms keep their existing
- * shapes. */
+static void test_cpp_queue_blocking_output(void **state)
+{
+	(void)state;
+	struct Message {
+		int value;
+		Message() = default;
+		Message(const Message &) = delete;
+	};
+	static_assert(std::is_trivially_copyable_v<Message>);
+	ove::Queue<Message, 2> q;
+	Message in{};
+	in.value = 42;
+	assert_true(q.send(in).has_value());
+	Message out{};
+	assert_true(q.receive(out).has_value());
+	assert_int_equal(out.value, 42);
+}
+
 static void test_cpp_queue_try_receive_value(void **state)
 {
 	(void)state;
@@ -305,8 +329,8 @@ static void test_cpp_queue_return_type_shape(void **state)
 {
 	(void)state;
 	using Q = ove::Queue<int, 4>;
-	static_assert(
-		std::is_same_v<decltype(std::declval<Q>().send(std::declval<int &>())), void>);
+	static_assert(std::is_same_v<decltype(std::declval<Q>().send(1)), ove::Result<void>>);
+	static_assert(noexcept(std::declval<Q>().send(1)));
 	static_assert(
 		std::is_same_v<decltype(std::declval<Q>().try_send(std::declval<int &>())), bool>);
 	static_assert(std::is_same_v<decltype(std::declval<Q>().try_send_for(
@@ -316,8 +340,11 @@ static void test_cpp_queue_return_type_shape(void **state)
 		std::is_same_v<decltype(std::declval<Q>().try_send_until(
 				       std::declval<int &>(), std::chrono::steady_clock::now())),
 			       ove::Result<void>>);
-	static_assert(
-		std::is_same_v<decltype(std::declval<Q>().receive(std::declval<int &>())), void>);
+	static_assert(std::is_same_v<decltype(std::declval<Q>().receive()), ove::Result<int>>);
+	static_assert(noexcept(std::declval<Q>().receive()));
+	static_assert(std::is_same_v<decltype(std::declval<Q>().receive(std::declval<int &>())),
+				     ove::Result<void>>);
+	static_assert(noexcept(std::declval<Q>().receive(std::declval<int &>())));
 	static_assert(std::is_same_v<decltype(std::declval<Q>().try_receive(std::declval<int &>())),
 				     bool>);
 	static_assert(std::is_same_v<decltype(std::declval<Q>().try_receive()), ove::Result<int>>);
@@ -372,6 +399,7 @@ int test_cpp_queue_run(void)
 		cmocka_unit_test(test_cpp_queue_producer_consumer),
 		cmocka_unit_test(test_cpp_queue_struct_item),
 		cmocka_unit_test(test_cpp_queue_send_wait_forever),
+		cmocka_unit_test(test_cpp_queue_blocking_output),
 		cmocka_unit_test(test_cpp_queue_raii_destroy),
 #ifndef CONFIG_OVE_ZERO_HEAP
 		cmocka_unit_test(test_cpp_queue_move_construct),
