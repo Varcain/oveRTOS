@@ -495,23 +495,25 @@ macro_rules! event_handler {
     };
 }
 
-/// Create a [`crate::net_tls::Session`] that works in both heap and zero-heap
-/// modes.  In zero-heap mode the session draws its mbedTLS state from a
-/// file-scope static and the per-protocol static buffer
-/// (`CONFIG_OVE_NET_TLS_HEAP_SIZE`).
-#[cfg(has_net_tls)]
+/// Connect with `let mut session = ove::tls_session!(&mut socket, &cfg)?;`.
+/// Heap sessions allocate independently.
+#[cfg(all(has_net_tls, not(zero_heap)))]
 #[macro_export]
 macro_rules! tls_session {
-    () => {{
-        #[cfg(not(zero_heap))]
-        {
-            $crate::net_tls::Session::new().unwrap()
-        }
-        #[cfg(zero_heap)]
-        {
-            static mut _S: $crate::ffi::ove_tls_storage_t = unsafe { core::mem::zeroed() };
-            unsafe { $crate::net_tls::Session::from_static(core::ptr::addr_of_mut!(_S)) }.unwrap()
-        }
+    ($socket:expr, $cfg:expr $(,)?) => {
+        $crate::net_tls::Session::connect($socket, $cfg)
+    };
+}
+
+/// Connect with `let mut session = ove::tls_session!(&mut socket, &cfg)?;`.
+/// Each expansion claims one static slot and returns [`crate::Error::Busy`]
+/// on reuse before drop, including after forget.
+#[cfg(all(has_net_tls, zero_heap))]
+#[macro_export]
+macro_rules! tls_session {
+    ($socket:expr, $cfg:expr $(,)?) => {{
+        static STORAGE: $crate::net_tls::SessionStorage = $crate::net_tls::SessionStorage::new();
+        STORAGE.connect($socket, $cfg)
     }};
 }
 

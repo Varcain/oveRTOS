@@ -339,6 +339,12 @@ impl TcpStream {
         &self.storage as *const _ as bindings::ove_socket_t
     }
 
+    /// Derive the retained TLS pointer from the exclusive stream borrow.
+    #[cfg(has_net_tls)]
+    pub(crate) fn tls_handle(&mut self) -> bindings::ove_socket_t {
+        core::ptr::addr_of_mut!(self.storage).cast()
+    }
+
     /// Open a new TCP socket.
     ///
     /// # Errors

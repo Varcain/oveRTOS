@@ -207,16 +207,16 @@ mod tests {
 
     #[test]
     fn tls_hostname_is_private_terminated_and_copied() {
-        #[cfg(not(zero_heap))]
-        let session = net_tls::Session::new().unwrap();
-        #[cfg(zero_heap)]
-        let mut storage = std::mem::MaybeUninit::<ffi::ove_tls_storage_t>::uninit();
-        #[cfg(zero_heap)]
-        // SAFETY: storage lives until after the session drops and has one owner.
-        let session = unsafe { net_tls::Session::from_static(storage.as_mut_ptr()).unwrap() };
+        fn connect<'a>(
+            socket: &'a mut ove::net::TcpStream,
+            cfg: &net_tls::TlsConfig<'_>,
+        ) -> Result<net_tls::Session<'a>, Error> {
+            ove::tls_session!(socket, cfg)
+        }
+
         let port = unsafe { ove_test_tls_start() };
         assert!(port > 0);
-        let socket = ove::net::TcpStream::new().unwrap();
+        let mut socket = ove::net::TcpStream::new().unwrap();
         socket
             .connect(
                 &ove::net::Address::ipv4(127, 0, 0, 1, port as u16),
@@ -232,48 +232,50 @@ mod tests {
                 Error::NameTooLong
             };
             assert_eq!(
-                session.handshake(
-                    &socket,
+                connect(
+                    &mut socket,
                     &net_tls::TlsConfig {
                         ca_cert: Some(&ca),
                         hostname: Some(&hostname)
                     }
-                ),
-                Err(expected)
+                )
+                .err(),
+                Some(expected)
             );
         }
         // Native fail-closed policy distinguishes valid staging from overflow,
         // without beginning a handshake or consuming the server connection.
         assert_eq!(
-            session.handshake(
-                &socket,
+            connect(
+                &mut socket,
                 &net_tls::TlsConfig {
                     ca_cert: None,
                     hostname: Some(&"h".repeat(255)),
                 }
-            ),
-            Err(Error::InvalidParam)
+            )
+            .err(),
+            Some(Error::InvalidParam)
         );
         assert_eq!(
-            session.handshake(
-                &socket,
+            connect(
+                &mut socket,
                 &net_tls::TlsConfig {
                     ca_cert: Some(&ca),
                     hostname: None,
                 }
-            ),
-            Err(Error::InvalidParam)
+            )
+            .err(),
+            Some(Error::InvalidParam)
         );
         let hostname = String::from("localhostsuffix");
-        session
-            .handshake(
-                &socket,
-                &net_tls::TlsConfig {
-                    ca_cert: Some(&ca),
-                    hostname: Some(&hostname[..9]),
-                },
-            )
-            .unwrap();
+        let mut session = connect(
+            &mut socket,
+            &net_tls::TlsConfig {
+                ca_cert: Some(&ca),
+                hostname: Some(&hostname[..9]),
+            },
+        )
+        .unwrap();
         drop(hostname);
         drop(ca);
         let overwrite = [b'x'; 1024];
@@ -288,7 +290,6 @@ mod tests {
         }
         assert_eq!(&bytes, b"B\0A");
         session.close();
-        drop(session);
         drop(socket);
         assert_eq!(unsafe { ove_test_tls_finish() }, 0);
     }

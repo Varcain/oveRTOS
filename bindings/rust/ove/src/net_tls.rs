@@ -6,12 +6,9 @@
 
 //! Blocking TLS/SSL session wrapper (mbedTLS).
 //!
-//! [`Session`] wraps the oveRTOS TLS handle with automatic cleanup.
-//! After creating a session and completing the handshake over an existing
-//! [`crate::net::TcpStream`], all I/O goes through [`Session::send`] and
-//! [`Session::recv`].
-//!
-//! Works in both heap and zero-heap modes.
+//! Connect over an established TCP stream with
+//! `let mut session = ove::tls_session!(&mut socket, &cfg)?;`.
+//! The session exclusively borrows the stream until close or drop.
 //!
 //! ## Async alternative
 //!
@@ -22,44 +19,35 @@
 //! See [`crate::async_net`]'s module docs for the full pairing recipe.
 
 use crate::cstring::Buffer;
+#[cfg(zero_heap)]
+use core::cell::UnsafeCell;
 use core::ffi::CStr;
+use core::marker::PhantomData;
+#[cfg(zero_heap)]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bindings;
 use crate::error::{Error, Result};
 use crate::net::TcpStream;
 
-// SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
-// calls below): any handle passed to the C API is non-null and refers to a
-// live RTOS object — wrapper constructors establish validity via
-// `Error::from_code`, and `Drop` (or an explicit `deinit`) is the only place
-// a handle is released. Pointer and slice arguments reference caller-owned
-// memory valid for the duration of the call; the C side copies whatever it
-// retains and does not alias them past return (verified against the
-// signatures in `include/ove/*.h`). Blocks that deviate — `transmute`, raw
-// pointer casts from user data, slice reconstruction via `from_raw_parts`,
-// or storing a callback across the FFI boundary — carry their own
-// `// SAFETY:` comment.
+// Each Session owns one initialized handle through Drop. Native TLS
+// retains the socket pointer, but copies the handshake inputs.
 
 // ---------------------------------------------------------------------------
 // TlsConfig
 // ---------------------------------------------------------------------------
 
-/// TLS session configuration.
-///
-/// `hostname` is the server name used for SNI and certificate verification,
-/// e.g. `Some("example.com")`. A `ca_cert` needs a `hostname`: the
-/// handshake fails with [`Error::InvalidParam`] without one.
+/// Verified TLS requires a nonempty CA certificate and a hostname.
+/// Missing verification inputs return [`Error::InvalidParam`].
 pub struct TlsConfig<'a> {
-    /// PEM or DER CA certificate for server verification (`None` to skip).
+    /// PEM (including its NUL terminator) or DER CA certificate.
     pub ca_cert: Option<&'a [u8]>,
-    /// Server name for SNI and certificate verification; required with
-    /// `ca_cert`, `None` only when the peer is not verified. Ordinary hostnames
-    /// allow 255 bytes and no NUL; empty and `None` remain distinct. The binding
-    /// terminates privately and native TLS copies it during the handshake.
+    /// Server name for SNI and verification. Interior NUL returns
+    /// [`Error::InvalidParam`] and over 255 bytes returns [`Error::NameTooLong`].
     pub hostname: Option<&'a str>,
 }
 
-/// Native C-string configuration for compatibility with FFI callers.
+/// Native C-string configuration with the same verification requirements as [`TlsConfig`].
 pub struct TlsConfigCStr<'a> {
     /// Binary certificate, including the terminator for PEM.
     pub ca_cert: Option<&'a [u8]>,
@@ -67,50 +55,116 @@ pub struct TlsConfigCStr<'a> {
     pub hostname: Option<&'a CStr>,
 }
 
-// ---------------------------------------------------------------------------
-// Session
-// ---------------------------------------------------------------------------
-
-/// TLS session with RAII cleanup.
-///
-/// Wraps `ove_tls_t` and frees resources on drop.
-pub struct Session {
-    handle: bindings::ove_tls_t,
+/// Storage for one active session. Use a separate slot per connection.
+#[cfg(zero_heap)]
+pub struct SessionStorage {
+    raw: UnsafeCell<bindings::ove_tls_storage_t>,
+    claimed: AtomicBool,
 }
 
-impl Session {
-    /// Create a new TLS session via heap allocation (only in heap mode).
-    #[cfg(not(zero_heap))]
-    pub fn new() -> Result<Self> {
-        let mut handle: bindings::ove_tls_t = core::ptr::null_mut();
+// SAFETY: only the successful claimant accesses the native storage.
+// Drop releases it after cleanup. Forget leaves it claimed.
+#[cfg(zero_heap)]
+unsafe impl Sync for SessionStorage {}
+
+#[cfg(zero_heap)]
+impl Default for SessionStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(zero_heap)]
+impl SessionStorage {
+    /// Fresh storage, suitable for static arrays.
+    pub const fn new() -> Self {
+        Self {
+            // SAFETY: native storage consists of opaque bytes.
+            raw: UnsafeCell::new(unsafe { core::mem::zeroed() }),
+            claimed: AtomicBool::new(false),
+        }
+    }
+
+    fn claim(&self) -> Result<Session<'_>> {
+        self.claimed
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| Error::Busy)?;
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: the claim excludes all other users for the full borrow.
+        let rc = unsafe { bindings::ove_tls_init(&mut handle, self.raw.get()) };
+        if let Err(error) = Error::from_code(rc) {
+            self.claimed.store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(Session {
+            handle,
+            claim: &self.claimed,
+            _socket: PhantomData,
+        })
+    }
+
+    /// Handshake over an established stream. Returns [`Error::Busy`] if
+    /// this storage is in use, including after forgetting a session.
+    pub fn connect<'a>(
+        &'a self,
+        socket: &'a mut TcpStream,
+        cfg: &TlsConfig<'_>,
+    ) -> Result<Session<'a>> {
+        self.claim()?.handshake(socket, cfg)
+    }
+
+    /// Like [`Self::connect`] with a native C-string hostname.
+    pub fn connect_cstr<'a>(
+        &'a self,
+        socket: &'a mut TcpStream,
+        cfg: &TlsConfigCStr<'_>,
+    ) -> Result<Session<'a>> {
+        self.claim()?.handshake_cstr(socket, cfg)
+    }
+}
+
+/// A connected TLS session. Drop frees resources without notifying the
+/// peer. Use [`Self::close`] to send a shutdown alert first.
+///
+/// ```compile_fail,E0505
+/// fn premature_drop(mut socket: ove::net::TcpStream, cfg: &ove::net_tls::TlsConfig<'_>) {
+///     let session = ove::tls_session!(&mut socket, cfg).unwrap();
+///     drop(socket);
+///     session.close();
+/// }
+/// ```
+pub struct Session<'a> {
+    handle: bindings::ove_tls_t,
+    #[cfg(zero_heap)]
+    claim: &'a AtomicBool,
+    _socket: PhantomData<&'a mut TcpStream>,
+}
+
+#[cfg(not(zero_heap))]
+impl<'a> Session<'a> {
+    fn create() -> Result<Self> {
+        let mut handle = core::ptr::null_mut();
         let rc = unsafe { bindings::ove_tls_create(&mut handle) };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            _socket: PhantomData,
+        })
     }
 
-    /// Create from caller-provided static storage.
-    ///
-    /// # Safety
-    /// Caller must ensure `storage` outlives the `Session` and is not
-    /// shared with another primitive.
-    #[cfg(zero_heap)]
-    pub unsafe fn from_static(storage: *mut bindings::ove_tls_storage_t) -> Result<Self> {
-        let mut handle: bindings::ove_tls_t = core::ptr::null_mut();
-        let rc = unsafe { bindings::ove_tls_init(&mut handle, storage) };
-        Error::from_code(rc)?;
-        Ok(Self { handle })
+    /// Allocate a session and handshake over an established stream.
+    pub fn connect(socket: &'a mut TcpStream, cfg: &TlsConfig<'_>) -> Result<Self> {
+        Self::create()?.handshake(socket, cfg)
     }
 
-    /// Perform the TLS handshake over an established TCP connection.
-    ///
-    /// After a successful handshake, use [`send`](Session::send) and
-    /// [`recv`](Session::recv) for encrypted I/O.
-    ///
-    /// # Errors
-    /// NUL is `InvalidParam`; over 255 hostname bytes is `NameTooLong`,
-    /// before native I/O. Returns an error if the handshake fails (certificate mismatch,
-    /// protocol error, etc.).
-    pub fn handshake(&self, sock: &TcpStream, cfg: &TlsConfig) -> Result<()> {
+    /// Like [`Self::connect`] with a native C-string hostname.
+    pub fn connect_cstr(socket: &'a mut TcpStream, cfg: &TlsConfigCStr<'_>) -> Result<Self> {
+        Self::create()?.handshake_cstr(socket, cfg)
+    }
+}
+
+impl<'a> Session<'a> {
+    fn handshake(self, sock: &'a mut TcpStream, cfg: &TlsConfig<'_>) -> Result<Self> {
         let hostname = cfg
             .hostname
             .map(|host| Buffer::<256>::from_bytes(host.as_bytes()))
@@ -129,8 +183,7 @@ impl Session {
         )
     }
 
-    /// Native C-string handshake; hostname and certificates are consumed by the call.
-    pub fn handshake_cstr(&self, sock: &TcpStream, cfg: &TlsConfigCStr<'_>) -> Result<()> {
+    fn handshake_cstr(self, sock: &'a mut TcpStream, cfg: &TlsConfigCStr<'_>) -> Result<Self> {
         let mut c: bindings::ove_tls_config_t = unsafe { core::mem::zeroed() };
         if let Some(cert) = cfg.ca_cert {
             c.ca_cert = cert.as_ptr();
@@ -139,7 +192,11 @@ impl Session {
         if let Some(host) = cfg.hostname {
             c.hostname = host.as_ptr();
         }
-        Error::from_code(unsafe { bindings::ove_tls_handshake(self.handle, sock.handle(), &c) })
+        // SAFETY: the exclusive borrow keeps the inline socket stable
+        // through Drop, including cleanup after a failed handshake.
+        let rc = unsafe { bindings::ove_tls_handshake(self.handle, sock.tls_handle(), &c) };
+        Error::from_code(rc)?;
+        Ok(self)
     }
 
     /// Send data over the encrypted session.
@@ -150,7 +207,7 @@ impl Session {
     ///
     /// # Errors
     /// Returns an error if the send fails.
-    pub fn send(&self, data: &[u8]) -> Result<usize> {
+    pub fn send(&mut self, data: &[u8]) -> Result<usize> {
         let mut sent: usize = 0;
         let rc = unsafe {
             bindings::ove_tls_send(
@@ -171,7 +228,7 @@ impl Session {
     /// # Errors
     /// Returns an error if the receive fails or the peer closed the
     /// connection.
-    pub fn recv(&self, buf: &mut [u8]) -> Result<usize> {
+    pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut received: usize = 0;
         let rc = unsafe {
             bindings::ove_tls_recv(
@@ -185,13 +242,34 @@ impl Session {
         Ok(received)
     }
 
-    /// Shut down the TLS session (sends `close_notify`).
-    ///
-    /// The underlying socket is NOT closed -- the caller must close it
-    /// separately.
-    pub fn close(&self) {
+    /// Send `close_notify` and release the stream without closing it.
+    pub fn close(self) {
         unsafe { bindings::ove_tls_close(self.handle) }
     }
 }
 
-crate::ove_handle_impl!(Session, ove_tls_destroy, ove_tls_deinit, send_only);
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        #[cfg(not(zero_heap))]
+        unsafe {
+            bindings::ove_tls_destroy(self.handle)
+        }
+        #[cfg(zero_heap)]
+        {
+            unsafe { bindings::ove_tls_deinit(self.handle) }
+            self.claim.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl core::fmt::Debug for Session<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Session")
+            .field("handle", &self.handle)
+            .finish_non_exhaustive()
+    }
+}
+
+// SAFETY: TcpStream is Send and native TLS permits exclusive transfer
+// between threads. The raw handle keeps Session non-Sync.
+unsafe impl Send for Session<'_> {}
