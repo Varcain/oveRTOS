@@ -22,15 +22,27 @@
  */
 
 #include "ove/timer.h"
+#include "ove/irq.h"
 #include "ove/storage.h"
 #include "ove_backend_common.h"
 #include "ove_ns_to_ticks.h"
+#include <errno.h>
 #include <nuttx/irq.h>
+#include <nuttx/sched.h>
 #include <nuttx/wdog.h>
 #include <nuttx/wqueue.h>
+#include <stdbool.h>
 #include <string.h>
 
+#if defined(CONFIG_SMP) || !defined(CONFIG_SCHED_HPWORK) || !defined(CONFIG_SCHED_HPNTHREADS) || \
+	(CONFIG_SCHED_HPNTHREADS != 1)
+#error "oveRTOS NuttX timers require single-CPU HPWORK with CONFIG_SCHED_HPNTHREADS=1"
+#endif
+
 #define OVE_TIMER_WORKQUEUE HPWORK
+
+static ove_timer_t active_timer;
+static struct tcb_s *active_worker;
 
 /* Convert a period to watchdog ticks.  A sub-tick period still arms (a
  * zero-tick delay would fire immediately or be rejected; the Embassy time
@@ -58,15 +70,46 @@ static int period_to_ticks(uint64_t period_ns, clock_t *ticks)
 static void timer_work_handler(void *arg)
 {
 	struct ove_timer *ctx = arg;
-	if (ctx != NULL && ctx->callback != NULL) {
-		ctx->callback(ctx, ctx->user_data);
+	if (ctx == NULL) {
+		return;
 	}
+
+	irqstate_t flags = enter_critical_section();
+	ove_timer_fn callback = ctx->callback;
+	void *user_data = ctx->user_data;
+	if (callback == NULL) {
+		if (ctx->outstanding > 0) {
+			ctx->outstanding--;
+		}
+		leave_critical_section(flags);
+		return;
+	}
+	active_timer = ctx;
+	active_worker = nxsched_self();
+	leave_critical_section(flags);
+
+	callback(ctx, user_data);
+
+	flags = enter_critical_section();
+	if (active_timer == ctx) {
+		active_timer = NULL;
+		active_worker = NULL;
+	}
+	if (ctx->outstanding > 0) {
+		ctx->outstanding--;
+	}
+	leave_critical_section(flags);
 }
 
 /* IRQ-context half of a firing: re-arm (periodic) and defer the callback. */
 static void timer_wd_expiry(wdparm_t arg)
 {
 	struct ove_timer *ctx = (struct ove_timer *)arg;
+	irqstate_t flags = enter_critical_section();
+	if (ctx->callback == NULL) {
+		leave_critical_section(flags);
+		return;
+	}
 
 	/* Re-arm before queuing the work so the period isn't skewed by the
 	 * callback's run time. */
@@ -77,7 +120,14 @@ static void timer_wd_expiry(wdparm_t arg)
 		wd_start(&ctx->wdog, ticks, timer_wd_expiry, (wdparm_t)ctx);
 	}
 
-	work_queue(OVE_TIMER_WORKQUEUE, &ctx->work, timer_work_handler, ctx, 0);
+	bool avail = work_available(&ctx->work);
+	if (avail) {
+		ctx->outstanding++;
+	}
+	if (work_queue(OVE_TIMER_WORKQUEUE, &ctx->work, timer_work_handler, ctx, 0) < 0 && avail) {
+		ctx->outstanding--;
+	}
+	leave_critical_section(flags);
 }
 
 static int timer_setup(struct ove_timer *ctx, ove_timer_fn callback, void *user_data,
@@ -91,13 +141,51 @@ static int timer_setup(struct ove_timer *ctx, ove_timer_fn callback, void *user_
 	return OVE_OK;
 }
 
-/* Stop future firings, then block until any callback already running on the
- * work queue has returned — so the caller may safely free the storage. */
-static void timer_cleanup(struct ove_timer *ctx)
+/* Stop future firings, cancel pending work, then block until any dequeued or
+ * running handler finishes its final storage access. */
+static int timer_deinit_checked(ove_timer_t timer)
 {
-	wd_cancel(&ctx->wdog);
-	ctx->callback = NULL;
-	work_cancel_sync(OVE_TIMER_WORKQUEUE, &ctx->work);
+	if (timer == NULL) {
+		return OVE_ERR_INVALID_PARAM;
+	}
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING)) {
+		return OVE_ERR_BUSY;
+	}
+
+	irqstate_t flags = enter_critical_section();
+	struct tcb_s *self = nxsched_self();
+	if (active_timer == timer && active_worker != NULL && active_worker == self) {
+		leave_critical_section(flags);
+		return OVE_ERR_BUSY;
+	}
+
+	timer->callback = NULL;
+	int wd_rc = wd_cancel(&timer->wdog);
+	int wk_rc = 0;
+	if (!work_available(&timer->work)) {
+		wk_rc = work_cancel(OVE_TIMER_WORKQUEUE, &timer->work);
+		if (wk_rc == 0 && work_available(&timer->work) && timer->outstanding > 0) {
+			timer->outstanding--;
+		} else if (wk_rc == 0) {
+			wk_rc = -EIO;
+		}
+	}
+	leave_critical_section(flags);
+
+	if ((wd_rc != 0 && wd_rc != -EINVAL) || wk_rc != 0) {
+		__builtin_trap();
+	}
+
+	int sync_rc = work_cancel_sync(OVE_TIMER_WORKQUEUE, &timer->work);
+
+	flags = enter_critical_section();
+	uint8_t rem = timer->outstanding;
+	leave_critical_section(flags);
+
+	if (sync_rc < 0 || sync_rc > 1 || rem != 0) {
+		__builtin_trap();
+	}
+	return OVE_OK;
 }
 
 /* ─── _init / _deinit ────────────────────────────────────────────────── */
@@ -121,26 +209,43 @@ int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_time
 
 void ove_timer_deinit(ove_timer_t timer)
 {
-	if (timer != NULL) {
-		timer_cleanup(timer);
+	if (timer != NULL && timer_deinit_checked(timer) != OVE_OK) {
+		__builtin_trap();
 	}
 }
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
 
-int ove_timer_start(ove_timer_t timer)
+static int timer_arm(ove_timer_t timer, bool update, uint64_t period_ns)
 {
 	DEBUGASSERT(timer != NULL);
 	struct ove_timer *ctx = timer;
 
+	irqstate_t flags = enter_critical_section();
+	if (ctx->callback == NULL) {
+		leave_critical_section(flags);
+		return OVE_ERR_BUSY;
+	}
+
+	uint64_t target_ns = update ? period_ns : ctx->period_ns;
 	clock_t ticks;
-	int ret = period_to_ticks(ctx->period_ns, &ticks);
+	int ret = period_to_ticks(target_ns, &ticks);
 	if (ret != OVE_OK) {
+		leave_critical_section(flags);
 		return ret;
 	}
 
 	ret = wd_start(&ctx->wdog, ticks, timer_wd_expiry, (wdparm_t)ctx);
+	if (ret == 0 && update) {
+		ctx->period_ns = period_ns;
+	}
+	leave_critical_section(flags);
 	return ret == 0 ? OVE_OK : ove_errno_to_ove(-ret);
+}
+
+int ove_timer_start(ove_timer_t timer)
+{
+	return timer_arm(timer, false, 0);
 }
 
 int ove_timer_stop(ove_timer_t timer)
@@ -152,34 +257,23 @@ int ove_timer_stop(ove_timer_t timer)
 	 * may still run once after this returns (matches the prior behavior and
 	 * the test's "<= +1 after stop" tolerance); teardown's
 	 * work_cancel_sync() is what guarantees no callback survives free. */
+	irqstate_t flags = enter_critical_section();
 	wd_cancel(&ctx->wdog);
+	leave_critical_section(flags);
 	return OVE_OK;
 }
 
 int ove_timer_reset(ove_timer_t timer)
 {
-	DEBUGASSERT(timer != NULL);
-	ove_timer_stop(timer);
-	return ove_timer_start(timer);
+	return timer_arm(timer, false, 0);
 }
 
 int ove_timer_set_period_ns(ove_timer_t timer, uint64_t period_ns)
 {
-	struct ove_timer *ctx = timer;
-	if (ctx == NULL) {
+	if (timer == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	/* Refuse before touching the timer, which keeps its old period. */
-	clock_t ticks;
-	if (period_to_ticks(period_ns, &ticks) != OVE_OK) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	/* The watchdog reads it in interrupt context, and 64 bits are two
-	 * stores on a 32-bit core. */
-	irqstate_t flags = enter_critical_section();
-	ctx->period_ns = period_ns;
-	leave_critical_section(flags);
-	return ove_timer_start(ctx);
+	return timer_arm(timer, true, period_ns);
 }
 
 uint64_t ove_timer_get_period_ns(ove_timer_t timer)

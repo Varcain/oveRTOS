@@ -119,6 +119,7 @@ struct ove_timer {
 	void *user_data;
 	uint64_t period_ns;
 	int one_shot;
+	uint8_t outstanding;
 };
 
 typedef struct ove_timer ove_timer_storage_t;

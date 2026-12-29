@@ -141,12 +141,12 @@ pub const Timer = struct {
 
     /// Idempotent — clears `handle` and `storage` after teardown so a
     /// redundant `defer t.deinit()` after an explicit `deinit()` is a safe
-    /// no-op. On FreeRTOS, Zephyr and host POSIX, release a live timer only
-    /// where blocking is allowed, outside the FreeRTOS timer service task,
-    /// all host timer callbacks and the timer's own running Zephyr system
-    /// work-queue callback (retiring an unrelated timer from Zephyr's system
-    /// worker or draining from an external thread remains allowed). Refusal
-    /// or unrecoverable cleanup failure traps even in release builds.
+    /// no-op. Release a live timer only where blocking is allowed, outside
+    /// the FreeRTOS timer service task, all host timer callbacks, and the
+    /// timer's own running Zephyr system work-queue or NuttX HPWORK
+    /// callback (retiring an unrelated timer from Zephyr's system worker or
+    /// NuttX HPWORK, or draining from an external thread, remains allowed).
+    /// Refusal or unrecoverable cleanup failure traps even in release builds.
     pub fn deinit(self: *Timer) void {
         if (self.handle) |h| {
             c.ove_timer_deinit(h);

@@ -51,3 +51,23 @@ foreach(bits 32 64)
   endforeach()
  endforeach()
 endforeach()
+
+foreach(bits 32 64)
+ set(name "native_timer_${bits}")
+ add_executable(${name} native_timer.c)
+ add_test(NAME ${name} COMMAND ${name})
+ set_tests_properties(${name} PROPERTIES TIMEOUT 10)
+ target_compile_definitions(${name} PRIVATE _GNU_SOURCE NDEBUG=1
+    OVE_CLOCK_BITS=${bits} OVE_TICK_NS=1000000
+    OVE_TIMER_BACKEND_SOURCE="${OVE_NUTTX_SOURCE_DIR}/nuttx_timer.c")
+ target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdk"
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${OVE_ROOT}/tests/sync_contracts/sdk/nuttx"
+    "${OVE_ROOT}/backends/nuttx/include"
+    "${OVE_ROOT}/backends/common" "${OVE_ROOT}/include")
+ target_link_libraries(${name} PRIVATE pthread)
+ target_compile_options(${name} PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter -O1 -g)
+ if(OVE_SANITIZE)
+  target_compile_options(${name} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  target_link_options(${name} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+ endif()
+endforeach()

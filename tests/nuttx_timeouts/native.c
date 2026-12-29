@@ -7,7 +7,9 @@
 #include <limits.h>
 #include <nuttx/clock.h>
 #include <nuttx/irq.h>
+#include <nuttx/sched.h>
 #include <nuttx/semaphore.h>
+#include "ove/irq.h"
 #include "ove/queue.h"
 #include "ove/sync.h"
 #include "ove/eventgroup.h"
@@ -20,6 +22,11 @@
  * are recorded and returned from; they are never forwarded to a real kernel. */
 static unsigned checks, failures, timed, untimed, clocks, posts, depth, live;
 static unsigned starts, cancels, queued, callbacks, wait_count;
+static struct tcb_s caller_tcb = {.pid = 1}, worker_tcb = {.pid = 2};
+static struct tcb_s *current_tcb = &caller_tcb;
+static struct work_s *dequeued_work;
+static worker_t dequeued;
+static void *dequeued_arg;
 static uint32_t delays[16];
 static clock_t now;
 static int wait_status;
@@ -82,6 +89,14 @@ void leave_critical_section(irqstate_t flags)
 bool up_interrupt_context(void)
 {
 	return false;
+}
+struct tcb_s *nxsched_self(void)
+{
+	return current_tcb;
+}
+uint32_t ove_sync_context(void)
+{
+	return OVE_SYNC_CONTEXT_PRODUCER | OVE_SYNC_CONTEXT_RESOURCE | OVE_SYNC_CONTEXT_BLOCKING;
 }
 void sched_lock(void)
 {
@@ -214,29 +229,70 @@ int wd_start(struct wdog_s *w, clock_t ticks, wdentry_t entry, wdparm_t arg)
 int wd_cancel(struct wdog_s *w)
 {
 	++cancels;
+	if (!w->active)
+		return -EINVAL;
 	w->active = 0;
 	return 0;
 }
-int work_queue(int id, struct work_s *w, void (*handler)(void *), void *arg, clock_t delay)
+int work_queue(int id, struct work_s *w, worker_t handler, void *arg, clock_t delay)
 {
 	(void)id;
 	(void)delay;
 	++queued;
-	w->pending = 1;
-	handler(arg);
-	w->pending = 0;
+	w->worker = handler;
+	w->arg = arg;
 	return 0;
+}
+int work_cancel(int id, struct work_s *w)
+{
+	(void)id;
+	if (!work_available(w)) {
+		w->worker = NULL;
+		w->arg = NULL;
+	}
+	return 0;
+}
+static void dequeue_work(struct work_s *w)
+{
+	check(!work_available(w) && dequeued == NULL, "dequeue pending work item");
+	dequeued_work = w;
+	dequeued = w->worker;
+	dequeued_arg = w->arg;
+	w->worker = NULL;
+	w->arg = NULL;
+}
+static void run_dequeued(void)
+{
+	check(depth == 0 && dequeued != NULL, "worker invokes dequeued handler unlocked");
+	worker_t fn = dequeued;
+	void *arg = dequeued_arg;
+	dequeued = NULL;
+	dequeued_arg = NULL;
+	dequeued_work = NULL;
+	struct tcb_s *prev = current_tcb;
+	current_tcb = &worker_tcb;
+	fn(arg);
+	current_tcb = prev;
 }
 int work_cancel_sync(int id, struct work_s *w)
 {
 	(void)id;
-	w->pending = 0;
+	check(depth == 0, "work_cancel_sync runs outside IRQ lock");
+	if (!work_available(w)) {
+		w->worker = NULL;
+		w->arg = NULL;
+	}
+	if (dequeued_work == w && dequeued != NULL) {
+		run_dequeued();
+		return 1;
+	}
 	return 0;
 }
 static void timer_callback(ove_timer_t t, void *data)
 {
 	(void)t;
 	(void)data;
+	check(depth == 0 && current_tcb == &worker_tcb, "timer callback runs unlocked on worker");
 	++callbacks;
 }
 static void group_wake(void)
@@ -499,6 +555,49 @@ static void stream_cases(void)
 	ove_stream_destroy(s);
 #endif
 }
+static void timer_drain_cases(void)
+{
+	ove_timer_storage_t storage;
+	ove_timer_t t;
+
+	/* Pending work canceled under lock without running the user callback. */
+	unsigned before_cb = callbacks;
+	check(ove_timer_init_ns(&t, &storage, timer_callback, NULL, NSEC_PER_TICK, 0) == OVE_OK &&
+		      ove_timer_start(t) == OVE_OK,
+	      "queued drain setup");
+	t->wdog.handler(t->wdog.arg);
+	check(!work_available(&t->work) && t->outstanding == 1, "expiry queued work");
+	ove_timer_deinit(t);
+	check(work_available(&t->work) && t->outstanding == 0 && callbacks == before_cb,
+	      "queued drain cancels pending item without invoking callback");
+
+	/* Dequeued unentered handler runs during join, skips callback, and drains. */
+	check(ove_timer_init_ns(&t, &storage, timer_callback, NULL, NSEC_PER_TICK, 0) == OVE_OK &&
+		      ove_timer_start(t) == OVE_OK,
+	      "dequeued drain setup");
+	t->wdog.handler(t->wdog.arg);
+	dequeue_work(&t->work);
+	check(work_available(&t->work) && t->outstanding == 1 && dequeued != NULL,
+	      "worker dequeued work before handler entry");
+	ove_timer_deinit(t);
+	check(dequeued == NULL && t->outstanding == 0 && callbacks == before_cb,
+	      "deinit waits for dequeued handler and skips retired callback");
+
+	/* Pending replacement coalesces and stop stays distinct from retirement. */
+	check(ove_timer_init_ns(&t, &storage, timer_callback, NULL, NSEC_PER_TICK, 0) == OVE_OK &&
+		      ove_timer_start(t) == OVE_OK,
+	      "coalesce and reuse setup");
+	t->wdog.handler(t->wdog.arg);
+	t->wdog.handler(t->wdog.arg);
+	check(!work_available(&t->work) && t->outstanding == 1, "pending replacement coalesces");
+	dequeue_work(&t->work);
+	run_dequeued();
+	check(callbacks == before_cb + 1 && t->outstanding == 0, "coalesced item runs once");
+	check(ove_timer_stop(t) == OVE_OK && ove_timer_start(t) == OVE_OK,
+	      "stop keeps timer armable");
+	ove_timer_deinit(t);
+	check(t->outstanding == 0 && !t->wdog.active, "reused storage retires cleanly");
+}
 static void timer_cases(void)
 {
 	ove_timer_storage_t storage, original, sentinel;
@@ -534,6 +633,8 @@ static void timer_cases(void)
 			unsigned before = starts;
 			unsigned before_callbacks = callbacks;
 			t->wdog.handler(t->wdog.arg);
+			dequeue_work(&t->work);
+			run_dequeued();
 			check(starts == before + (shot ? 0 : 1) &&
 				      callbacks == before_callbacks + 1 &&
 				      t->wdog.delay == expected,
@@ -576,6 +677,7 @@ int main(void)
 	group_cases();
 	stream_cases();
 	timer_cases();
+	timer_drain_cases();
 	check(depth == 0 && live == 0, "all inert resource lifecycles retire");
 	printf("nuttx timeout native observers: clock=%u tick=%u heap=%u checks=%u failures=%u\n",
 	       OVE_CLOCK_BITS, OVE_TICK_NS,

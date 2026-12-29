@@ -111,13 +111,12 @@ OVE_NODISCARD int ove_timer_init(ove_timer_t *timer, ove_timer_storage_t *storag
  * to return, so the caller can reuse the storage once this returns. Never
  * call it from the timer's own callback, which would wait for itself.
  *
- * On FreeRTOS, Zephyr and host POSIX, use a thread allowed to block
- * (@c OVE_SYNC_CONTEXT_BLOCKING), outside the FreeRTOS timer service task,
- * all host timer callbacks and the timer's own running Zephyr system
- * work-queue callback (retiring an unrelated timer from Zephyr's system
- * worker or draining from an external thread remains allowed). These
- * backends trap if cleanup is refused or fails irrecoverably, even in
- * release builds.
+ * Use a thread allowed to block (@c OVE_SYNC_CONTEXT_BLOCKING), outside the
+ * FreeRTOS timer service task, all host timer callbacks, and the timer's
+ * own running Zephyr system work-queue or NuttX HPWORK callback (retiring
+ * an unrelated timer from Zephyr's system worker or NuttX HPWORK, or
+ * draining from an external thread, remains allowed). Refusal or
+ * unrecoverable cleanup failure traps even in release builds.
  *
  * @note Requires @c CONFIG_OVE_TIMER.
  *

@@ -39,14 +39,15 @@ ISRs, have finished using the timer and cannot start new operations. Keep callba
 alive until cleanup returns. Do not stop the thread performing cleanup or
 hold a lock the callback needs while waiting for it to finish.
 
-On FreeRTOS, Zephyr and host POSIX, release a live timer only from a thread
-where `ove_sync_context()` reports `OVE_SYNC_CONTEXT_BLOCKING`. On FreeRTOS
-the scheduler must be running, and the timer service task cannot release any
-timer. On Zephyr, a timer cannot retire itself from its own running system
-work-queue callback, while retiring an unrelated timer from the system worker
-or draining from an external thread remains allowed. On host POSIX, all timer
-callbacks and async critical sections are excluded. These backends trap on
-refusal or unrecoverable cleanup failure, even in release builds.
+Release a live timer only from a thread where `ove_sync_context()` reports
+`OVE_SYNC_CONTEXT_BLOCKING`. On FreeRTOS the scheduler must be running, and
+the timer service task cannot release any timer. On Zephyr and NuttX, a timer
+cannot retire itself from its own running system work-queue or HPWORK
+callback, while retiring an unrelated timer from that worker or draining from
+an external thread remains allowed. On host POSIX, all timer callbacks and
+async critical sections are excluded. Cleanup traps on refusal or
+unrecoverable failure (including an unproven NuttX drain), even in release
+builds.
 
 ### State Machine
 

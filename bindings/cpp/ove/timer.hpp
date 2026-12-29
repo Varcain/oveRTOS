@@ -86,13 +86,13 @@ class Timer
 	 * @brief Destroys the timer, stopping it if running and releasing the kernel resource.
 	 *
 	 * Waits for a running callback to return, so never let the timer be
-	 * destroyed from its own callback. On FreeRTOS, Zephyr and host POSIX,
-	 * destroy only where blocking is allowed, outside the FreeRTOS timer
-	 * service task, all host timer callbacks and the timer's own running
-	 * Zephyr system work-queue callback (retiring an unrelated timer from
-	 * Zephyr's system worker or draining from an external thread remains
-	 * allowed). Refusal or unrecoverable cleanup failure traps even in
-	 * release builds.
+	 * destroyed from its own callback. Destroy only where blocking is
+	 * allowed, outside the FreeRTOS timer service task, all host timer
+	 * callbacks, and the timer's own running Zephyr system work-queue or
+	 * NuttX HPWORK callback (retiring an unrelated timer from Zephyr's
+	 * system worker or NuttX HPWORK, or draining from an external thread,
+	 * remains allowed). Refusal or unrecoverable cleanup failure traps
+	 * even in release builds.
 	 */
 	~Timer() noexcept
 	{
