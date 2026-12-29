@@ -304,17 +304,6 @@ static void test_public_create_work(void **state)
 	ove_work_free(w);
 }
 
-/* Sim watchdog backend (POSIX) has no static-storage path. */
-static void test_public_create_watchdog(void **state)
-{
-	(void)state;
-	ove_watchdog_t wd = NULL;
-	int rc = ove_watchdog_create(&wd, 5000);
-	assert_int_equal(rc, OVE_OK);
-	assert_non_null(wd);
-	ove_watchdog_destroy(wd);
-}
-
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
 #if defined(CONFIG_OVE_ZERO_HEAP) && defined(CONFIG_OVE_RTOS_ZEPHYR)
@@ -400,7 +389,6 @@ int test_public_create_run(void)
 		cmocka_unit_test_setup_teardown(test_public_create_workqueue, pub_wq_setup,
 						pub_wq_teardown),
 		cmocka_unit_test(test_public_create_work),
-		cmocka_unit_test(test_public_create_watchdog),
 #endif
 #if defined(CONFIG_OVE_ZERO_HEAP) && defined(CONFIG_OVE_RTOS_ZEPHYR)
 		cmocka_unit_test(test_public_create_no_kernel_heap),

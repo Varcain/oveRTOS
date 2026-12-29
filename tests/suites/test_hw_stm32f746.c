@@ -57,9 +57,8 @@ static void test_hw_watchdog_real_reset(void **state)
 		return;
 	}
 
-	static ove_watchdog_storage_t storage;
 	ove_watchdog_t wdt = NULL;
-	int rc = ove_watchdog_init(&wdt, &storage, 1000);
+	int rc = ove_watchdog_take(&wdt, OVE_WATCHDOG_0, 1000);
 	assert_int_equal(rc, OVE_OK);
 	rc = ove_watchdog_start(wdt);
 	assert_int_equal(rc, OVE_OK);

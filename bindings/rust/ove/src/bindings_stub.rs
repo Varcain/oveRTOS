@@ -249,8 +249,6 @@ pub const OVE_HEAP_EVENTGROUP: u32 = 1;
 pub const OVE_HEAP_WORKQUEUE: u32 = 1;
 #[doc = "< Stream buffers support heap allocation."]
 pub const OVE_HEAP_STREAM: u32 = 1;
-#[doc = "< Watchdog timers support heap allocation."]
-pub const OVE_HEAP_WATCHDOG: u32 = 1;
 #[doc = "< Filesystem handles support heap allocation."]
 pub const OVE_HEAP_FS: u32 = 1;
 #[doc = "< Built-in audio utility node factories and graph buffer storage."]
@@ -3080,13 +3078,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[doc = " @brief Deinitialise a statically-allocated watchdog timer.\n\n The caller may reuse the storage after return. The device may remain\n armed. To disarm it, call @ref ove_watchdog_stop and check for success\n before releasing the handle.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_init.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_deinit(wdt: ove_watchdog_t);
-}
-unsafe extern "C" {
-    pub fn ove_watchdog_create(wdt: *mut ove_watchdog_t, timeout_ms: u32) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " @brief Destroy a heap-allocated watchdog timer.\n\n Frees the handle. The device may remain armed. To disarm it, call\n @ref ove_watchdog_stop and check for success before freeing the handle.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_create.\n @note Requires @c CONFIG_OVE_WATCHDOG and @c OVE_HEAP_WATCHDOG."]
-    pub fn ove_watchdog_destroy(wdt: ove_watchdog_t);
 }
 unsafe extern "C" {
     #[doc = " @brief Start (arm) the watchdog timer.\n\n Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed\n at intervals shorter than the configured timeout, or the system will reset.\n A failed start can leave the watchdog armed.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]

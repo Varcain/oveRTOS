@@ -122,35 +122,38 @@ If the countdown expires, the backend can reset the system.
 
 ### Watchdog Lifecycle
 
+Select `OVE_WATCHDOG_0` explicitly in both heap modes. The driver uses
+internal storage. A competing take returns `OVE_ERR_BUSY` during setup,
+use and cleanup. Failed setup releases the claim. Serialize all access
+to the handle and release it exactly once when finished.
+
 ```mermaid
 stateDiagram-v2
-    [*] --> READY: create() / init()
+    [*] --> READY: take() succeeds
     READY --> RUNNING: start() succeeds
     RUNNING --> RUNNING: feed() resets countdown
     RUNNING --> STOPPED: stop() succeeds
-    STOPPED --> [*]: destroy() / deinit()
-    READY --> [*]: destroy() / deinit()
+    STOPPED --> [*]: release()
+    READY --> [*]: release()
 ```
 
 **Releasing the handle can leave the watchdog armed.** To disarm it, call
-`ove_watchdog_stop()` and check for `OVE_OK` before cleanup. If stopping fails,
-keep the handle and continue feeding the running watchdog to avoid a reset.
+`ove_watchdog_stop()` and check for `OVE_OK` before cleanup. If starting or
+stopping fails, keep the handle and continue feeding because the watchdog
+may be running.
 For example, `ove_watchdog_stop()` returns `OVE_ERR_NOT_SUPPORTED` for the
 STM32 IWDG on FreeRTOS and the STM32F746 Discovery IWDG on NuttX.
 
-You can reuse caller storage after `ove_watchdog_deinit()` returns. The
-driver may still reject a new configuration or a restart. The Zephyr
-backend installs a timeout during initialisation and makes no attempt
-to remove it during deinit.
+Stopping retains ownership. Release invalidates all copies of the handle.
+The driver may still reject a new configuration or a restart. The Zephyr
+backend installs a timeout during setup and leaves it installed on release.
 
 ### Watchdog API
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `ove_watchdog_init` | `(wdt, storage, timeout_ms) → int` | Initialise using caller-supplied static storage |
-| `ove_watchdog_deinit` | `(wdt) → void` | Release the handle so the caller can reuse its storage |
-| `ove_watchdog_create` | `(wdt, timeout_ms) → int` | Allocate and initialise a handle in heap mode |
-| `ove_watchdog_destroy` | `(wdt) → void` | Free a heap-allocated handle |
+| `ove_watchdog_take` | `(wdt, id, timeout_ms) → int` | Claim a device with a nonzero timeout |
+| `ove_watchdog_release` | `(wdt) → void` | Release the claim after cleanup |
 | `ove_watchdog_start` | `(wdt) → int` | Arm the watchdog; begin countdown |
 | `ove_watchdog_stop` | `(wdt) → int` | Disarm the watchdog if supported |
 | `ove_watchdog_feed` | `(wdt) → int` | Reset the countdown to `timeout_ms`; must be called periodically |
@@ -162,27 +165,24 @@ to remove it during deinit.
 
 #define WDT_TIMEOUT_MS 5000
 
-static ove_watchdog_t wdt;
-
 static void heartbeat_thread(void *arg)
 {
     (void)arg;
 
-    /* Create watchdog with a 5-second timeout */
-    if (ove_watchdog_create(&wdt, WDT_TIMEOUT_MS) != OVE_OK) {
-        OVE_LOG_ERR("Watchdog create failed");
+    ove_watchdog_t wdt;
+    if (ove_watchdog_take(&wdt, OVE_WATCHDOG_0, WDT_TIMEOUT_MS) != OVE_OK) {
+        OVE_LOG_ERR("Watchdog acquisition failed");
         return;
     }
 
     if (ove_watchdog_start(wdt) != OVE_OK)
-        return;
-    OVE_LOG_INF("Watchdog armed (%d ms)", WDT_TIMEOUT_MS);
+        OVE_LOG_ERR("Watchdog start failed, device may be armed");
 
     for (;;) {
         /* Feed every 2 seconds — well within the 5-second window */
         ove_thread_sleep_ms(2000);
-        ove_watchdog_feed(wdt);
-        OVE_LOG_DBG("Watchdog fed");
+        if (ove_watchdog_feed(wdt) != OVE_OK)
+            OVE_LOG_ERR("Watchdog feed failed");
     }
 }
 ```
@@ -206,4 +206,4 @@ static void heartbeat_thread(void *arg)
 | `ove/led.h` | LED set, toggle, and count |
 | `ove/board.h` | Board init, name, and descriptor pointer |
 | `ove/board_types.h` | `ove_board_desc` and `ove_led_desc` struct definitions |
-| `ove/watchdog.h` | Watchdog storage type, all watchdog functions |
+| `ove/watchdog.h` | Watchdog device selector and all watchdog functions |

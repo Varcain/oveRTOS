@@ -7,7 +7,6 @@
  */
 
 #include "ove/watchdog.h"
-#include "ove_backend_common.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -48,38 +47,6 @@ void ove_watchdog_deinit(ove_watchdog_t wdt)
 		close(wdt->fd);
 	}
 }
-
-/* ─── _create / _destroy ─────────────────────────────────────────────── */
-
-#ifdef OVE_HEAP_WATCHDOG
-int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms)
-{
-	struct ove_watchdog *nw;
-
-	if (wdt == NULL || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	nw = OVE_BACKEND_MALLOC(sizeof(*nw));
-	if (nw == NULL) {
-		return OVE_ERR_NO_MEMORY;
-	}
-
-	int ret = ove_watchdog_init(wdt, nw, timeout_ms);
-	if (ret != OVE_OK) {
-		OVE_BACKEND_FREE(nw);
-	}
-	return ret;
-}
-
-void ove_watchdog_destroy(ove_watchdog_t wdt)
-{
-	if (wdt != NULL) {
-		ove_watchdog_deinit(wdt);
-		OVE_BACKEND_FREE(wdt);
-	}
-}
-#endif /* OVE_HEAP_WATCHDOG */
 
 /* ─── start / stop / feed ────────────────────────────────────────────── */
 

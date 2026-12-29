@@ -261,17 +261,6 @@ static inline int ove_test_workqueue_create(ove_workqueue_t *wq, ove_workqueue_s
 #endif
 }
 
-static inline int ove_test_watchdog_create(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage,
-					   uint32_t timeout_ms)
-{
-#ifdef CONFIG_OVE_ZERO_HEAP
-	return ove_watchdog_init(wdt, storage, timeout_ms);
-#else
-	(void)storage;
-	return ove_watchdog_create(wdt, timeout_ms);
-#endif
-}
-
 /* ── Object destruction helpers ──────────────────────────────────────── */
 
 static inline void ove_test_mutex_destroy(ove_mutex_t mtx)
@@ -370,15 +359,6 @@ static inline void ove_test_work_destroy(ove_work_t work)
 	ove_work_deinit(work);
 #else
 	ove_work_free(work);
-#endif
-}
-
-static inline void ove_test_watchdog_destroy(ove_watchdog_t wdt)
-{
-#ifdef CONFIG_OVE_ZERO_HEAP
-	ove_watchdog_deinit(wdt);
-#else
-	ove_watchdog_destroy(wdt);
 #endif
 }
 

@@ -13,8 +13,8 @@
  * stopped. ove_reset_cause() reads the RCC reset flags.
  */
 
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 
 #include "ove_config.h"
 #include "ove/reset.h"
@@ -93,29 +93,6 @@ void ove_watchdog_deinit(ove_watchdog_t wdt)
 {
 	(void)wdt;
 }
-
-#ifdef OVE_HEAP_WATCHDOG
-int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms)
-{
-	if (wdt == NULL || timeout_ms == 0)
-		return OVE_ERR_INVALID_PARAM;
-	struct ove_watchdog *w = calloc(1, sizeof(*w));
-	if (w == NULL)
-		return OVE_ERR_NO_MEMORY;
-	int ret = ove_watchdog_init(wdt, (ove_watchdog_storage_t *)w, timeout_ms);
-	if (ret != OVE_OK)
-		free(w);
-	return ret;
-}
-
-void ove_watchdog_destroy(ove_watchdog_t wdt)
-{
-	if (wdt != NULL) {
-		ove_watchdog_deinit(wdt);
-		free(wdt);
-	}
-}
-#endif /* OVE_HEAP_WATCHDOG */
 
 int ove_watchdog_start(ove_watchdog_t wdt)
 {

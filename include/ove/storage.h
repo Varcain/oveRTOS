@@ -317,7 +317,6 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 #define OVE_HEAP_EVENTGROUP 1 /**< Event groups support heap allocation. */
 #define OVE_HEAP_WORKQUEUE 1  /**< Work queues support heap allocation. */
 #define OVE_HEAP_STREAM 1     /**< Stream buffers support heap allocation. */
-#define OVE_HEAP_WATCHDOG 1   /**< Watchdog timers support heap allocation. */
 #define OVE_HEAP_FS 1	      /**< Filesystem handles support heap allocation. */
 #define OVE_HEAP_AUDIO 1    /**< Built-in audio utility node factories and graph buffer storage. */
 #define OVE_HEAP_INFER 1    /**< ML inference sessions support heap allocation. */

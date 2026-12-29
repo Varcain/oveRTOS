@@ -19,8 +19,8 @@
 #include "ove/reset.h"
 #include "ove/watchdog.h"
 #include "board_desc.h"
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #if defined(CONFIG_OVE_RTOS_NUTTX)
 #include <nuttx/irq.h>
 /* NVIC_IRQ_NMI in NuttX's arch-private arch/arm/src/armv7-m/nvic.h */
@@ -96,28 +96,6 @@ void ove_watchdog_deinit(ove_watchdog_t wdt)
 {
 	(void)ove_watchdog_stop(wdt);
 }
-
-#ifdef OVE_HEAP_WATCHDOG
-int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms)
-{
-	if (!wdt || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	struct ove_watchdog *w = calloc(1, sizeof(*w));
-	if (!w) {
-		return OVE_ERR_NO_MEMORY;
-	}
-	return ove_watchdog_init(wdt, (ove_watchdog_storage_t *)w, timeout_ms);
-}
-
-void ove_watchdog_destroy(ove_watchdog_t wdt)
-{
-	if (wdt) {
-		ove_watchdog_deinit(wdt);
-		free(wdt);
-	}
-}
-#endif /* OVE_HEAP_WATCHDOG */
 
 int ove_watchdog_start(ove_watchdog_t wdt)
 {

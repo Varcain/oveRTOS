@@ -11,7 +11,6 @@
  * size probes — sees the same 20-byte layout this backend writes. */
 #include "ove/watchdog.h"
 #include "ove/storage.h"
-#include "ove_backend_common.h"
 #include "FreeRTOS.h"
 static void compute_prescaler_reload(uint32_t timeout_ms, uint32_t *prescaler, uint32_t *reload)
 {
@@ -60,38 +59,6 @@ void ove_watchdog_deinit(ove_watchdog_t wdt)
 {
 	(void)wdt;
 }
-
-/* ─── _create / _destroy ─────────────────────────────────────────────── */
-
-#ifdef OVE_HEAP_WATCHDOG
-int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms)
-{
-	struct ove_watchdog *fw;
-
-	if (wdt == NULL || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	fw = OVE_BACKEND_MALLOC(sizeof(*fw));
-	if (fw == NULL) {
-		return OVE_ERR_NO_MEMORY;
-	}
-
-	int ret = ove_watchdog_init(wdt, (ove_watchdog_storage_t *)fw, timeout_ms);
-	if (ret != OVE_OK) {
-		OVE_BACKEND_FREE(fw);
-	}
-	return ret;
-}
-
-void ove_watchdog_destroy(ove_watchdog_t wdt)
-{
-	if (wdt != NULL) {
-		ove_watchdog_deinit(wdt);
-		OVE_BACKEND_FREE(wdt);
-	}
-}
-#endif /* OVE_HEAP_WATCHDOG */
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
 

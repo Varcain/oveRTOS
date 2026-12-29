@@ -19,7 +19,7 @@
  *
  * Select a device explicitly with @ref ove_watchdog_take in either heap
  * mode. Serialize all access to the live handle, including release.
- * The legacy init and create APIs bypass the claim and must not be mixed
+ * The legacy init API bypasses the claim and must not be mixed
  * with take on the same device.
  *
  * @note Requires @c CONFIG_OVE_WATCHDOG.
@@ -99,33 +99,6 @@ OVE_NODISCARD int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t 
 void ove_watchdog_deinit(ove_watchdog_t wdt);
 
 /**
- * @brief Allocate and initialise a heap-backed watchdog timer.
- *
- * Configures the watchdog with a timeout of @p timeout_ms milliseconds.
- * Use @ref ove_watchdog_start to arm the watchdog. Free the returned
- * handle with @ref ove_watchdog_destroy.
- *
- * @param[out] wdt         Receives the created watchdog handle.
- * @param[in]  timeout_ms  Watchdog timeout period in milliseconds.
- * @return OVE_OK on success, negative error code on failure.
- * @note Requires @c CONFIG_OVE_WATCHDOG and @c OVE_HEAP_WATCHDOG.
- */
-#ifdef OVE_HEAP_WATCHDOG
-OVE_NODISCARD int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms);
-
-/**
- * @brief Destroy a heap-allocated watchdog timer.
- *
- * Frees the handle. The device may remain armed. To disarm it, call
- * @ref ove_watchdog_stop and check for success before freeing the handle.
- *
- * @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_create.
- * @note Requires @c CONFIG_OVE_WATCHDOG and @c OVE_HEAP_WATCHDOG.
- */
-void ove_watchdog_destroy(ove_watchdog_t wdt);
-#endif /* OVE_HEAP_WATCHDOG */
-
-/**
  * @brief Start (arm) the watchdog timer.
  *
  * Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed
@@ -195,16 +168,6 @@ static inline void ove_watchdog_deinit(ove_watchdog_t w)
 	(void)w;
 }
 
-OVE_NODISCARD static inline int ove_watchdog_create(ove_watchdog_t *w, uint32_t t)
-{
-	(void)w;
-	(void)t;
-	return OVE_ERR_NOT_SUPPORTED;
-}
-static inline void ove_watchdog_destroy(ove_watchdog_t w)
-{
-	(void)w;
-}
 OVE_NODISCARD static inline int ove_watchdog_start(ove_watchdog_t w)
 {
 	(void)w;

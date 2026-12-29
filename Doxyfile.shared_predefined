@@ -33,7 +33,6 @@ PREDEFINED = OVE_HEAP_THREAD=1 \
              OVE_HEAP_EVENTGROUP=1 \
              OVE_HEAP_WORKQUEUE=1 \
              OVE_HEAP_FS=1 \
-             OVE_HEAP_WATCHDOG=1 \
              OVE_HEAP_SYNC=1 \
              OVE_HEAP_UART=1 \
              OVE_HEAP_SPI=1 \

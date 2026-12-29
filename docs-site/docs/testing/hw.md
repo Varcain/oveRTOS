@@ -138,7 +138,7 @@ a coverage gap Renode/QEMU can't.
 
 Runs **first** in the suite (and the suite runs **first** in
 `suites.inc`).  On boot #1 it arms a 1 s IWDG via
-`ove_watchdog_init` / `ove_watchdog_start`, busy-waits 2.5 s
+`ove_watchdog_take` with `OVE_WATCHDOG_0` and `ove_watchdog_start`, busy-waits 2.5 s
 without kicking; the MCU resets.  On boot #2 it detects
 `RCC->CSR.IWDGRSTF`, clears it, and returns OK.  The runner's
 "exit on first `=== Summary:`" logic naturally picks up the second

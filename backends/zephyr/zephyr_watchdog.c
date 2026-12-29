@@ -8,7 +8,6 @@
 
 #include "ove/watchdog.h"
 #include "ove/reset.h"
-#include "ove_backend_common.h"
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/drivers/watchdog.h>
@@ -92,33 +91,6 @@ void ove_watchdog_deinit(ove_watchdog_t wdt)
 {
 	(void)wdt;
 }
-
-/* ─── _create / _destroy ─────────────────────────────────────────────── */
-
-#ifdef OVE_HEAP_WATCHDOG
-int ove_watchdog_create(ove_watchdog_t *wdt, uint32_t timeout_ms)
-{
-	if (wdt == NULL || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	struct ove_watchdog *zw = OVE_BACKEND_MALLOC(sizeof(*zw));
-	if (zw == NULL) {
-		return OVE_ERR_NO_MEMORY;
-	}
-
-	int ret = ove_watchdog_init(wdt, zw, timeout_ms);
-	if (ret != OVE_OK) {
-		OVE_BACKEND_FREE(zw);
-	}
-	return ret;
-}
-
-void ove_watchdog_destroy(ove_watchdog_t wdt)
-{
-	OVE_BACKEND_FREE(wdt);
-}
-#endif /* OVE_HEAP_WATCHDOG */
 
 /* ─── start / stop / feed ────────────────────────────────────────────── */
 

@@ -58,7 +58,6 @@ static ove_thread_t g_wd;
 #endif
 OVE_THREAD_DEFINE(g_wd_storage, WD_STACK_SIZE);
 static ove_watchdog_t g_wd_dog;
-static ove_watchdog_storage_t g_wd_dog_storage;
 static int g_wd_started;
 
 static int wd_should_feed(int active, int hb_advanced)
@@ -104,14 +103,17 @@ static void wd_selftest_maybe_trip(void)
 static void wd_body(void *arg)
 {
 	(void)arg;
-	if (ove_watchdog_init(&g_wd_dog, &g_wd_dog_storage, WD_TIMEOUT_MS) != OVE_OK ||
-	    ove_watchdog_start(g_wd_dog) != OVE_OK) {
-		ove_lxp_console_write(
-			"[wd] FAIL: could not arm IWDG; running without a watchdog\n");
+	if (ove_watchdog_take(&g_wd_dog, OVE_WATCHDOG_0, WD_TIMEOUT_MS) != OVE_OK) {
+		ove_lxp_console_write("[wd] FAIL: could not acquire IWDG\n");
 		return;
 	}
-	ove_lxp_console_write(
-		"[wd] IWDG armed: 2000ms timeout, fed every 250ms while the host stays live\n");
+	int started = ove_watchdog_start(g_wd_dog) == OVE_OK;
+	if (started) {
+		ove_lxp_console_write(
+			"[wd] IWDG armed: 2000ms timeout, fed every 250ms while the host stays live\n");
+	} else {
+		ove_lxp_console_write("[wd] FAIL: IWDG start failed, device may be armed\n");
+	}
 
 	uint32_t last = 0;
 	int primed = 0;
@@ -128,7 +130,7 @@ static void wd_body(void *arg)
 		if (feed)
 			(void)ove_watchdog_feed(g_wd_dog);
 #if defined(CONFIG_OVE_WATCHDOG_SELFTEST)
-		if (!tripped && cycle >= 16 && h.active) {
+		if (started && !tripped && cycle >= 16 && h.active) {
 			tripped = 1;
 			wd_selftest_maybe_trip();
 		}
