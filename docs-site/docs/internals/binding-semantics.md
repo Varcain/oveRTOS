@@ -595,6 +595,31 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 | Already pending or running | `Error::Busy` | `Error::Busy` | `error.Busy` |
 | No room (interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
 
+In C++, replace the queue constructor that took a name and priority with
+an empty owner and a checked `start()` call. Both heap modes support arrays.
+
+```cpp
+// Inside a function returning ove::Result<>.
+ove::Workqueue<4096> queues[2];
+if (auto result = queues[0].start("first", OVE_PRIO_NORMAL); !result)
+    return result;
+if (auto result = queues[1].start("second", OVE_PRIO_NORMAL); !result)
+    return result;
+// Declare work items here so they are destroyed before the queues.
+```
+
+Each zero-heap owner embeds its own queue and stack. Choose storage with
+enough room for both and keep it at a stable address. Heap owners support
+move construction. Neither mode supports move assignment. A failed start
+leaves an empty owner available for retry. Starting a live queue returns
+`Error::Busy` and leaves the worker running.
+
+Destroy submitted C++ `Work` items before closing the queue. These legacy
+items do not retain it. Call `close()` from another thread that can block.
+An empty queue closes successfully. On `Error::Busy` keep the owner alive
+and retry. Successful close permits restart. Destruction closes a live
+queue and traps on refusal even in release builds.
+
 Rust's `ove::workqueue!(c"worker", Priority::Normal, 4096)` returns
 `Result<Workqueue>` in both modes. Use `?` to propagate errors. In heap mode
 each call uses `Workqueue::new`. In zero-heap mode each macro expansion

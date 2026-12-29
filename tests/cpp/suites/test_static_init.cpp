@@ -164,7 +164,8 @@ static void test_cpp_static_watchdog_init(void **state)
 static void test_cpp_static_workqueue_init(void **state)
 {
 	(void)state;
-	ove::Workqueue<4096> wq("test_wq", OVE_PRIO_NORMAL);
+	ove::Workqueue<4096> wq;
+	assert_ok(wq.start("test_wq", OVE_PRIO_NORMAL));
 	assert_true(wq.valid());
 }
 

@@ -33,7 +33,9 @@ static void work_handler(ove_work_t work)
 #ifndef CONFIG_OVE_ZERO_HEAP
 static void wq_create_destroy_run()
 {
-	BenchWQ wq("bench_wq", OVE_PRIO_NORMAL);
+	BenchWQ wq;
+	if (!wq.start("bench_wq", OVE_PRIO_NORMAL))
+		__builtin_trap();
 }
 #endif
 
@@ -41,9 +43,10 @@ static void wq_create_destroy_run()
 
 static void wq_submit_setup()
 {
-	work_sem.emplace(0, 1);
-	bench_wq.emplace("bench_wq", OVE_PRIO_NORMAL);
-	bench_work.emplace(work_handler);
+	if (!work_sem.emplace(0, 1).valid() ||
+	    !bench_wq.emplace().start("bench_wq", OVE_PRIO_NORMAL) ||
+	    !bench_work.emplace(work_handler).valid())
+		__builtin_trap();
 }
 
 static void wq_submit_run()
@@ -66,7 +69,8 @@ static std::optional<BenchWQ> mem_wq;
 
 static void wq_memory_run()
 {
-	mem_wq.emplace("bench_wq", OVE_PRIO_NORMAL);
+	if (!mem_wq.emplace().start("bench_wq", OVE_PRIO_NORMAL))
+		__builtin_trap();
 }
 
 static void wq_memory_teardown()

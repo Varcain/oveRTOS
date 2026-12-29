@@ -42,35 +42,66 @@ concept WorkHandler = std::convertible_to<F, ove_work_fn>;
  * @tparam StackSize Stack size in bytes for the worker thread. Use at least 512
  *                   bytes in zero-heap mode and size for the actual workload.
  *
- * @note Not copyable.  Move-only when heap allocation is enabled.
+ * @note Only heap-backed queues support move construction. Neither mode
+ * supports copying or move assignment. Serialize lifecycle operations.
  */
 template <size_t StackSize = 0> class Workqueue
 {
       public:
+	/** @brief Construct an empty owner. Call start() before submitting work. */
+	Workqueue() noexcept
+		requires(StackSize > 0)
+	= default;
+
 	/**
-	 * @brief Constructs and starts the workqueue.
-	 *
-	 * Only participates in overload resolution when `StackSize > 0`.
-	 *
+	 * @brief Start the worker on an empty queue.
 	 * @param[in] name Human-readable name for the worker thread.
 	 * @param[in] prio Priority of the worker thread.
-	 *
-	 * Asserts at startup if initialisation fails.
+	 * @return Success, Error::Busy if already started, or a startup error.
+	 *         Failed startup leaves an empty owner ready for another attempt.
 	 */
-	Workqueue(const char *name, ove_prio_t prio)
-		requires(StackSize > 0)
+	[[nodiscard]] Result<> start(const char *name, ove_prio_t prio) noexcept
 	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
+		ove_workqueue_t queue = nullptr;
 #ifdef CONFIG_OVE_ZERO_HEAP
-		static_assert(StackSize > 0, "StackSize must be > 0 in zero-heap mode");
-		int err = ove_workqueue_init(&handle_, &storage_, name, prio, StackSize, stack_);
+		int rc = ove_workqueue_init(&queue, &storage_, name, prio, StackSize, stack_);
 #else
-		int err = ove_workqueue_create(&handle_, name, prio, StackSize);
+		int rc = ove_workqueue_create(&queue, name, prio, StackSize);
 #endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (rc == OVE_OK)
+			handle_ = queue;
+		return from_rc(rc);
 	}
 
 	/**
-	 * @brief Destroys the workqueue and terminates the worker thread.
+	 * @brief Stop the worker and release the queue. An empty owner succeeds.
+	 *
+	 * Stop submissions, exclude other queue operations and destroy every
+	 * bound or submitted item first. Legacy unbound items cannot be checked.
+	 * Call from a different thread that can block.
+	 *
+	 * @return Success permits restart. On Error::Busy the queue stays live.
+	 *         Keep this owner alive and retry after resolving the refusal.
+	 */
+	[[nodiscard]] Result<> close() noexcept
+	{
+		if (!handle_)
+			return {};
+#ifdef CONFIG_OVE_ZERO_HEAP
+		int rc = ove_workqueue_deinit_checked(handle_);
+#else
+		int rc = ove_workqueue_destroy_checked(handle_);
+#endif
+		if (rc == OVE_OK)
+			handle_ = nullptr;
+		return from_rc(rc);
+	}
+
+	/**
+	 * @brief Release a live queue with the same requirements as close().
+	 * Refusal or native shutdown failure traps even in release builds.
 	 */
 	~Workqueue() noexcept
 	{
@@ -85,10 +116,10 @@ template <size_t StackSize = 0> class Workqueue
 
 	Workqueue(const Workqueue &) = delete;
 	Workqueue &operator=(const Workqueue &) = delete;
+	Workqueue &operator=(Workqueue &&) = delete;
 
 #ifdef CONFIG_OVE_ZERO_HEAP
 	Workqueue(Workqueue &&) = delete;
-	Workqueue &operator=(Workqueue &&) = delete;
 #else
 	/**
 	 * @brief Move constructor — transfers ownership of the kernel handle.
@@ -97,22 +128,6 @@ template <size_t StackSize = 0> class Workqueue
 	Workqueue(Workqueue &&other) noexcept : handle_(other.handle_)
 	{
 		other.handle_ = nullptr;
-	}
-
-	/**
-	 * @brief Move-assignment operator — transfers ownership of the kernel handle.
-	 * @param other The source; its handle is set to null after the move.
-	 * @return Reference to this object.
-	 */
-	Workqueue &operator=(Workqueue &&other) noexcept
-	{
-		if (this != &other) {
-			if (handle_)
-				ove_workqueue_destroy(handle_);
-			handle_ = other.handle_;
-			other.handle_ = nullptr;
-		}
-		return *this;
 	}
 #endif
 
