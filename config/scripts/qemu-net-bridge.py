@@ -23,10 +23,12 @@ Usage:
 """
 
 import argparse
+import errno
 import fcntl
 import os
 import select
 import signal
+import stat
 import struct
 import sys
 import time
@@ -125,6 +127,48 @@ def shm_ring_read(fd, ring_off, rpos, length):
     return data, rpos + length
 
 
+def open_verified_shm(shm_path):
+    """Open *shm_path* without following symlinks and verify its identity."""
+    expected = os.environ.get("OVE_SHM_NET_ID")
+    fd = None
+    while running and fd is None:
+        try:
+            fd = os.open(shm_path, os.O_RDWR | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            time.sleep(0.05)
+            continue
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                print(f"[net-bridge] refusing shared file '{shm_path}': symbolic link",
+                      flush=True)
+                sys.exit(1)
+            print(f"[net-bridge] cannot open '{shm_path}': {exc}", flush=True)
+            sys.exit(1)
+
+    if fd is None:
+        return None
+
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        print(f"[net-bridge] refusing shared file '{shm_path}': not a regular file",
+              flush=True)
+        sys.exit(1)
+    if expected and f"{st.st_dev}:{st.st_ino}" != expected:
+        os.close(fd)
+        print(f"[net-bridge] refusing shared file '{shm_path}': identity mismatch",
+              flush=True)
+        sys.exit(1)
+
+    while running:
+        if os.fstat(fd).st_size >= NET_SHM_TOTAL_SIZE:
+            return fd
+        time.sleep(0.05)
+
+    os.close(fd)
+    return None
+
+
 def main():
     global running
 
@@ -138,18 +182,9 @@ def main():
 
     shm_path = args.shm
 
-    # Wait for the SHM file to exist and have content
-    while running:
-        if os.path.exists(shm_path):
-            sz = os.path.getsize(shm_path)
-            if sz >= NET_SHM_TOTAL_SIZE:
-                break
-        time.sleep(0.05)
-
-    if not running:
+    fd_shm = open_verified_shm(shm_path)
+    if fd_shm is None:
         return
-
-    fd_shm = os.open(shm_path, os.O_RDWR)
 
     # Wait for guest to write the magic number
     print("[net-bridge] Waiting for guest...", flush=True)

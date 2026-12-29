@@ -209,6 +209,7 @@ def unlink_owned(path, file):
 
 def reserve_shm(cleanup):
     network = TUN.exists()
+    shm_fds = {}
     for name in ("fb", "sim", "audio", "input", "net"):
         path = SHM_DIR / f"ove-{name}"
         if name == "net" and not network:
@@ -220,7 +221,8 @@ def reserve_shm(cleanup):
         except FileExistsError as exc:
             raise RuntimeError(f"{path} exists; stop the running dashboard first") from exc
         cleanup.callback(unlink_owned, path, file)
-    return network
+        shm_fds[name] = file.fileno()
+    return network, shm_fds
 
 
 def main(elf, outdir, steps):
@@ -234,16 +236,18 @@ def main(elf, outdir, steps):
         port, gdb_port = a.getsockname()[1], b.getsockname()[1]
     print(f"dashboard port {port}, gdb port {gdb_port}", flush=True)
     with signal_guard(handle_sigterm=True) as arm, ExitStack() as cleanup:
-        network = reserve_shm(cleanup)
+        network, shm_fds = reserve_shm(cleanup)
         runtime = cleanup.enter_context(TemporaryDirectory())
         qemu_log = cleanup.enter_context(open(os.path.join(outdir, "qemu.log"), "wb"))
+        shm_env = {f"OVE_SESSION_SHM_FD_{name.upper()}": str(fd) for name, fd in shm_fds.items()}
         proc = subprocess.Popen(
             [os.path.join(REPO, "boards", "qemu-mps2-an500", "qemu-run.sh"), elf,
              "--gdb-port", str(gdb_port), "--timeout", os.environ.get("QEMU_TIMEOUT", "600")]
             + ([] if network else ["--no-net"]),
             cwd=REPO, stdin=subprocess.DEVNULL, stdout=qemu_log, stderr=subprocess.STDOUT,
             env=dict(os.environ, OVE_DASHBOARD_PORT=str(port), OVE_SESSION_OWNS_SHM="1",
-                     TMPDIR=runtime, XDG_RUNTIME_DIR=runtime), start_new_session=True)
+                     TMPDIR=runtime, XDG_RUNTIME_DIR=runtime, **shm_env),
+            pass_fds=tuple(shm_fds.values()), start_new_session=True)
         cleanup.callback(terminate_process_group, proc, timeout=0.5)
         arm()
         deadline = time.monotonic() + 20

@@ -6,9 +6,11 @@
 
 import array
 import codecs
+import errno
 import mmap
 import os
 import select
+import stat
 import struct
 import sys
 import threading
@@ -72,6 +74,27 @@ AUDIO_SHM_TOTAL    = 2 * AUDIO_RING_TOTAL
 input_shm = [None]  # single-slot container for mutable reference
 
 
+def _open_verified_shm(path, env_var):
+    """Open *path* without following symlinks and verify its file identity."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PermissionError(f"{path} is a symbolic link") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise PermissionError(f"{path} is not a regular file")
+        expected = os.environ.get(env_var)
+        if expected and f"{st.st_dev}:{st.st_ino}" != expected:
+            raise PermissionError(f"{path} identity mismatch")
+        return fd, st
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def input_shm_attach():
     """Try to mmap /dev/shm/ove-input if the firmware has created it.
 
@@ -80,24 +103,23 @@ def input_shm_attach():
     if input_shm[0] is not None:
         return input_shm[0]
     try:
-        if not os.path.exists(INPUT_PATH):
-            return None
-        size = os.path.getsize(INPUT_PATH)
-        if size < INPUT_SHM_SIZE:
-            return None
-        fd = os.open(INPUT_PATH, os.O_RDWR)
-        try:
-            mm = mmap.mmap(fd, INPUT_SHM_SIZE)
-        finally:
-            os.close(fd)
-        magic = struct.unpack_from("<I", mm, 0)[0]
-        if magic != INPUT_MAGIC:
-            mm.close()
-            return None
-        input_shm[0] = mm
-        return mm
+        fd, st = _open_verified_shm(INPUT_PATH, "OVE_SHM_INPUT_ID")
     except OSError:
         return None
+    try:
+        if st.st_size < INPUT_SHM_SIZE:
+            return None
+        mm = mmap.mmap(fd, INPUT_SHM_SIZE)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    magic = struct.unpack_from("<I", mm, 0)[0]
+    if magic != INPUT_MAGIC:
+        mm.close()
+        return None
+    input_shm[0] = mm
+    return mm
 
 
 def input_shm_write(x, y, pressed):
@@ -168,11 +190,17 @@ def audio_input_write(pcm_bytes):
 def display_bridge():
     while not os.path.exists(FB_PATH):
         time.sleep(0.1)
-    # Wait for the file to be pre-allocated (non-empty).
-    while os.path.getsize(FB_PATH) < FB_HEADER_SIZE:
-        time.sleep(0.1)
-    with open(FB_PATH, "r+b") as f:
-        mm = mmap.mmap(f.fileno(), 0)
+    try:
+        fd, st = _open_verified_shm(FB_PATH, "OVE_SHM_FB_ID")
+    except PermissionError as exc:
+        print(f"[display-bridge] refusing shared file: {exc}", flush=True)
+        return
+    try:
+        # Wait for the verified descriptor to be pre-allocated (non-empty).
+        while st.st_size < FB_HEADER_SIZE:
+            time.sleep(0.1)
+            st = os.fstat(fd)
+        mm = mmap.mmap(fd, 0)
         try:
             while True:
                 magic, w, h, fmt, dirty = struct.unpack(
@@ -194,6 +222,8 @@ def display_bridge():
             traceback.print_exc()
         finally:
             mm.close()
+    finally:
+        os.close(fd)
 
 
 def audio_bridge():
@@ -201,6 +231,9 @@ def audio_bridge():
     while True:
         try:
             _audio_bridge_loop()
+        except PermissionError as exc:
+            print(f"[audio-bridge] refusing shared file: {exc}", flush=True)
+            return
         except Exception:
             print("[audio-bridge] crashed, restarting in 1s:", flush=True)
             traceback.print_exc()
@@ -209,13 +242,11 @@ def audio_bridge():
 def _audio_bridge_loop():
     while not os.path.exists(AUDIO_PATH):
         time.sleep(0.2)
-    # Ensure the file is large enough for both rings.
-    with open(AUDIO_PATH, "r+b") as f:
-        f.seek(0, 2)  # seek to end
-        if f.tell() < AUDIO_SHM_TOTAL:
-            f.truncate(AUDIO_SHM_TOTAL)
-    with open(AUDIO_PATH, "r+b") as f:
-        fd = f.fileno()
+    fd, st = _open_verified_shm(AUDIO_PATH, "OVE_SHM_AUDIO_ID")
+    try:
+        # Ensure the verified descriptor is large enough for both rings.
+        if st.st_size < AUDIO_SHM_TOTAL:
+            os.ftruncate(fd, AUDIO_SHM_TOTAL)
         mm = mmap.mmap(fd, 0)
         audio_in_mm[0] = mm
         audio_in_fd[0] = fd
@@ -274,7 +305,11 @@ def _audio_bridge_loop():
 
                 time.sleep(0.005)
         finally:
+            audio_in_mm[0] = None
+            audio_in_fd[0] = None
             mm.close()
+    finally:
+        os.close(fd)
 
 # ── Sim event ring bridge ────────────────────────────────────────────
 
@@ -329,7 +364,7 @@ def sim_cmd_send(plugin_id, cmd_type, data):
 
     with _sim_cmd_lock:
         try:
-            fd = os.open(SIM_SHM_PATH, os.O_RDWR)
+            fd, _ = _open_verified_shm(SIM_SHM_PATH, "OVE_SHM_SIM_ID")
         except OSError:
             return False
         try:
@@ -382,6 +417,10 @@ def event_bridge():
     while True:
         try:
             _event_bridge_loop()
+        except PermissionError as exc:
+            sys.stderr.write(f"[event-bridge] refusing shared file: {exc}\n")
+            sys.stderr.flush()
+            return
         except Exception:
             sys.stderr.write("[event-bridge] crashed, restarting in 1s\n")
             traceback.print_exc(file=sys.stderr)
@@ -408,7 +447,7 @@ def _event_bridge_loop():
         time.sleep(0.2)
     # The launcher sizes the file before boot. Wait for the guest's magic header.
 
-    fd = os.open(SIM_SHM_PATH, os.O_RDWR)
+    fd, _ = _open_verified_shm(SIM_SHM_PATH, "OVE_SHM_SIM_ID")
     try:
         while True:
             try:
