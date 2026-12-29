@@ -9,7 +9,8 @@
 //! interrupt use `submitFromIsr`.
 //!
 //! Wraps `ove/workqueue.h`. Create one queue per priority class with
-//! `Workqueue.create(allocator, …)`, then `submit(wq, work)` to defer
+//! `Workqueue.create(allocator, …)`, bind each item with
+//! `wq.createWork(allocator, handler)`, then call `work.submit()` to defer
 //! execution off the producer's stack. `submitDelayedFor` schedules the work to
 //! run after a `Duration`. Available when `CONFIG_OVE_WORKQUEUE` is enabled.
 
@@ -22,6 +23,7 @@ const Duration = @import("time.zig").Duration;
 
 /// Deferred work queue backed by a dedicated RTOS thread.
 ///
+/// Never copy a live owner. Keep its allocator alive until cleanup succeeds.
 /// `stack_size` is a comptime type parameter so the worker stack can be
 /// laid out inline in the allocator-managed backing struct.  Both heap
 /// and zero-heap modes use the substrate's `_init` path against a stack
@@ -30,7 +32,7 @@ const Duration = @import("time.zig").Duration;
 ///
 /// ```zig
 /// var wq = try ove.Workqueue(2048).create(allocator, "bench_wq", .normal);
-/// defer wq.deinit();
+/// defer wq.deinit() catch @panic("queue still in use");
 /// ```
 pub fn Workqueue(comptime stack_size: usize) type {
     return struct {
@@ -77,68 +79,68 @@ pub fn Workqueue(comptime stack_size: usize) type {
             return .{ .allocator = allocator, .handle = h, .backing = backing };
         }
 
-        /// Idempotent — clears `handle` and `backing` after teardown so a
-        /// redundant `defer wq.deinit()` after an explicit `deinit()` is a
-        /// safe no-op rather than a double free.
-        pub fn deinit(self: *Self) void {
-            if (self.handle) |h| {
-                c.ove_workqueue_deinit(h);
-                self.handle = null;
-            }
-            if (self.backing) |b| {
-                self.allocator.destroy(b);
-                self.backing = null;
-            }
+        /// Stop the queue after releasing all items. Exclude concurrent
+        /// operations. On Busy, keep the owner and retry from another thread.
+        pub fn deinit(self: *Self) Error!void {
+            const backing = self.backing orelse return;
+            try err.fromCode(c.ove_workqueue_deinit_checked(self.handle));
+            self.handle = null;
+            self.backing = null;
+            self.allocator.destroy(backing);
         }
 
-        /// Enqueue `work` for execution by the workqueue thread. Not ISR-safe
-        /// on FreeRTOS or NuttX (from an interrupt use `submitFromIsr`); on a
-        /// full queue FreeRTOS fails at once and NuttX waits for room.
-        pub fn submit(self: Self, work: *Work) Error!void {
-            try err.fromCode(c.ove_work_submit(self.handle, work.handle));
+        /// Bind a new item to this queue until successful item cleanup.
+        pub fn createWork(self: *const Self, allocator: std.mem.Allocator, comptime handler: fn () void) Error!Work {
+            const Tramp = struct {
+                fn invoke(_: c.ove_work_t) callconv(.c) void {
+                    handler();
+                }
+            };
+            return Work.init(self.handle, allocator, null, &Tramp.invoke);
         }
 
-        /// Enqueue `work` from an interrupt.  Never waits; the handler still
-        /// runs on the workqueue thread.  `error.Busy` if the item is already
-        /// pending or running or the queue is stopping, `error.QueueFull` if
-        /// the queue has no room (Zephyr's cannot fill).
-        pub fn submitFromIsr(self: Self, work: *Work) Error!void {
-            try err.fromCode(c.ove_work_submit_from_isr(self.handle, work.handle));
-        }
-
-        /// Submit `work` with a delay.  Substrate takes the delay as
-        /// milliseconds; saturating-cast from the `Duration` ns count.  Not
-        /// guaranteed today: FreeRTOS drops the item if the queue is full when
-        /// the delay expires, and NuttX sleeps the delay on the worker after
-        /// dequeue, holding up the items behind it.
-        pub fn submitDelayedFor(self: Self, work: *Work, d: Duration) Error!void {
-            const ms: u32 = if (d.ns / std.time.ns_per_ms > std.math.maxInt(u32))
-                std.math.maxInt(u32)
-            else
-                @intCast(d.ns / std.time.ns_per_ms);
-            try err.fromCode(c.ove_work_submit_delayed(self.handle, work.handle, ms));
+        /// Keep the pointed-to value at a stable address until item cleanup
+        /// succeeds. Synchronize shared access with the worker.
+        pub fn createWorkWithContext(
+            self: *const Self,
+            allocator: std.mem.Allocator,
+            ctx: anytype,
+            comptime handler: fn (@TypeOf(ctx)) void,
+        ) Error!Work {
+            const Ptr = @TypeOf(ctx);
+            const info = @typeInfo(Ptr);
+            if (info != .pointer or info.pointer.size != .one or info.pointer.is_allowzero or info.pointer.child == anyopaque)
+                @compileError("work context must be a non-null pointer to one typed value");
+            const Tramp = struct {
+                fn invoke(h: c.ove_work_t) callconv(.c) void {
+                    const ptr = Work.boxOf(h).ctx.?;
+                    handler(@ptrCast(@alignCast(@constCast(ptr))));
+                }
+            };
+            return Work.init(self.handle, allocator, ctx, &Tramp.invoke);
         }
     };
 }
 
-/// A single deferred work item that wraps a Zig callback.
+/// A single deferred work item. Never copy a live owner. Keep its allocator
+/// and queue alive until cleanup succeeds.
 ///
 /// ```zig
-/// var work = try ove.Work.create(allocator, myHandler);
-/// defer work.deinit();
-/// try wq.submit(&work);
+/// var work = try wq.createWork(allocator, myHandler);
+/// defer work.deinit() catch @panic("work still in use");
+/// try work.submit();
 /// ```
 pub const Work = struct {
     allocator: std.mem.Allocator,
     handle: c.ove_work_t,
     box: ?*Box,
 
-    /// Substrate storage plus the per-item context.  `ove_work_init_static`
+    /// Substrate storage plus the per-item context.  `ove_work_bind_static`
     /// hands the storage address back as the handle, so a trampoline recovers
     /// its own item with `@fieldParentPtr` instead of a shared static.
     const Box = struct {
         storage: c.ove_work_storage_t,
-        ctx: ?*anyopaque = null,
+        ctx: ?*const anyopaque = null,
     };
 
     fn boxOf(h: c.ove_work_t) *Box {
@@ -146,63 +148,60 @@ pub const Work = struct {
         return @fieldParentPtr("storage", storage);
     }
 
-    fn init(allocator: std.mem.Allocator, ctx: ?*anyopaque, invoke: c.ove_work_fn) Error!Work {
+    fn init(queue: c.ove_workqueue_t, allocator: std.mem.Allocator, ctx: ?*const anyopaque, invoke: c.ove_work_fn) Error!Work {
+        const q = queue orelse return error.BadHandle;
         const box = try allocator.create(Box);
         errdefer allocator.destroy(box);
         box.* = .{ .storage = std.mem.zeroes(c.ove_work_storage_t), .ctx = ctx };
         var h: c.ove_work_t = null;
-        try err.fromCode(c.ove_work_init_static(&h, &box.storage, invoke));
+        try err.fromCode(c.ove_work_bind_static(&h, &box.storage, q, invoke));
         return .{ .allocator = allocator, .handle = h, .box = box };
     }
 
-    /// Create a deferred work item bound to a plain Zig callback.
-    pub fn create(allocator: std.mem.Allocator, comptime handler: fn () void) Error!Work {
-        const Tramp = struct {
-            fn invoke(_: c.ove_work_t) callconv(.c) void {
-                handler();
-            }
-        };
-        return init(allocator, null, &Tramp.invoke);
+    /// Stop submissions and exclude other callers before draining the item
+    /// from a thread that can block. On Busy, retain everything and retry.
+    pub fn deinit(self: *Work) Error!void {
+        const box = self.box orelse return;
+        try err.fromCode(c.ove_work_deinit_checked(self.handle));
+        self.handle = null;
+        self.box = null;
+        self.allocator.destroy(box);
     }
 
-    /// Create with a typed context pointer.  `ctx` must outlive the work.
-    pub fn createWithContext(
-        allocator: std.mem.Allocator,
-        comptime Context: type,
-        ctx: *Context,
-        comptime handler: fn (*Context) void,
-    ) Error!Work {
-        const Tramp = struct {
-            fn invoke(h: c.ove_work_t) callconv(.c) void {
-                handler(@ptrCast(@alignCast(boxOf(h).ctx.?)));
-            }
-        };
-        return init(allocator, ctx, &Tramp.invoke);
+    /// Enqueue from a thread. On a full queue FreeRTOS fails immediately
+    /// and NuttX waits for room.
+    pub fn submit(self: *const Work) Error!void {
+        try err.fromCode(c.ove_work_schedule(self.handle orelse return error.BadHandle));
     }
 
-    /// Idempotent — drains the item before releasing its caller-owned storage,
-    /// then clears it so a redundant
-    /// `defer work.deinit()` after an explicit `deinit()` is a safe no-op
-    /// rather than a double free.
-    pub fn deinit(self: *Work) void {
-        if (self.box) |b| {
-            c.ove_work_deinit(self.handle);
-            self.handle = null;
-            self.allocator.destroy(b);
-            self.box = null;
-        }
+    /// Never waits. Returns Busy while pending or running, or QueueFull
+    /// when the queue has no room. The handler runs on the worker.
+    pub fn submitFromIsr(self: *const Work) Error!void {
+        try err.fromCode(c.ove_work_schedule_from_isr(self.handle orelse return error.BadHandle));
     }
 
-    /// Cancel a pending submission.  No-op if the work has already
-    /// run or is currently executing.
-    pub fn cancel(self: Work) Error!void {
-        try err.fromCode(c.ove_work_cancel(self.handle));
+    /// Delay in whole milliseconds, saturated at the native maximum.
+    /// FreeRTOS drops the item if the queue is full at expiry. NuttX
+    /// sleeps on the worker, holding up later items.
+    pub fn submitDelayedFor(self: *const Work, d: Duration) Error!void {
+        const ms: u32 = if (d.ns / std.time.ns_per_ms > std.math.maxInt(u32))
+            std.math.maxInt(u32)
+        else
+            @intCast(d.ns / std.time.ns_per_ms);
+        try err.fromCode(c.ove_work_schedule_delayed(self.handle orelse return error.BadHandle, ms));
+    }
+
+    /// Serialize with submissions and cleanup. From another thread, wait
+    /// for native completion. Inval means no longer pending. Busy means
+    /// cancellation was refused.
+    pub fn cancel(self: *const Work) Error!void {
+        try err.fromCode(c.ove_work_cancel(self.handle orelse return error.BadHandle));
     }
 
     /// Whether the item is queued or delayed and has not started (a
     /// snapshot).  `false` while the handler runs, when a submit still
     /// fails with `error.Busy`.
-    pub fn isPending(self: Work) bool {
-        return c.ove_work_is_pending(self.handle);
+    pub fn isPending(self: *const Work) bool {
+        return c.ove_work_is_pending(self.handle orelse return false);
     }
 };

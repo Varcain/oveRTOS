@@ -1886,84 +1886,99 @@ fn testStreamRaiiDrop() !void {
 }
 
 // ---------------------------------------------------------------------------
-// Workqueue tests (6)
+// Workqueue tests (11)
 // ---------------------------------------------------------------------------
 
-var wq_count: u32 = 0;
+const WorkCount = std.atomic.Value(u32);
+var wq_count = WorkCount.init(0);
+
+fn expectOneCall(count: *const WorkCount) !void {
+    for (0..1000) |_| {
+        if (count.load(.acquire) != 0) break;
+        ove.thread.sleepMs(1);
+    }
+    try expectEqual(u32, 1, count.load(.acquire));
+}
 
 fn workHandler() void {
-    wq_count += 1;
+    _ = wq_count.fetchAdd(1, .release);
 }
 
 fn testWorkqueueCreateDestroy() !void {
     var wq = try ove.Workqueue(4096).create(test_allocator, "test\x00", .normal);
-    wq.deinit();
+    try wq.deinit();
 }
 
 fn testWorkqueueDeinitIdempotent() !void {
     var wq = try ove.Workqueue(4096).create(test_allocator, "wqdi\x00", .normal);
-    wq.deinit();
+    try wq.deinit();
+    try expectErrorIs(wq.createWork(test_allocator, workHandler), error.BadHandle);
     try expect(wq.handle == null);
     try expect(wq.backing == null);
-    wq.deinit();
+    try wq.deinit();
 }
 
 fn testWorkCreateDestroy() !void {
-    var work = try ove.Work.create(test_allocator, workHandler);
-    work.deinit();
+    var wq = try ove.Workqueue(4096).create(test_allocator, "owner", .normal);
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    try work.deinit();
 }
 
 fn testWorkDeinitIdempotent() !void {
-    var work = try ove.Work.create(test_allocator, workHandler);
-    work.deinit();
+    var wq = try ove.Workqueue(4096).create(test_allocator, "owner", .normal);
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    try work.deinit();
+    try expectErrorIs(work.submit(), error.BadHandle);
+    try expectErrorIs(work.submitFromIsr(), error.BadHandle);
+    try expectErrorIs(work.submitDelayedFor(.millis(1)), error.BadHandle);
+    try expectErrorIs(work.cancel(), error.BadHandle);
+    try expect(!work.isPending());
     try expect(work.box == null);
-    work.deinit();
+    try work.deinit();
 }
 
 fn testWorkSubmit() !void {
-    wq_count = 0;
+    wq_count.store(0, .release);
     var wq = try ove.Workqueue(4096).create(test_allocator, "sub\x00", .normal);
-    defer wq.deinit();
-    var work = try ove.Work.create(test_allocator, workHandler);
-    defer work.deinit();
-    try wq.submit(&work);
-    ove.thread.sleepMs(100);
-    try expectEqual(u32, 1, wq_count);
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    defer work.deinit() catch @panic("workqueue cleanup failed");
+    try work.submit();
+    try expectOneCall(&wq_count);
 }
 
 // The interrupt-safe submit, called here from a thread: it queues the item
 // like submit().  The C suite covers real interrupt context.
 fn testWorkSubmitFromIsr() !void {
-    wq_count = 0;
+    wq_count.store(0, .release);
     var wq = try ove.Workqueue(4096).create(test_allocator, "isr\x00", .normal);
-    defer wq.deinit();
-    var work = try ove.Work.create(test_allocator, workHandler);
-    defer work.deinit();
-    try wq.submitFromIsr(&work);
-    ove.thread.sleepMs(100);
-    try expectEqual(u32, 1, wq_count);
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    defer work.deinit() catch @panic("workqueue cleanup failed");
+    try work.submitFromIsr();
+    try expectOneCall(&wq_count);
 }
 
 fn testWorkSubmitDelayed() !void {
-    wq_count = 0;
+    wq_count.store(0, .release);
     var wq = try ove.Workqueue(4096).create(test_allocator, "del\x00", .normal);
-    defer wq.deinit();
-    var work = try ove.Work.create(test_allocator, workHandler);
-    defer work.deinit();
-    try wq.submitDelayedFor(&work, .millis(50));
-    ove.thread.sleepMs(10);
-    try expectEqual(u32, 0, wq_count);
-    ove.thread.sleepMs(150);
-    try expectEqual(u32, 1, wq_count);
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    defer work.deinit() catch @panic("workqueue cleanup failed");
+    try work.submitDelayedFor(.millis(50));
+    try expect(work.isPending());
+    try expectOneCall(&wq_count);
 }
 
 fn testWorkIsPending() !void {
     var wq = try ove.Workqueue(4096).create(test_allocator, "pnd\x00", .normal);
-    defer wq.deinit();
-    var work = try ove.Work.create(test_allocator, workHandler);
-    defer work.deinit();
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    defer work.deinit() catch @panic("workqueue cleanup failed");
     try expect(!work.isPending());
-    try wq.submitDelayedFor(&work, .millis(200));
+    try work.submitDelayedFor(.millis(200));
     try expect(work.isPending());
     try work.cancel();
     try expect(!work.isPending());
@@ -1971,47 +1986,42 @@ fn testWorkIsPending() !void {
 
 fn testWorkCancel() !void {
     var wq = try ove.Workqueue(4096).create(test_allocator, "can\x00", .normal);
-    defer wq.deinit();
-    var work = try ove.Work.create(test_allocator, workHandler);
-    defer work.deinit();
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    defer work.deinit() catch @panic("workqueue cleanup failed");
     _ = work.cancel() catch {};
 }
 
-// Two Work items sharing the same Context type and handler must each run
-// with their OWN context.  Regression: createWithContext kept ctx in a
-// per-(Context, handler) static, so the second create clobbered the first.
-const WqSharedCtx = struct { count: u32 = 0 };
-
-fn wqSharedCtxHandler(ctx: *WqSharedCtx) void {
-    ctx.count += 1;
+fn wqSharedCtxHandler(count: *WorkCount) void {
+    _ = count.fetchAdd(1, .release);
 }
 
 fn testWorkContextPerItem() !void {
-    var wq = try ove.Workqueue(4096).create(test_allocator, "wctx\x00", .normal);
-    defer wq.deinit();
-    var ctx1 = WqSharedCtx{};
-    var ctx2 = WqSharedCtx{};
-    var w1 = try ove.Work.createWithContext(test_allocator, WqSharedCtx, &ctx1, wqSharedCtxHandler);
-    defer w1.deinit();
-    var w2 = try ove.Work.createWithContext(test_allocator, WqSharedCtx, &ctx2, wqSharedCtxHandler);
-    defer w2.deinit();
-    try wq.submit(&w1);
-    try wq.submit(&w2);
-    ove.thread.sleepMs(100);
-    w.print("    ctx1.count={d} ctx2.count={d} (expect 1/1)\n", .{ ctx1.count, ctx2.count }) catch {};
-    try expectEqual(u32, 1, ctx1.count);
-    try expectEqual(u32, 1, ctx2.count);
+    var first = try ove.Workqueue(4096).create(test_allocator, "first", .normal);
+    defer first.deinit() catch @panic("workqueue cleanup failed");
+    var second = try ove.Workqueue(4096).create(test_allocator, "second", .normal);
+    defer second.deinit() catch @panic("workqueue cleanup failed");
+    var ctx1 = WorkCount.init(0);
+    var ctx2 = WorkCount.init(0);
+    var w1 = try first.createWorkWithContext(test_allocator, &ctx1, wqSharedCtxHandler);
+    defer w1.deinit() catch @panic("workqueue cleanup failed");
+    var w2 = try second.createWorkWithContext(test_allocator, &ctx2, wqSharedCtxHandler);
+    defer w2.deinit() catch @panic("workqueue cleanup failed");
+    try expectErrorIs(first.deinit(), error.Busy);
+    try w1.submit();
+    try expectOneCall(&ctx1);
+    try w1.deinit();
+    try first.deinit();
+    try expectErrorIs(second.deinit(), error.Busy);
+    try w2.submit();
+    try expectOneCall(&ctx2);
 }
 
 fn testWorkqueueRaiiDrop() !void {
-    {
-        var wq = try ove.Workqueue(4096).create(test_allocator, "raii\x00", .normal);
-        wq.deinit();
-    }
-    {
-        var work = try ove.Work.create(test_allocator, workHandler);
-        work.deinit();
-    }
+    var wq = try ove.Workqueue(4096).create(test_allocator, "raii", .normal);
+    defer wq.deinit() catch @panic("workqueue cleanup failed");
+    var work = try wq.createWork(test_allocator, workHandler);
+    defer work.deinit() catch @panic("workqueue cleanup failed");
 }
 
 fn testSpiTransferRxCapacity() !void {

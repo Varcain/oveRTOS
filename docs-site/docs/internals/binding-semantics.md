@@ -590,8 +590,8 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Submit (thread context) | `work.submit()` | `work.submit()` | `wq.submit(&work)` |
-| Submit from an interrupt | `work.submit_from_isr()` | `work.submit_from_isr()` | `wq.submitFromIsr(&work)` |
+| Submit (thread context) | `work.submit()` | `work.submit()` | `work.submit()` |
+| Submit from an interrupt | `work.submit_from_isr()` | `work.submit_from_isr()` | `work.submitFromIsr()` |
 | Already pending or running | `Error::Busy` | `Error::Busy` | `error.Busy` |
 | No room (interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
 
@@ -675,6 +675,24 @@ thread that can block. Retry on `Error::Busy`. Only successful shutdown
 allows reuse. Forgetting a live owner or a refused close during `Drop` retains
 the allocation or static slot permanently.
 
+In Zig each queue and item can use a separate allocator in either heap mode.
+Never copy live owners. Keep each allocator alive until its owner is released.
+
+```zig
+var queue = try ove.Workqueue(4096).create(queue_allocator, "worker", .normal);
+defer queue.deinit() catch @panic("queue still in use");
+var work = try queue.createWork(item_allocator, onWork);
+defer work.deinit() catch @panic("work still in use");
+try work.submitDelayedFor(.millis(50));
+```
+
+For a typed callback use `try queue.createWorkWithContext(item_allocator, &ctx, handler)`.
+The handler takes the same pointer type as `&ctx`. Keep the context at a stable
+address and synchronize access until item cleanup succeeds. To handle refusal,
+call `try work.deinit()` before `try queue.deinit()` while retaining the owners
+and context for retry on `error.Busy`. Repeated cleanup succeeds. Binding,
+submitting or cancelling through a released owner returns `error.BadHandle`.
+
 **Contract notes**
 
 - The interrupt submit never waits; the handler still runs on the queue's
@@ -692,7 +710,6 @@ the allocation or static slot permanently.
   successful item cleanup. Even a forgotten item keeps checked queue close
   busy. Exclude new bindings during shutdown. Use the item-only
   `ove_work_schedule` variants. Close and recreate to change queues.
-  Wrappers still using legacy unbound items must enforce item-first cleanup.
 - Rebuild all callers and regenerate storage sizes for both queues and items
   on every backend.
 

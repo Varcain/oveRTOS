@@ -106,11 +106,6 @@ fn createWqInPlace(
     obj.* = try T.create(benchAllocator(), name, priority);
 }
 
-/// Work create helper: `Work.create(allocator, handler)`.
-fn createWorkInPlace(obj: *ove.Work, comptime handler: anytype) !void {
-    obj.* = try ove.Work.create(benchAllocator(), handler);
-}
-
 // =========================================================================
 // Suite: time
 // =========================================================================
@@ -861,29 +856,29 @@ fn workHandler() void {
 fn wqCreateDestroyRun() void {
     var wq: ove.Workqueue(2048) = undefined;
     createWqInPlace(&wq, "bench_wq", .normal) catch return;
-    wq.deinit();
+    wq.deinit() catch @panic("workqueue cleanup failed");
 }
 
 fn wqSubmitSetup() void {
     wq_work_sem = undefined;
-    createInPlace(&wq_work_sem, .{ 0, 1 }) catch return;
+    createInPlace(&wq_work_sem, .{ 0, 1 }) catch @panic("workqueue setup failed");
     wq_work_sem_in = true;
     wq_bench_wq = undefined;
-    createWqInPlace(&wq_bench_wq, "bench_wq", .normal) catch return;
+    createWqInPlace(&wq_bench_wq, "bench_wq", .normal) catch @panic("workqueue setup failed");
     wq_bench_wq_in = true;
     wq_bench_work = undefined;
-    createWorkInPlace(&wq_bench_work, workHandler) catch return;
+    wq_bench_work = wq_bench_wq.createWork(benchAllocator(), workHandler) catch @panic("workqueue setup failed");
     wq_bench_work_in = true;
 }
 fn wqSubmitRun() void {
     wq_work_executed.store(0, .release);
-    wq_bench_wq.submit(&wq_bench_work) catch {};
+    wq_bench_work.submit() catch {};
     wq_work_sem.timedWait(.millis(1000)) catch {};
 }
 fn wqSubmitTeardown() void {
-    if (wq_bench_work_in) wq_bench_work.deinit();
+    if (wq_bench_work_in) wq_bench_work.deinit() catch @panic("workqueue cleanup failed");
     wq_bench_work_in = false;
-    if (wq_bench_wq_in) wq_bench_wq.deinit();
+    if (wq_bench_wq_in) wq_bench_wq.deinit() catch @panic("workqueue cleanup failed");
     wq_bench_wq_in = false;
     if (wq_work_sem_in) wq_work_sem.deinit();
     wq_work_sem_in = false;
@@ -895,7 +890,7 @@ fn wqMemoryRun() void {
     wq_mem_wq_in = true;
 }
 fn wqMemoryTeardown() void {
-    if (wq_mem_wq_in) wq_mem_wq.deinit();
+    if (wq_mem_wq_in) wq_mem_wq.deinit() catch @panic("workqueue cleanup failed");
     wq_mem_wq_in = false;
 }
 

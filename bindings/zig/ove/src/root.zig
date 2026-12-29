@@ -207,7 +207,7 @@ pub const workqueue = @import("workqueue.zig");
 /// construct via `try Workqueue(N).create(allocator, name, priority)`.
 pub const Workqueue = workqueue.Workqueue;
 /// A single deferred work item bound to a Zig callback.  Construct via
-/// `try ove.Work.create(allocator, handler)`.
+/// `try queue.createWork(allocator, handler)`.
 pub const Work = workqueue.Work;
 
 /// Variable-length byte stream buffer for inter-task data transfer.
