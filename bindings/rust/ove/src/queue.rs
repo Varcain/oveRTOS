@@ -43,7 +43,7 @@ use crate::error::{Error, Result};
 // Raw backing and notification lifetimes have additional unsafe entry contracts.
 
 #[inline]
-fn resource_context() -> bool {
+pub(crate) fn resource_context() -> bool {
     // SAFETY: pointer-free, allocation-free query with Queue-only availability.
     (unsafe { bindings::ove_sync_context() } & bindings::OVE_SYNC_CONTEXT_RESOURCE) != 0
 }

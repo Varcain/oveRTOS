@@ -91,12 +91,12 @@
 //! `zephyr-lang-rust` and `embassy-sync` that come up often enough to
 //! warrant first-class support:
 //!
-//! - [`channel`] — crossbeam-style MPMC `Sender` / `Receiver` over the
-//!   existing [`Queue`] FFI. Both halves are cloneable. Each operation
+//! - `channel` — crossbeam-style MPMC `Sender` / `Receiver` over the
+//!   existing `Queue` FFI. Both halves are cloneable. Each operation
 //!   reports peer closure through its own error type's `Disconnected`
-//!   variant. Receivers drain buffered items first. Heap mode uses an
-//!   internal `Arc`; zero-heap uses [`channel::Sender::from_static`] /
-//!   [`channel::Receiver::from_static`] against caller-supplied counters.
+//!   variant. Receivers drain buffered items first. Enable QUEUE
+//!   and SYNC. Use `channel::channel()` with `alloc` in heap mode or
+//!   `ChannelStorage::split` in zero-heap mode.
 //! - [`config`] — every `CONFIG_OVE_*` symbol from `ove_config.h`
 //!   surfaces as a Rust `const` (`bool` / `i64` / `&str`, plus
 //!   `_USIZE` for non-negative ints) and a `#[cfg(config_ove_*)]`
@@ -256,7 +256,7 @@ pub mod board;
 #[cfg(has_bsp)]
 pub mod bsp;
 pub mod cell;
-#[cfg(has_queue)]
+#[cfg(all(has_queue, has_sync, any(zero_heap, feature = "alloc")))]
 pub mod channel;
 pub mod config;
 #[cfg(has_console)]
@@ -388,6 +388,8 @@ pub mod __test_support {
 
 // Public re-exports for convenience
 pub use cell::SharedCell;
+#[cfg(all(has_queue, has_sync, zero_heap))]
+pub use channel::ChannelStorage;
 pub use error::{Error, Result};
 #[cfg(has_eventgroup)]
 #[allow(deprecated)] // EG_* shims kept for compatibility; new code uses WaitFlags

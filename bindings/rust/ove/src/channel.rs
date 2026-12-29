@@ -16,16 +16,13 @@
 //! [`Error`]. A blocking call already waiting on the queue can remain
 //! blocked if the last peer drops.
 //!
-//! Variants:
+//! With `alloc`, use `channel()` in heap mode. In zero-heap mode,
+//! declare a static `ChannelStorage` and call `split()`.
+//! Create and drop handles in a RESOURCE context. Forgetting a handle,
+//! dropping the final static handle outside that context or dropping
+//! any heap handle there can retain the backing indefinitely.
 //!
-//! - **Heap mode** (`channel()`) — convenience constructor that
-//!   allocates the queue + a refcount on the heap. Requires the
-//!   `alloc` feature.
-//! - **Static mode** ([`Sender::from_static`]) — wraps a caller-owned
-//!   `&'static Queue<T, N>` for zero-heap builds; the counts live in a
-//!   pair of caller-owned atomic counters.
-//!
-//! Use a bare [`crate::Queue`] for C peers outside the channel counts.
+//! For C peers use `ove_queue_t` via `ove::ffi` with one owner for storage and cleanup.
 
 use ::core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -139,157 +136,162 @@ impl core::fmt::Display for TryRecvError {
 
 impl core::error::Error for TryRecvError {}
 
-/// Shared refcount + queue handle for the heap-mode allocation.
-#[cfg(all(feature = "alloc", not(zero_heap)))]
 struct ChannelInner<T: Copy, const N: usize> {
     queue: Queue<T, N>,
     tx_count: AtomicUsize,
     rx_count: AtomicUsize,
 }
 
-/// Multi-producer half of an [`ove::channel`](self).
-pub struct Sender<T: Copy + 'static, const N: usize> {
-    state: SenderState<T, N>,
+impl<T: Copy, const N: usize> ChannelInner<T, N> {
+    fn new(queue: Queue<T, N>) -> Self {
+        Self {
+            queue,
+            tx_count: AtomicUsize::new(1),
+            rx_count: AtomicUsize::new(1),
+        }
+    }
 }
 
-enum SenderState<T: Copy + 'static, const N: usize> {
-    #[cfg(all(feature = "alloc", not(zero_heap)))]
-    Heap(alloc::sync::Arc<ChannelInner<T, N>>),
-    Static {
-        queue: &'static Queue<T, N>,
-        tx_count: &'static AtomicUsize,
-        rx_count: &'static AtomicUsize,
-    },
+/// Zero-heap backing for a single channel, including its queue and counters.
+#[cfg(zero_heap)]
+pub struct ChannelStorage<T: Copy, const N: usize> {
+    queue: crate::QueueStorage<T, N>,
+    inner: core::cell::UnsafeCell<core::mem::MaybeUninit<ChannelInner<T, N>>>,
+    // Zero is free. One reserves the slot through final cleanup.
+    owners: AtomicUsize,
+}
+
+// SAFETY: only the exclusive claimant initializes or destroys the inner
+// queue. Shared access requires a live owner and a transferable payload.
+#[cfg(zero_heap)]
+unsafe impl<T: Copy + Send, const N: usize> Sync for ChannelStorage<T, N> {}
+
+#[cfg(zero_heap)]
+impl<T: Copy, const N: usize> Default for ChannelStorage<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(zero_heap)]
+impl<T: Copy, const N: usize> ChannelStorage<T, N> {
+    /// Reserve storage without initializing native resources.
+    pub const fn new() -> Self {
+        Self {
+            queue: crate::QueueStorage::new(),
+            inner: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+            owners: AtomicUsize::new(0),
+        }
+    }
+
+    /// Start a fresh channel. Returns [`Error::Busy`] until all handles
+    /// are dropped and native cleanup completes.
+    pub fn split(&'static self) -> crate::Result<(Sender<T, N>, Receiver<T, N>)> {
+        self.owners
+            .compare_exchange(0, 3, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| Error::Busy)?;
+        let queue =
+            Queue::create(&self.queue).inspect_err(|_| self.owners.store(0, Ordering::Release))?;
+        // SAFETY: the claim excludes all previous and competing owners.
+        unsafe { (*self.inner.get()).write(ChannelInner::new(queue)) };
+        Ok((
+            Sender {
+                state: Shared(self),
+            },
+            Receiver {
+                state: Shared(self),
+            },
+        ))
+    }
+}
+
+struct Shared<T: Copy + 'static, const N: usize>(
+    #[cfg(zero_heap)] &'static ChannelStorage<T, N>,
+    #[cfg(not(zero_heap))] core::mem::ManuallyDrop<alloc::sync::Arc<ChannelInner<T, N>>>,
+);
+
+impl<T: Copy, const N: usize> core::ops::Deref for Shared<T, N> {
+    type Target = ChannelInner<T, N>;
+
+    fn deref(&self) -> &Self::Target {
+        #[cfg(not(zero_heap))]
+        return &self.0;
+        #[cfg(zero_heap)]
+        // SAFETY: each owner keeps the initialized inner alive for this borrow.
+        unsafe {
+            (*self.0.inner.get()).assume_init_ref()
+        }
+    }
+}
+
+// Claim a shared owner before incrementing either side, bounding both counts.
+impl<T: Copy, const N: usize> Clone for Shared<T, N> {
+    fn clone(&self) -> Self {
+        #[cfg(not(zero_heap))]
+        return Self(self.0.clone());
+        #[cfg(zero_heap)]
+        {
+            self.0
+                .owners
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("too many channel handles");
+            Self(self.0)
+        }
+    }
+}
+
+impl<T: Copy, const N: usize> Drop for Shared<T, N> {
+    fn drop(&mut self) {
+        #[cfg(not(zero_heap))]
+        if crate::queue::resource_context() {
+            // SAFETY: this is the only release of this handle's Arc.
+            unsafe { core::mem::ManuallyDrop::drop(&mut self.0) };
+        }
+        #[cfg(zero_heap)]
+        if self.0.owners.fetch_sub(1, Ordering::AcqRel) == 2 && crate::queue::resource_context() {
+            // SAFETY: all other owners have finished, including their Drop
+            // bodies. Keep the reservation until native cleanup is done.
+            unsafe { (*self.0.inner.get()).assume_init_drop() };
+            self.0.owners.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Multi-producer half of an [`ove::channel`](self).
+pub struct Sender<T: Copy + 'static, const N: usize> {
+    state: Shared<T, N>,
 }
 
 /// Multi-consumer half of an [`ove::channel`](self).
 pub struct Receiver<T: Copy + 'static, const N: usize> {
-    state: ReceiverState<T, N>,
-}
-
-enum ReceiverState<T: Copy + 'static, const N: usize> {
-    #[cfg(all(feature = "alloc", not(zero_heap)))]
-    Heap(alloc::sync::Arc<ChannelInner<T, N>>),
-    Static {
-        queue: &'static Queue<T, N>,
-        tx_count: &'static AtomicUsize,
-        rx_count: &'static AtomicUsize,
-    },
+    state: Shared<T, N>,
 }
 
 /// Construct a heap-allocated channel with one initial sender + one
 /// initial receiver. Clone either half to fan out.
-///
-/// Requires the `alloc` feature and a heap-mode build (i.e. not
-/// `CONFIG_OVE_ZERO_HEAP=y`). Zero-heap callers must use
-/// [`Sender::from_static`] + [`Receiver::from_static`] instead.
-#[cfg(all(feature = "alloc", not(zero_heap)))]
+#[cfg(not(zero_heap))]
 pub fn channel<T: Copy + 'static, const N: usize>() -> crate::Result<(Sender<T, N>, Receiver<T, N>)>
 {
-    let inner = alloc::sync::Arc::new(ChannelInner {
-        queue: Queue::<T, N>::new()?,
-        tx_count: AtomicUsize::new(1),
-        rx_count: AtomicUsize::new(1),
-    });
+    let inner = alloc::sync::Arc::new(ChannelInner::new(Queue::new()?));
+    let state = Shared(core::mem::ManuallyDrop::new(inner));
     Ok((
         Sender {
-            state: SenderState::Heap(inner.clone()),
+            state: state.clone(),
         },
-        Receiver {
-            state: ReceiverState::Heap(inner),
-        },
+        Receiver { state },
     ))
-}
-
-// ── Helpers shared between heap + static state ──────────────────────
-
-#[inline]
-fn queue_of<T: Copy + 'static, const N: usize>(s: &SenderState<T, N>) -> &Queue<T, N> {
-    match s {
-        #[cfg(all(feature = "alloc", not(zero_heap)))]
-        SenderState::Heap(arc) => &arc.queue,
-        SenderState::Static { queue, .. } => queue,
-    }
-}
-
-#[inline]
-fn rx_count_of<T: Copy + 'static, const N: usize>(s: &SenderState<T, N>) -> &AtomicUsize {
-    match s {
-        #[cfg(all(feature = "alloc", not(zero_heap)))]
-        SenderState::Heap(arc) => &arc.rx_count,
-        SenderState::Static { rx_count, .. } => rx_count,
-    }
-}
-
-#[inline]
-fn tx_count_of<T: Copy + 'static, const N: usize>(s: &SenderState<T, N>) -> &AtomicUsize {
-    match s {
-        #[cfg(all(feature = "alloc", not(zero_heap)))]
-        SenderState::Heap(arc) => &arc.tx_count,
-        SenderState::Static { tx_count, .. } => tx_count,
-    }
-}
-
-#[inline]
-fn queue_of_rx<T: Copy + 'static, const N: usize>(s: &ReceiverState<T, N>) -> &Queue<T, N> {
-    match s {
-        #[cfg(all(feature = "alloc", not(zero_heap)))]
-        ReceiverState::Heap(arc) => &arc.queue,
-        ReceiverState::Static { queue, .. } => queue,
-    }
-}
-
-#[inline]
-fn rx_count_of_rx<T: Copy + 'static, const N: usize>(s: &ReceiverState<T, N>) -> &AtomicUsize {
-    match s {
-        #[cfg(all(feature = "alloc", not(zero_heap)))]
-        ReceiverState::Heap(arc) => &arc.rx_count,
-        ReceiverState::Static { rx_count, .. } => rx_count,
-    }
-}
-
-#[inline]
-fn tx_count_of_rx<T: Copy + 'static, const N: usize>(s: &ReceiverState<T, N>) -> &AtomicUsize {
-    match s {
-        #[cfg(all(feature = "alloc", not(zero_heap)))]
-        ReceiverState::Heap(arc) => &arc.tx_count,
-        ReceiverState::Static { tx_count, .. } => tx_count,
-    }
 }
 
 // ── Sender ──────────────────────────────────────────────────────────
 
 impl<T: Copy + 'static, const N: usize> Sender<T, N> {
-    /// Construct a sender from caller-owned static state. Use for
-    /// zero-heap builds. The caller is responsible for ensuring the
-    /// matching [`Receiver::from_static`] uses the same `queue`,
-    /// `tx_count`, and `rx_count` and that both counts start at the
-    /// correct initial value (typically 1 each for one sender + one
-    /// receiver).
-    ///
-    /// # Safety
-    /// Must be called with a queue and counts that are not already in
-    /// use by another channel half.
-    pub const unsafe fn from_static(
-        queue: &'static Queue<T, N>,
-        tx_count: &'static AtomicUsize,
-        rx_count: &'static AtomicUsize,
-    ) -> Self {
-        Self {
-            state: SenderState::Static {
-                queue,
-                tx_count,
-                rx_count,
-            },
-        }
-    }
-
     /// Send an item, waiting for space if necessary.
     pub fn send(&self, item: T) -> Result<(), SendError<T>> {
         if self.receiver_count() == 0 {
             return Err(SendError::Disconnected(item));
         }
-        queue_of(&self.state)
+        self.state
+            .queue
             .send(&item)
             .map_err(|error| SendError::Backend(item, error))
     }
@@ -299,7 +301,8 @@ impl<T: Copy + 'static, const N: usize> Sender<T, N> {
         if self.receiver_count() == 0 {
             return Err(TrySendError::Disconnected(item));
         }
-        queue_of(&self.state)
+        self.state
+            .queue
             .try_send(&item)
             .map_err(|error| match error {
                 Error::QueueFull => TrySendError::Full(item),
@@ -310,70 +313,37 @@ impl<T: Copy + 'static, const N: usize> Sender<T, N> {
     /// Number of currently-live [`Sender`] handles. Snapshot only —
     /// the count may change under concurrent clone/drop.
     pub fn sender_count(&self) -> usize {
-        tx_count_of(&self.state).load(Ordering::Acquire)
+        self.state.tx_count.load(Ordering::Acquire)
     }
 
     /// Number of currently-live [`Receiver`] handles.
     pub fn receiver_count(&self) -> usize {
-        rx_count_of(&self.state).load(Ordering::Acquire)
+        self.state.rx_count.load(Ordering::Acquire)
     }
 }
 
 impl<T: Copy + 'static, const N: usize> Clone for Sender<T, N> {
     fn clone(&self) -> Self {
-        tx_count_of(&self.state).fetch_add(1, Ordering::AcqRel);
-        Self {
-            state: match &self.state {
-                #[cfg(all(feature = "alloc", not(zero_heap)))]
-                SenderState::Heap(arc) => SenderState::Heap(arc.clone()),
-                SenderState::Static {
-                    queue,
-                    tx_count,
-                    rx_count,
-                } => SenderState::Static {
-                    queue,
-                    tx_count,
-                    rx_count,
-                },
-            },
-        }
+        let state = self.state.clone();
+        state.tx_count.fetch_add(1, Ordering::AcqRel);
+        Self { state }
     }
 }
 
 impl<T: Copy + 'static, const N: usize> Drop for Sender<T, N> {
     fn drop(&mut self) {
-        tx_count_of(&self.state).fetch_sub(1, Ordering::AcqRel);
+        self.state.tx_count.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
 // ── Receiver ────────────────────────────────────────────────────────
 
 impl<T: Copy + 'static, const N: usize> Receiver<T, N> {
-    /// Construct a receiver from caller-owned static state. See
-    /// [`Sender::from_static`] for the safety + count-initialisation
-    /// contract.
-    ///
-    /// # Safety
-    /// Same as [`Sender::from_static`].
-    pub const unsafe fn from_static(
-        queue: &'static Queue<T, N>,
-        tx_count: &'static AtomicUsize,
-        rx_count: &'static AtomicUsize,
-    ) -> Self {
-        Self {
-            state: ReceiverState::Static {
-                queue,
-                tx_count,
-                rx_count,
-            },
-        }
-    }
-
     /// Receive an item, waiting for a sender if necessary.
     pub fn recv(&self) -> Result<T, RecvError> {
         match self.try_recv() {
             Ok(item) => Ok(item),
-            Err(TryRecvError::Empty) => queue_of_rx(&self.state).recv().map_err(RecvError::Backend),
+            Err(TryRecvError::Empty) => self.state.queue.recv().map_err(RecvError::Backend),
             Err(TryRecvError::Disconnected) => Err(RecvError::Disconnected),
             Err(TryRecvError::Backend(error)) => Err(RecvError::Backend(error)),
         }
@@ -381,7 +351,7 @@ impl<T: Copy + 'static, const N: usize> Receiver<T, N> {
 
     /// Receive without waiting. Drain buffered items before reporting disconnection.
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
-        let queue = queue_of_rx(&self.state);
+        let queue = &self.state.queue;
         match queue.try_recv() {
             Ok(item) => Ok(item),
             Err(Error::QueueEmpty) if self.sender_count() == 0 => {
@@ -399,38 +369,25 @@ impl<T: Copy + 'static, const N: usize> Receiver<T, N> {
 
     /// Number of currently-live [`Sender`] handles.
     pub fn sender_count(&self) -> usize {
-        tx_count_of_rx(&self.state).load(Ordering::Acquire)
+        self.state.tx_count.load(Ordering::Acquire)
     }
 
     /// Number of currently-live [`Receiver`] handles.
     pub fn receiver_count(&self) -> usize {
-        rx_count_of_rx(&self.state).load(Ordering::Acquire)
+        self.state.rx_count.load(Ordering::Acquire)
     }
 }
 
 impl<T: Copy + 'static, const N: usize> Clone for Receiver<T, N> {
     fn clone(&self) -> Self {
-        rx_count_of_rx(&self.state).fetch_add(1, Ordering::AcqRel);
-        Self {
-            state: match &self.state {
-                #[cfg(all(feature = "alloc", not(zero_heap)))]
-                ReceiverState::Heap(arc) => ReceiverState::Heap(arc.clone()),
-                ReceiverState::Static {
-                    queue,
-                    tx_count,
-                    rx_count,
-                } => ReceiverState::Static {
-                    queue,
-                    tx_count,
-                    rx_count,
-                },
-            },
-        }
+        let state = self.state.clone();
+        state.rx_count.fetch_add(1, Ordering::AcqRel);
+        Self { state }
     }
 }
 
 impl<T: Copy + 'static, const N: usize> Drop for Receiver<T, N> {
     fn drop(&mut self) {
-        rx_count_of_rx(&self.state).fetch_sub(1, Ordering::AcqRel);
+        self.state.rx_count.fetch_sub(1, Ordering::AcqRel);
     }
 }

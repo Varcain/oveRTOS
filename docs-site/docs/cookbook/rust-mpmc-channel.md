@@ -5,9 +5,8 @@ exchanging messages through a fixed-capacity FIFO. Crossbeam-style
 `Sender` / `Receiver` halves are both cloneable; dropping all of one
 side closes the channel to the other.
 
-Rust-only. The underlying [`ove_queue`](../api/ipc.md#queue) is
-language-agnostic — if you want a C / C++ / Zig producer or consumer
-on the same queue, use `ove::Queue::from_static` and the bare FFI.
+For C, C++ or Zig peers, use the native `ove_queue_t` API via `ove::ffi`.
+Give one owner responsibility for queue storage and cleanup.
 
 ## What to enable
 
@@ -16,12 +15,11 @@ on the same queue, use `ove::Queue::from_static` and the bare FFI.
 ```yaml
 defconfig:
   - CONFIG_OVE_QUEUE=y
-  - CONFIG_OVE_SYNC=y         # any non-trivial thread needs sync prims
+  - CONFIG_OVE_SYNC=y
   - CONFIG_OVE_TIMER=y        # for sleep / timeout demos
 ```
 
-`Cargo.toml`: nothing extra. `ove::channel` is built whenever
-`CONFIG_OVE_QUEUE=y`. Heap mode uses an internal `Arc`; enable
+Channels require both QUEUE and SYNC. For heap mode enable
 `features = ["alloc"]` (already implied by `std`).
 
 ## Heap mode
@@ -88,31 +86,24 @@ fn app_main() {
 
 ## Zero-heap mode
 
-The static path drops the internal `Arc` and uses caller-owned counters
-plus a static `Queue`:
+Replace both unsafe constructors and the counters with one static slot.
 
 ```rust
-use core::sync::atomic::AtomicUsize;
-use ove::channel::{Sender, Receiver};
-use ove::Queue;
+use ove::ChannelStorage;
 
-static QUEUE: Queue<u32, 8> = ove::queue!(static u32, 8);
-static TX_COUNT: AtomicUsize = AtomicUsize::new(1);  // initial sender
-static RX_COUNT: AtomicUsize = AtomicUsize::new(1);  // initial receiver
+static CH: ChannelStorage<u32, 8> = ChannelStorage::new();
 
-#[ove::main]
-fn app_main() {
-    // SAFETY: QUEUE / TX_COUNT / RX_COUNT are file-scope statics
-    // owned exclusively by this channel pair.
-    let tx = unsafe { Sender::<u32, 8>::from_static(&QUEUE, &TX_COUNT, &RX_COUNT) };
-    let rx = unsafe { Receiver::<u32, 8>::from_static(&QUEUE, &TX_COUNT, &RX_COUNT) };
-    // ... same producer/consumer spawn pattern as heap mode ...
+fn round_trip() {
+    let (tx, rx) = CH.split().unwrap();
+    tx.try_send(7).unwrap();
+    assert_eq!(rx.try_recv(), Ok(7));
 }
 ```
 
-In zero-heap, the channel halves still clone correctly — the
-`AtomicUsize` counts track all live `Sender` / `Receiver` instances
-including the ones cloned into spawned threads.
+Each slot supports one live channel. After all handles and clones drop,
+`split()` starts empty. Create and drop handles in a RESOURCE context.
+Forgetting a handle or dropping it in an unsupported context can retain
+the backing indefinitely.
 
 ## What you get over `Queue<T, N>` directly
 
@@ -125,9 +116,7 @@ including the ones cloned into spawned threads.
 - **Retrying a send** — `TrySendError::Full(item)` lets you retry when
   space becomes available. Both send error types provide `into_inner()`
   to recover the item. The `Backend` variants preserve the native error.
-- **Single API across heap and zero-heap** — the `channel()` factory
-  for heap, `Sender::from_static` / `Receiver::from_static` for
-  zero-heap; everything downstream is identical.
+- **Shared handle API** — both constructors return the same handle types.
 
 ## See also
 

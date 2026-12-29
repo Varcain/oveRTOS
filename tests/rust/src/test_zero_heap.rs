@@ -80,6 +80,23 @@ fn test_queue_static() {
     assert_eq!(q.recv().unwrap(), 7u32);
 }
 
+fn test_channel_static() {
+    use ove::channel::{ChannelStorage, TryRecvError};
+    static A: ChannelStorage<u32, 1> = ChannelStorage::new();
+    static B: ChannelStorage<u32, 1> = ChannelStorage::new();
+    let (tx, rx) = A.split().unwrap();
+    let (other, peer) = B.split().unwrap();
+    tx.try_send(7).unwrap();
+    other.try_send(8).unwrap();
+    let last = rx.clone();
+    drop((tx, rx));
+    assert!(matches!(A.split(), Err(Error::Busy)));
+    drop(last);
+    let (_tx, fresh) = A.split().unwrap();
+    assert_eq!(fresh.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(peer.try_recv(), Ok(8));
+}
+
 fn test_stream_static() {
     static S: StreamStorage<64> = StreamStorage::new();
     let s: Stream<64> = Stream::create(&S, 1).unwrap();
@@ -179,6 +196,7 @@ pub fn run() -> (usize, usize) {
             test_entry!(test_condvar_static),
             test_entry!(test_eventgroup_static),
             test_entry!(test_queue_static),
+            test_entry!(test_channel_static),
             test_entry!(test_stream_static),
             test_entry!(test_timer_static),
             test_entry!(test_workqueue_static),
