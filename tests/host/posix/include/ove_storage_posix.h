@@ -176,6 +176,7 @@ struct ove_work {
 	 * deinit read it to find the wq->cond on which the worker broadcasts
 	 * completion. The worker clears it before publishing completion. */
 	struct ove_workqueue *wq;
+	struct ove_workqueue *owner;
 };
 
 struct ove_workqueue {
@@ -185,6 +186,7 @@ struct ove_workqueue {
 	struct ove_work *queue[OVE_WQ_MAX_PENDING];
 	int count;
 	int running;
+	size_t bound_items;
 };
 
 typedef struct ove_workqueue ove_workqueue_storage_t;

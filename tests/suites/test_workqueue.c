@@ -130,17 +130,69 @@ static void test_wq_refuses_worker_item_close(void **state)
 						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
 	ove_work_t work = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&work, &s_work_storage, close_item_from_worker));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&work, &s_work_storage, s_close_queue,
+						close_item_from_worker));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&work, close_item_from_worker));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&work, s_close_queue, close_item_from_worker));
 #endif
-	OVE_TEST_ASSERT_OK(ove_work_submit(s_close_queue, work));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(work));
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 	assert_int_equal(atomic_load(&s_cancel_result), OVE_ERR_BUSY);
 	assert_int_equal(atomic_load(&s_item_close_result), OVE_ERR_BUSY);
+	assert_int_equal(close_queue_checked(), OVE_ERR_BUSY);
 	OVE_TEST_ASSERT_OK(close_item_checked(work));
 	OVE_TEST_ASSERT_OK(close_queue_checked());
 }
+
+static void test_wq_bound_lifetime(void **state)
+{
+	(void)state;
+	ove_work_t first = NULL, second = NULL;
+	for (int i = 0; i < 2; i++) {
+		OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&s_close_queue, &s_wq_storage, "bound",
+							     OVE_PRIO_NORMAL, 2048, s_wq_stack));
+		assert_int_equal(ove_work_bind_static(&first, &s_work_storage, s_close_queue, NULL),
+				 OVE_ERR_INVALID_PARAM);
+		OVE_TEST_ASSERT_OK(
+			ove_work_bind_static(&first, &s_work_storage, s_close_queue, work_handler));
+		assert_ptr_equal(first, (ove_work_t)&s_work_storage);
+		OVE_TEST_ASSERT_OK(ove_work_bind_static(&second, &s_work_storages[0], s_close_queue,
+							work_handler));
+		assert_int_equal(close_queue_checked(), OVE_ERR_BUSY);
+		OVE_TEST_ASSERT_OK(ove_work_deinit_checked(first));
+		assert_int_equal(close_queue_checked(), OVE_ERR_BUSY);
+		OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(second, 200));
+		OVE_TEST_ASSERT_OK(ove_work_cancel(second));
+		assert_int_equal(close_queue_checked(), OVE_ERR_BUSY);
+		OVE_TEST_ASSERT_OK(ove_work_deinit_checked(second));
+		OVE_TEST_ASSERT_OK(close_queue_checked());
+	}
+	OVE_TEST_ASSERT_OK(ove_work_init_static(&first, &s_work_storage, work_handler));
+	assert_int_equal(ove_work_schedule(first), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_work_schedule_from_isr(first), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_work_schedule_delayed(first, 1), OVE_ERR_INVALID_PARAM);
+	ove_work_deinit(first);
+}
+
+#ifndef CONFIG_OVE_ZERO_HEAP
+static void test_wq_wrong_queue(void **state)
+{
+	(void)state;
+	ove_workqueue_t owner = NULL, other = NULL;
+	ove_work_t work = NULL;
+	OVE_TEST_ASSERT_OK(ove_workqueue_create(&owner, "owner", OVE_PRIO_NORMAL, 2048));
+	OVE_TEST_ASSERT_OK(ove_workqueue_create(&other, "other", OVE_PRIO_NORMAL, 2048));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&work, owner, work_handler));
+	assert_int_equal(ove_work_submit(other, work), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_work_submit_from_isr(other, work), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_work_submit_delayed(other, work, 1), OVE_ERR_INVALID_PARAM);
+	ove_workqueue_destroy(other);
+	OVE_TEST_ASSERT_OK(ove_work_schedule_from_isr(work));
+	assert_true(wait_for_flag(&s_work_called, 1, 500));
+	ove_work_free(work);
+	ove_workqueue_destroy(owner);
+}
+#endif
 
 static void test_wq_create_destroy(void **state)
 {
@@ -724,6 +776,10 @@ int test_workqueue_run(void)
 		cmocka_unit_test_setup(test_wq_create_destroy, wq_setup),
 		cmocka_unit_test_setup(test_wq_refuses_worker_close, wq_setup),
 		cmocka_unit_test_setup(test_wq_refuses_worker_item_close, wq_setup),
+		cmocka_unit_test_setup(test_wq_bound_lifetime, wq_setup),
+#ifndef CONFIG_OVE_ZERO_HEAP
+		cmocka_unit_test_setup(test_wq_wrong_queue, wq_setup),
+#endif
 #ifdef CONFIG_OVE_RTOS_ZEPHYR
 		cmocka_unit_test_setup(test_wq_restart_static, wq_setup),
 #endif

@@ -191,6 +191,11 @@ int app_init(void)
 
 A WorkQueue is a dedicated worker thread that drains a queue of work items. Each work item carries a handler function pointer; the worker calls each handler in FIFO order. An optional delay allows items to be scheduled for future execution, and pending items can be cancelled before execution begins.
 
+Bind each item to a live queue at creation. Use `ove_work_schedule(work)`
+from a thread, `ove_work_schedule_from_isr(work)` from an interrupt or
+`ove_work_schedule_delayed(work, ms)` for a delay from a thread.
+To switch queues, close and recreate the item.
+
 ### Execution Flow
 
 ```mermaid
@@ -206,8 +211,8 @@ graph LR
         FIFO -->|"dequeue"| WORKER
     end
 
-    ISR -->|"ove_work_submit(wq, work)\nove_work_submit_from_isr(wq, work)"| FIFO
-    ISR -->|"ove_work_submit_delayed(wq, work, ms)"| FIFO
+    ISR -->|"ove_work_schedule(work)\nove_work_schedule_from_isr(work)"| FIFO
+    ISR -->|"ove_work_schedule_delayed(work, ms)"| FIFO
 
     WORKER -->|"handler(work)"| HANDLER["Handler\nFunction"]
 
@@ -220,9 +225,9 @@ graph LR
 
 ```mermaid
 stateDiagram-v2
-    [*]       --> IDLE      : ove_work_init() / ove_work_init_static()
+    [*]       --> IDLE      : ove_work_bind() / ove_work_bind_static()
 
-    IDLE      --> PENDING   : ove_work_submit()\nove_work_submit_delayed()
+    IDLE      --> PENDING   : ove_work_schedule()\nove_work_schedule_delayed()
 
     PENDING   --> IDLE      : ove_work_cancel()\n(if not yet executing)
     PENDING   --> EXECUTING : worker thread dequeues item
@@ -243,6 +248,11 @@ stateDiagram-v2
 | `ove_workqueue_create` | `int (ove_workqueue_t *wq, const char *name, ove_prio_t priority, size_t stack_size)` | Heap-allocate the queue and its stack. Requires `OVE_HEAP_WORKQUEUE`. |
 | `ove_workqueue_destroy_checked` | `int (ove_workqueue_t wq)` | Stop the worker and free a queue allocated by `ove_workqueue_create`. Requires `OVE_HEAP_WORKQUEUE`. |
 | `ove_workqueue_destroy` | `void (ove_workqueue_t wq)` | Same heap cleanup, but ignores NULL and traps on refusal. |
+| `ove_work_bind_static` | `int (ove_work_t *work, ove_work_storage_t *storage, ove_workqueue_t wq, ove_work_fn handler)` | Bind caller storage to a queue. The handle equals the storage address. |
+| `ove_work_bind` | `int (ove_work_t *work, ove_workqueue_t wq, ove_work_fn handler)` | Allocate and bind a heap item. Requires `OVE_HEAP_WORKQUEUE`. |
+| `ove_work_schedule` | `int (ove_work_t work)` | Like `ove_work_submit` on the bound queue. |
+| `ove_work_schedule_from_isr` | `int (ove_work_t work)` | Like `ove_work_submit_from_isr` on the bound queue. |
+| `ove_work_schedule_delayed` | `int (ove_work_t work, uint32_t delay_ms)` | Like `ove_work_submit_delayed` on the bound queue. |
 | `ove_work_init_static` | `int (ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)` | Initialise a work item from caller-supplied storage. |
 | `ove_work_deinit_checked` | `int (ove_work_t work)` | Drain a static work item and release its RTOS resources. On success the storage may be reused. |
 | `ove_work_deinit` | `void (ove_work_t work)` | Same cleanup, but ignores NULL and traps on refusal. |
@@ -263,10 +273,17 @@ Static-storage macros (in `ove/storage.h`):
 - `OVE_WORK_DEFINE_STATIC(name, handler)`
 
 Serialize cancellation with submissions and cleanup of the same item.
-Stop submissions and free or deinitialise every submitted item before
-closing its queue. The caller must enforce this order and exclude concurrent
-use during shutdown. A false pending snapshot gives no guarantee that the
-handler or native worker has finished.
+Exclude binding and other queue operations during shutdown. Stop submissions
+and free or deinitialise every bound item first. Checked queue shutdown
+returns `OVE_ERR_BUSY` while any item remains bound, even if it was never
+scheduled or was cancelled. A false pending snapshot gives no guarantee
+that the handler or native worker has finished.
+
+During migration, `ove_work_init`, `ove_work_init_static` and
+`OVE_WORK_DEFINE_STATIC` still create unbound items. For these legacy items
+the caller must enforce item-first cleanup. Scheduling an unbound item or
+passing a different queue to a legacy submit call for a bound item returns
+`OVE_ERR_INVALID_PARAM`.
 
 Cancel and close from another thread that can block. Cancellation and
 checked cleanup return `OVE_ERR_INVALID_PARAM` for NULL and `OVE_ERR_BUSY`

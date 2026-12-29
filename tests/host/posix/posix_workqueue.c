@@ -8,6 +8,7 @@
 
 #include "ove/ove.h"
 #include "ove_stack_validate.h"
+#include "ove_work_owner.h"
 #include "posix_sleep.h"
 #include <pthread.h>
 #include <string.h>
@@ -98,6 +99,8 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wqh)
 	struct ove_workqueue *wq = wqh;
 	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
+	if (ove_workqueue_has_items(wq))
+		return OVE_ERR_BUSY;
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
 	    pthread_equal(pthread_self(), wq->thread))
 		return OVE_ERR_BUSY;
@@ -131,6 +134,7 @@ int ove_work_deinit_checked(ove_work_t work)
 	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
 		return rc;
 	work->handler = NULL;
+	ove_work_release_owner(work);
 	return OVE_OK;
 }
 
@@ -138,7 +142,7 @@ int ove_work_submit(ove_workqueue_t wqh, ove_work_t work)
 {
 	struct ove_workqueue *wq = wqh;
 	struct ove_work *w = work;
-	if (!wq || !w) {
+	if (!ove_work_target_valid(wq, w)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	pthread_mutex_lock(&wq->lock);
@@ -165,7 +169,7 @@ int ove_work_submit_from_isr(ove_workqueue_t wqh, ove_work_t work)
 {
 	struct ove_workqueue *wq = wqh;
 	struct ove_work *w = work;
-	if (!wq || !w) {
+	if (!ove_work_target_valid(wq, w)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	pthread_mutex_lock(&wq->lock);
@@ -190,7 +194,7 @@ int ove_work_submit_delayed(ove_workqueue_t wqh, ove_work_t work, uint32_t delay
 {
 	struct ove_workqueue *wq = wqh;
 	struct ove_work *w = work;
-	if (!wq || !w) {
+	if (!ove_work_target_valid(wq, w)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	pthread_mutex_lock(&wq->lock);

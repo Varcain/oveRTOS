@@ -148,6 +148,7 @@ struct ove_work {
 	struct ove_workqueue *wq;
 	sem_t completion_sem;
 	int completion_sem_inited;
+	struct ove_workqueue *owner;
 };
 
 struct ove_workqueue {
@@ -163,6 +164,7 @@ struct ove_workqueue {
 	sem_t delay_sem;
 	sem_t stopped_sem;
 	volatile int running;
+	size_t bound_items;
 };
 
 typedef struct ove_workqueue ove_workqueue_storage_t;

@@ -9,6 +9,7 @@
 #include "ove/workqueue.h"
 #include "ove/irq.h"
 #include "ove_stack_validate.h"
+#include "ove_work_owner.h"
 #include "ove/storage.h"
 #include "ove_nuttx_priority.h"
 #include <nuttx/irq.h>
@@ -233,6 +234,8 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 {
 	if (wq == NULL)
 		return OVE_ERR_INVALID_PARAM;
+	if (ove_workqueue_has_items(wq))
+		return OVE_ERR_BUSY;
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
 	    nxsched_self()->pid == wq->worker_pid)
 		return OVE_ERR_BUSY;
@@ -246,6 +249,7 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 		return OVE_ERR_INVALID_PARAM;
 	}
 
+	storage->owner = NULL;
 	storage->handler = handler;
 	storage->delay_ms = 0;
 	storage->state = WORK_IDLE;
@@ -267,6 +271,7 @@ int ove_work_deinit_checked(ove_work_t work)
 		__builtin_trap();
 	work->completion_sem_inited = 0;
 	work->handler = NULL;
+	ove_work_release_owner(work);
 	return OVE_OK;
 }
 
@@ -277,7 +282,7 @@ static int submit_with_delay(ove_workqueue_t wq, ove_work_t work, uint32_t delay
 	struct ove_workqueue *nwq = wq;
 	struct ove_work *nw = work;
 	irqstate_t flags;
-	if (nwq == NULL || nw == NULL)
+	if (!ove_work_target_valid(nwq, nw))
 		return OVE_ERR_INVALID_PARAM;
 	if (!nwq->running)
 		return OVE_ERR_BUSY;
@@ -325,7 +330,7 @@ int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work)
 {
 	struct ove_workqueue *nwq = wq;
 	struct ove_work *nw = work;
-	if (nwq == NULL || nw == NULL)
+	if (!ove_work_target_valid(nwq, nw))
 		return OVE_ERR_INVALID_PARAM;
 	if (!nwq->running)
 		return OVE_ERR_BUSY;

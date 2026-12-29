@@ -608,8 +608,13 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
   `OVE_ERR_BUSY`. A worker cannot cancel or close its own running item or
   close its queue. It may also be refused for a sibling on the same queue.
   The void cleanup calls trap on refusal.
-- Rebuild Zephyr callers with the updated work storage layout, which tracks
-  the thread running the callback.
+- Native `ove_work_bind_static` and `ove_work_bind` retain one queue until
+  successful item cleanup. Even a forgotten item keeps checked queue close
+  busy. Exclude new bindings during shutdown. Use the item-only
+  `ove_work_schedule` variants. Close and recreate to change queues.
+  Wrappers still using legacy unbound items must enforce item-first cleanup.
+- Rebuild all callers and regenerate storage sizes for both queues and items
+  on every backend.
 
 ---
 

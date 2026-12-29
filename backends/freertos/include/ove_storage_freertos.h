@@ -202,6 +202,7 @@ struct ove_work {
 	SemaphoreHandle_t completion_sem;
 	/* 0 idle, 1 delayed, 2 queued, 3 running, 4 cancellation requested. */
 	int state;
+	struct ove_workqueue *owner;
 };
 
 struct ove_workqueue {
@@ -213,6 +214,7 @@ struct ove_workqueue {
 	StaticSemaphore_t static_done_sem;
 	SemaphoreHandle_t done_sem;
 	volatile int running;
+	size_t bound_items;
 };
 
 typedef struct ove_workqueue ove_workqueue_storage_t;

@@ -185,8 +185,8 @@ pub const OVE_SIZEOF_OVE_SEM_STORAGE: u32 = 48;
 pub const OVE_SIZEOF_OVE_STREAM_STORAGE: u32 = 200;
 pub const OVE_SIZEOF_OVE_THREAD_STORAGE: u32 = 128;
 pub const OVE_SIZEOF_OVE_TIMER_STORAGE: u32 = 144;
-pub const OVE_SIZEOF_OVE_WORKQUEUE_STORAGE: u32 = 616;
-pub const OVE_SIZEOF_OVE_WORK_STORAGE: u32 = 32;
+pub const OVE_SIZEOF_OVE_WORKQUEUE_STORAGE: u32 = 624;
+pub const OVE_SIZEOF_OVE_WORK_STORAGE: u32 = 40;
 pub const OVE_ALIGNOF_OVE_HTTP_CLIENT_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_I2C_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_I2S_STORAGE: u32 = 8;
@@ -823,11 +823,11 @@ const _: () = {
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_workqueue_storage_t {
-    pub _opaque: [u8; 616usize],
+    pub _opaque: [u8; 624usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ove_workqueue_storage_t"][core::mem::size_of::<ove_workqueue_storage_t>() - 616usize];
+    ["Size of ove_workqueue_storage_t"][core::mem::size_of::<ove_workqueue_storage_t>() - 624usize];
     ["Alignment of ove_workqueue_storage_t"]
         [core::mem::align_of::<ove_workqueue_storage_t>() - 8usize];
     ["Offset of field: ove_workqueue_storage_t::_opaque"]
@@ -837,11 +837,11 @@ const _: () = {
 #[repr(align(8))]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_work_storage_t {
-    pub _opaque: [u8; 32usize],
+    pub _opaque: [u8; 40usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of ove_work_storage_t"][core::mem::size_of::<ove_work_storage_t>() - 32usize];
+    ["Size of ove_work_storage_t"][core::mem::size_of::<ove_work_storage_t>() - 40usize];
     ["Alignment of ove_work_storage_t"][core::mem::align_of::<ove_work_storage_t>() - 8usize];
     ["Offset of field: ove_work_storage_t::_opaque"]
         [core::mem::offset_of!(ove_work_storage_t, _opaque) - 0usize];
@@ -2889,12 +2889,33 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Stop a caller-backed queue and release its RTOS resources.\n\n Exclude concurrent use and deinitialise or free every submitted work item\n before shutdown. The caller must enforce this order. Call from another\n thread that can block. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.\n @return OVE_OK when the queue storage and stack may be reused,\n         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY on the queue worker\n         or in a context that cannot wait (queue unchanged, retry later),\n         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled."]
+    #[doc = " @brief Stop a caller-backed queue and release its RTOS resources.\n\n Exclude concurrent binding and other queue operations. Close every bound\n item and any legacy item submitted to this queue first. The caller must\n enforce this order for legacy unbound items. Call from another\n thread that can block. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.\n @return OVE_OK when the queue storage and stack may be reused,\n         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY with bound items, on the worker\n         or in a context that cannot wait (queue unchanged, retry later),\n         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled."]
     pub fn ove_workqueue_deinit_checked(wq: ove_workqueue_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
     #[doc = " @brief Like @ref ove_workqueue_deinit_checked, but ignore NULL and trap\n        if shutdown is refused."]
     pub fn ove_workqueue_deinit(wq: ove_workqueue_t);
+}
+unsafe extern "C" {
+    #[doc = " @brief Initialise caller storage like @ref ove_work_init_static and bind\n        the item to a live queue. Exclude queue shutdown during binding.\n\n On success the handle equals @p storage. Even idle and cancelled items\n retain @p wq until successful cleanup. Failure retains no queue.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for NULL or another\n         negative error code on failure."]
+    pub fn ove_work_bind_static(
+        work: *mut ove_work_t,
+        storage: *mut ove_work_storage_t,
+        wq: ove_workqueue_t,
+        handler: ove_work_fn,
+    ) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " Schedule a bound item like @ref ove_work_submit. All schedule variants\n return OVE_ERR_INVALID_PARAM for NULL or unbound items."]
+    pub fn ove_work_schedule(work: ove_work_t) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " Schedule a bound item from an interrupt like @ref ove_work_submit_from_isr."]
+    pub fn ove_work_schedule_from_isr(work: ove_work_t) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " Schedule a bound item after a delay like @ref ove_work_submit_delayed."]
+    pub fn ove_work_schedule_delayed(work: ove_work_t, delay_ms: u32) -> core::ffi::c_int;
 }
 unsafe extern "C" {
     #[doc = " @brief Initialise a work item using caller-provided static storage.\n\n Associates the @p handler function with the work item. The item must be\n initialised before it can be submitted to a work queue.\n\n The handle written to @p work is @p storage itself, and that same handle is\n passed to @p handler.  A caller that embeds @p storage in its own structure\n can therefore recover that structure from the handler argument\n (container_of), which is how per-item context is attached.\n\n @param[out] work     Receives the initialised work handle.\n @param[in]  storage  Pointer to statically-allocated work item storage.\n @param[in]  handler  Function to call when the work item is executed.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WORKQUEUE."]
@@ -2905,7 +2926,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Drain a caller-backed work item and release its RTOS resources.\n\n Stop submissions, exclude concurrent callers and keep the queue alive\n until cleanup succeeds. Call from another thread that can block. Cleanup\n cancels pending work and waits for a running handler and native completion.\n Native cleanup failures trap.\n\n @param[in] work  Work handle returned by @ref ove_work_init_static.\n @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
+    #[doc = " @brief Drain a caller-backed work item and release its RTOS resources.\n\n Stop submissions, exclude concurrent callers and keep the queue alive\n until cleanup succeeds. Call from another thread that can block. Cleanup\n cancels pending work and waits for a running handler and native completion.\n Native cleanup failures trap.\n\n @param[in] work  Work handle from @ref ove_work_bind_static or @ref ove_work_init_static.\n @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
     pub fn ove_work_deinit_checked(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -2913,11 +2934,19 @@ unsafe extern "C" {
     pub fn ove_work_deinit(work: ove_work_t);
 }
 unsafe extern "C" {
+    #[doc = " Heap variant of @ref ove_work_bind_static. Release with @ref ove_work_free_checked."]
+    pub fn ove_work_bind(
+        work: *mut ove_work_t,
+        wq: ove_workqueue_t,
+        handler: ove_work_fn,
+    ) -> core::ffi::c_int;
+}
+unsafe extern "C" {
     #[doc = " @brief Allocate and initialise a heap-backed work item.\n\n Allocates the work item control structure from the heap and associates\n @p handler with it.\n\n @param[out] work     Receives the created work handle.\n @param[in]  handler  Function to call when the work item is executed.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE."]
     pub fn ove_work_init(work: *mut ove_work_t, handler: ove_work_fn) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Drain and free a heap-allocated work item.\n\n Follow the same exclusive access and queue lifetime requirements as\n @ref ove_work_deinit_checked. Native cleanup failures trap.\n\n @param[in] work  Work handle returned by @ref ove_work_init.\n @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
+    #[doc = " @brief Drain and free a heap-allocated work item.\n\n Follow the same exclusive access and queue lifetime requirements as\n @ref ove_work_deinit_checked. Native cleanup failures trap.\n\n @param[in] work  Work handle from @ref ove_work_bind or @ref ove_work_init.\n @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
     pub fn ove_work_free_checked(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -2933,7 +2962,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Stop and free a heap-allocated queue.\n\n Follow the same item-first order and exclusive access requirements as\n @ref ove_workqueue_deinit_checked. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_create.\n @return OVE_OK after freeing the queue, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY on the queue worker or in a context that cannot wait\n         (queue unchanged, retry later), or OVE_ERR_NOT_SUPPORTED when\n         @c CONFIG_OVE_WORKQUEUE is disabled."]
+    #[doc = " @brief Stop and free a heap-allocated queue.\n\n Follow the same item-first order and exclusive access requirements as\n @ref ove_workqueue_deinit_checked. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_create.\n @return OVE_OK after freeing the queue, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY with bound items, on the worker or in a context that cannot wait\n         (queue unchanged, retry later), or OVE_ERR_NOT_SUPPORTED when\n         @c CONFIG_OVE_WORKQUEUE is disabled."]
     pub fn ove_workqueue_destroy_checked(wq: ove_workqueue_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

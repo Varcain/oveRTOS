@@ -9,6 +9,7 @@
 #include "ove/workqueue.h"
 #include "ove/irq.h"
 #include "ove_stack_validate.h"
+#include "ove_work_owner.h"
 #include "ove/storage.h"
 #include "ove_zephyr_priority.h"
 #include <zephyr/kernel.h>
@@ -68,6 +69,7 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 		storage->heap_stack = 1;
 #endif
 	}
+	storage->bound_items = 0;
 	storage->stack_size = stack_size;
 
 	k_work_queue_init(&storage->work_q);
@@ -86,6 +88,8 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 {
 	if (wq == NULL)
 		return OVE_ERR_INVALID_PARAM;
+	if (ove_workqueue_has_items(wq))
+		return OVE_ERR_BUSY;
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
 	    k_current_get() == k_work_queue_thread_get(&wq->work_q))
 		return OVE_ERR_BUSY;
@@ -110,6 +114,7 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 		return OVE_ERR_INVALID_PARAM;
 	}
 
+	storage->owner = NULL;
 	storage->handler = handler;
 	storage->state = WORK_IDLE;
 	storage->callback_thread = NULL;
@@ -125,6 +130,7 @@ int ove_work_deinit_checked(ove_work_t work)
 	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
 		return rc;
 	work->handler = NULL;
+	ove_work_release_owner(work);
 	return OVE_OK;
 }
 
@@ -132,7 +138,7 @@ int ove_work_deinit_checked(ove_work_t work)
 
 int ove_work_submit(ove_workqueue_t wq, ove_work_t work)
 {
-	if (wq == NULL || work == NULL)
+	if (!ove_work_target_valid(wq, work))
 		return OVE_ERR_INVALID_PARAM;
 	int expected = WORK_IDLE;
 	if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_PENDING, 0, __ATOMIC_ACQ_REL,
@@ -148,7 +154,7 @@ int ove_work_submit(ove_workqueue_t wq, ove_work_t work)
  * with a draining queue reported as busy, as the other engines do. */
 int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work)
 {
-	if (wq == NULL || work == NULL)
+	if (!ove_work_target_valid(wq, work))
 		return OVE_ERR_INVALID_PARAM;
 	int expected = WORK_IDLE;
 	if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_PENDING, 0, __ATOMIC_ACQ_REL,
@@ -164,7 +170,7 @@ int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work)
 
 int ove_work_submit_delayed(ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms)
 {
-	if (wq == NULL || work == NULL)
+	if (!ove_work_target_valid(wq, work))
 		return OVE_ERR_INVALID_PARAM;
 	int expected = WORK_IDLE;
 	if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_PENDING, 0, __ATOMIC_ACQ_REL,

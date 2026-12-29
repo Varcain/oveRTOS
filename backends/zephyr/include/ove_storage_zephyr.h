@@ -126,6 +126,7 @@ struct ove_work {
 	void (*handler)(struct ove_work *);
 	/* 0 idle, 1 queued/delayed, 2 running, 3 cancellation requested. */
 	int state;
+	struct ove_workqueue *owner;
 };
 
 struct ove_workqueue {
@@ -133,6 +134,7 @@ struct ove_workqueue {
 	k_thread_stack_t *stack;
 	size_t stack_size;
 	int heap_stack;
+	size_t bound_items;
 };
 
 typedef struct ove_workqueue ove_workqueue_storage_t;

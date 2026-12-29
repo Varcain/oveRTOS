@@ -24,10 +24,13 @@
  *   Available in both modes.  See @c OVE_WORKQUEUE_DEFINE_STATIC for a
  *   one-step static helper.
  *
- * Work items have a static lifecycle pair @ref ove_work_init_static /
- * @ref ove_work_deinit (both modes) and a heap-only pair @ref ove_work_init /
+ * Work items have a static lifecycle pair @ref ove_work_bind_static /
+ * @ref ove_work_deinit (both modes) and a heap-only pair @ref ove_work_bind /
  * @ref ove_work_free. Deinitialising or freeing an item synchronously drains
- * any queued, delayed, or running use of its storage.
+ * any queued, delayed, or running use of its storage. To change queues,
+ * close the item and create it again. Legacy ove_work_init variants create
+ * unbound items. Legacy ove_work_submit variants reject a bound item on a
+ * different queue with OVE_ERR_INVALID_PARAM.
  *
  * @note Requires @c CONFIG_OVE_WORKQUEUE.
  * @{
@@ -87,13 +90,14 @@ OVE_NODISCARD int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_
 /**
  * @brief Stop a caller-backed queue and release its RTOS resources.
  *
- * Exclude concurrent use and deinitialise or free every submitted work item
- * before shutdown. The caller must enforce this order. Call from another
+ * Exclude concurrent binding and other queue operations. Close every bound
+ * item and any legacy item submitted to this queue first. The caller must
+ * enforce this order for legacy unbound items. Call from another
  * thread that can block. Native shutdown failures trap.
  *
  * @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.
  * @return OVE_OK when the queue storage and stack may be reused,
- *         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY on the queue worker
+ *         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY with bound items, on the worker
  *         or in a context that cannot wait (queue unchanged, retry later),
  *         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled.
  */
@@ -104,6 +108,28 @@ OVE_NODISCARD int ove_workqueue_deinit_checked(ove_workqueue_t wq);
  *        if shutdown is refused.
  */
 void ove_workqueue_deinit(ove_workqueue_t wq);
+
+/**
+ * @brief Initialise caller storage like @ref ove_work_init_static and bind
+ *        the item to a live queue. Exclude queue shutdown during binding.
+ *
+ * On success the handle equals @p storage. Even idle and cancelled items
+ * retain @p wq until successful cleanup. Failure retains no queue.
+ * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for NULL or another
+ *         negative error code on failure.
+ */
+OVE_NODISCARD int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage,
+				       ove_workqueue_t wq, ove_work_fn handler);
+
+/** Schedule a bound item like @ref ove_work_submit. All schedule variants
+ * return OVE_ERR_INVALID_PARAM for NULL or unbound items. */
+OVE_NODISCARD int ove_work_schedule(ove_work_t work);
+
+/** Schedule a bound item from an interrupt like @ref ove_work_submit_from_isr. */
+OVE_NODISCARD int ove_work_schedule_from_isr(ove_work_t work);
+
+/** Schedule a bound item after a delay like @ref ove_work_submit_delayed. */
+OVE_NODISCARD int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms);
 
 /**
  * @brief Initialise a work item using caller-provided static storage.
@@ -133,7 +159,7 @@ OVE_NODISCARD int ove_work_init_static(ove_work_t *work, ove_work_storage_t *sto
  * cancels pending work and waits for a running handler and native completion.
  * Native cleanup failures trap.
  *
- * @param[in] work  Work handle returned by @ref ove_work_init_static.
+ * @param[in] work  Work handle from @ref ove_work_bind_static or @ref ove_work_init_static.
  * @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,
  *         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry
  *         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE
@@ -148,6 +174,9 @@ OVE_NODISCARD int ove_work_deinit_checked(ove_work_t work);
 void ove_work_deinit(ove_work_t work);
 
 #ifdef OVE_HEAP_WORKQUEUE
+/** Heap variant of @ref ove_work_bind_static. Release with @ref ove_work_free_checked. */
+OVE_NODISCARD int ove_work_bind(ove_work_t *work, ove_workqueue_t wq, ove_work_fn handler);
+
 /**
  * @brief Allocate and initialise a heap-backed work item.
  *
@@ -167,7 +196,7 @@ OVE_NODISCARD int ove_work_init(ove_work_t *work, ove_work_fn handler);
  * Follow the same exclusive access and queue lifetime requirements as
  * @ref ove_work_deinit_checked. Native cleanup failures trap.
  *
- * @param[in] work  Work handle returned by @ref ove_work_init.
+ * @param[in] work  Work handle from @ref ove_work_bind or @ref ove_work_init.
  * @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,
  *         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry
  *         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE
@@ -208,7 +237,7 @@ OVE_NODISCARD int ove_workqueue_create(ove_workqueue_t *wq, const char *name, ov
  *
  * @param[in] wq  Work queue handle returned by @ref ove_workqueue_create.
  * @return OVE_OK after freeing the queue, OVE_ERR_INVALID_PARAM for NULL,
- *         OVE_ERR_BUSY on the queue worker or in a context that cannot wait
+ *         OVE_ERR_BUSY with bound items, on the worker or in a context that cannot wait
  *         (queue unchanged, retry later), or OVE_ERR_NOT_SUPPORTED when
  *         @c CONFIG_OVE_WORKQUEUE is disabled.
  */
@@ -370,6 +399,40 @@ OVE_NODISCARD static inline int ove_workqueue_destroy_checked(ove_workqueue_t wq
 static inline void ove_workqueue_destroy(ove_workqueue_t wq)
 {
 	(void)wq;
+}
+OVE_NODISCARD static inline int ove_work_bind_static(ove_work_t *w, ove_work_storage_t *s,
+						     ove_workqueue_t q, ove_work_fn h)
+{
+	(void)w;
+	(void)s;
+	(void)q;
+	(void)h;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+#ifdef OVE_HEAP_WORKQUEUE
+OVE_NODISCARD static inline int ove_work_bind(ove_work_t *w, ove_workqueue_t q, ove_work_fn h)
+{
+	(void)w;
+	(void)q;
+	(void)h;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+#endif
+OVE_NODISCARD static inline int ove_work_schedule(ove_work_t w)
+{
+	(void)w;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+OVE_NODISCARD static inline int ove_work_schedule_from_isr(ove_work_t w)
+{
+	(void)w;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+OVE_NODISCARD static inline int ove_work_schedule_delayed(ove_work_t w, uint32_t d)
+{
+	(void)w;
+	(void)d;
+	return OVE_ERR_NOT_SUPPORTED;
 }
 OVE_NODISCARD static inline int ove_work_init(ove_work_t *w, ove_work_fn h)
 {
