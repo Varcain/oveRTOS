@@ -145,7 +145,6 @@ struct ove_work {
 	uint32_t delay_ms;
 	/* 0 idle, 1 queued/delayed, 2 running, 3 cancellation requested. */
 	int state;
-	struct ove_workqueue *wq;
 	sem_t completion_sem;
 	int completion_sem_inited;
 	struct ove_workqueue *owner;

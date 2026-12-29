@@ -35,7 +35,6 @@ static void work_complete(struct ove_work *work)
 	/* Keep at most one completion token. On a single CPU the waiter
 	 * cannot run until the final access publishes idle. */
 	sched_lock();
-	work->wq = NULL;
 	int ret = nxsem_trywait(&work->completion_sem);
 	if ((ret != 0 && ret != -EAGAIN) || nxsem_post(&work->completion_sem) != 0)
 		__builtin_trap();
@@ -253,7 +252,6 @@ int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 	storage->handler = handler;
 	storage->delay_ms = 0;
 	storage->state = WORK_IDLE;
-	storage->wq = NULL;
 	if (nxsem_init(&storage->completion_sem, 0, 0) != 0)
 		return OVE_ERR_NO_MEMORY;
 	storage->completion_sem_inited = 1;
@@ -293,11 +291,9 @@ static int submit_with_delay(ove_work_t work, uint32_t delay_ms)
 					 __ATOMIC_ACQUIRE))
 		return OVE_ERR_BUSY; /* not ours: leave its delay alone */
 	nw->delay_ms = delay_ms;
-	nw->wq = nwq;
 
 	int ret = nxsem_wait_uninterruptible(&nwq->not_full);
 	if (ret < 0) {
-		nw->wq = NULL;
 		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
 		return OVE_ERR_TIMEOUT;
 	}
@@ -306,7 +302,6 @@ static int submit_with_delay(ove_work_t work, uint32_t delay_ms)
 	if (!nwq->running) {
 		leave_critical_section(flags);
 		nxsem_post(&nwq->not_full);
-		nw->wq = NULL;
 		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
 		return OVE_ERR_BUSY;
 	}
@@ -340,10 +335,8 @@ int ove_work_schedule_from_isr(ove_work_t work)
 					 __ATOMIC_ACQUIRE))
 		return OVE_ERR_BUSY;
 	nw->delay_ms = 0;
-	nw->wq = nwq;
 
 	if (nxsem_trywait(&nwq->not_full) < 0) {
-		nw->wq = NULL;
 		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
 		return OVE_ERR_QUEUE_FULL;
 	}
@@ -352,7 +345,6 @@ int ove_work_schedule_from_isr(ove_work_t work)
 	if (!nwq->running) {
 		leave_critical_section(flags);
 		nxsem_post(&nwq->not_full);
-		nw->wq = NULL;
 		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
 		return OVE_ERR_BUSY;
 	}
@@ -372,8 +364,9 @@ int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
 
 int ove_work_cancel(ove_work_t work)
 {
+	struct ove_workqueue *nwq = ove_work_owner(work);
 	struct ove_work *nw = work;
-	if (nw == NULL) {
+	if (nwq == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING))
@@ -383,8 +376,7 @@ int ove_work_cancel(ove_work_t work)
 	 * a stale delay token for the next submission. */
 	sched_lock();
 	int state = __atomic_load_n(&nw->state, __ATOMIC_ACQUIRE);
-	struct ove_workqueue *nwq = nw->wq;
-	if (nwq != NULL && nxsched_self()->pid == nwq->worker_pid) {
+	if (state != WORK_IDLE && nxsched_self()->pid == nwq->worker_pid) {
 		sched_unlock();
 		return OVE_ERR_BUSY;
 	}
