@@ -10,6 +10,8 @@
 //! Work items can be submitted immediately or after a delay, and can be cancelled
 //! before they execute.
 
+use core::marker::PhantomData;
+
 use crate::bindings;
 use crate::error::{Error, Result};
 
@@ -99,7 +101,7 @@ impl<const N: usize> WorkqueueStorage<N> {
 
 /// A workqueue that executes deferred work items on a dedicated thread.
 ///
-/// Release all submitted items before closing or dropping their queue.
+/// Release all bound items before closing or dropping their queue.
 /// Use [`Self::close`] to handle refusal. Forgetting the queue or dropping it
 /// when shutdown is refused retains the backing permanently.
 #[derive(Debug)]
@@ -177,43 +179,99 @@ unsafe impl Send for Workqueue {}
 // requires exclusive access and cannot overlap a shared borrow.
 unsafe impl Sync for Workqueue {}
 
-/// A work item that can be submitted to a [`Workqueue`].
-pub struct Work {
-    handle: bindings::ove_work_t,
+/// Static backing for one bound work item.
+#[cfg(zero_heap)]
+pub struct WorkStorage {
+    claimed: AtomicBool,
+    item: UnsafeCell<MaybeUninit<bindings::ove_work_storage_t>>,
 }
 
-impl Work {
-    /// Create a work item via heap allocation (only in heap mode).
-    ///
-    /// The handler receives the raw `ove_work_t` handle (the C API does
-    /// not provide a user_data parameter for work handlers).
-    ///
-    /// # Errors
-    /// Returns [`Error::NoMemory`] if heap allocation fails.
-    #[cfg(not(zero_heap))]
-    pub fn new(handler: bindings::ove_work_fn) -> Result<Self> {
-        let mut handle: bindings::ove_work_t = core::ptr::null_mut();
-        let rc = unsafe { bindings::ove_work_init(&mut handle, handler) };
-        Error::from_code(rc)?;
-        Ok(Self { handle })
+// SAFETY: Only the claim holder can access the item, including through C.
+#[cfg(zero_heap)]
+unsafe impl Sync for WorkStorage {}
+
+#[cfg(zero_heap)]
+impl Default for WorkStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(zero_heap)]
+impl WorkStorage {
+    /// Reserve an empty slot for a static or an element of a static array.
+    pub const fn new() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+            item: UnsafeCell::new(MaybeUninit::zeroed()),
+        }
     }
 
-    /// Create from caller-provided static storage.
-    ///
-    /// # Safety
-    /// Caller must ensure `storage` outlives the `Work` item.
+    /// Bind an item to a queue. Returns [`Error::Busy`] while claimed.
+    /// Use [`crate::work_handler!`] to adapt a safe Rust `fn()`.
+    pub fn create<'q>(
+        &'static self,
+        queue: &'q Workqueue,
+        handler: extern "C" fn(bindings::ove_work_t),
+    ) -> Result<Work<'q>> {
+        let wq = queue.live_handle()?;
+        if self.claimed.swap(true, Ordering::Acquire) {
+            return Err(Error::Busy);
+        }
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: The slot is exclusively claimed and stable. Native binding
+        // retains the queue even if the Rust owner is forgotten.
+        let rc = unsafe {
+            bindings::ove_work_bind_static(&mut handle, self.item.get().cast(), wq, Some(handler))
+        };
+        if let Err(err) = Error::from_code(rc) {
+            self.claimed.store(false, Ordering::Release);
+            return Err(err);
+        }
+        Ok(Work {
+            handle,
+            queue: PhantomData,
+            claimed: &self.claimed,
+        })
+    }
+}
+
+/// A work item bound to one [`Workqueue`]. Close and recreate to change queues.
+/// Handlers must not panic across the C boundary. Forgetting a live item or
+/// dropping it when cleanup is refused permanently retains its backing and
+/// prevents queue shutdown. Use [`Self::close`] to handle refusal.
+pub struct Work<'q> {
+    handle: bindings::ove_work_t,
+    queue: PhantomData<&'q Workqueue>,
     #[cfg(zero_heap)]
-    pub unsafe fn from_static(
-        storage: *mut bindings::ove_work_storage_t,
-        handler: bindings::ove_work_fn,
-    ) -> Result<Self> {
-        let mut handle: bindings::ove_work_t = core::ptr::null_mut();
-        let rc = unsafe { bindings::ove_work_init_static(&mut handle, storage, handler) };
+    claimed: &'static AtomicBool,
+}
+
+impl<'q> Work<'q> {
+    /// Allocate and bind a work item. Use [`crate::work_handler!`] to adapt
+    /// a safe Rust `fn()`.
+    #[cfg(not(zero_heap))]
+    pub fn new(queue: &'q Workqueue, handler: extern "C" fn(bindings::ove_work_t)) -> Result<Self> {
+        let mut handle = core::ptr::null_mut();
+        let wq = queue.live_handle()?;
+        // SAFETY: Native binding retains the live queue through item cleanup.
+        let rc = unsafe { bindings::ove_work_bind(&mut handle, wq, Some(handler)) };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            queue: PhantomData,
+        })
     }
 
-    /// Submit this work item to `wq` for immediate execution.
+    fn live_handle(&self) -> Result<bindings::ove_work_t> {
+        if self.handle.is_null() {
+            Err(Error::BadHandle)
+        } else {
+            Ok(self.handle)
+        }
+    }
+
+    /// Submit this work item for immediate execution.
     ///
     /// Call from thread context: it is not ISR-safe on FreeRTOS or NuttX (from
     /// an interrupt use [`submit_from_isr`](Self::submit_from_isr)).  On a full
@@ -221,12 +279,12 @@ impl Work {
     ///
     /// # Errors
     /// Returns an error if the workqueue is shutting down or the item is already pending.
-    pub fn submit(&self, wq: &Workqueue) -> Result<()> {
-        let rc = unsafe { bindings::ove_work_submit(wq.live_handle()?, self.handle) };
+    pub fn submit(&self) -> Result<()> {
+        let rc = unsafe { bindings::ove_work_schedule(self.live_handle()?) };
         Error::from_code(rc)
     }
 
-    /// Submit this work item to `wq` for immediate execution from an interrupt.
+    /// Submit this work item for immediate execution from an interrupt.
     ///
     /// Never waits; the handler still runs on the workqueue's thread.
     ///
@@ -234,12 +292,12 @@ impl Work {
     /// [`Error::Busy`] if the item is already pending or running or the
     /// workqueue is stopping; [`Error::QueueFull`] if the queue has no room
     /// (Zephyr's cannot fill).
-    pub fn submit_from_isr(&self, wq: &Workqueue) -> Result<()> {
-        let rc = unsafe { bindings::ove_work_submit_from_isr(wq.live_handle()?, self.handle) };
+    pub fn submit_from_isr(&self) -> Result<()> {
+        let rc = unsafe { bindings::ove_work_schedule_from_isr(self.live_handle()?) };
         Error::from_code(rc)
     }
 
-    /// Submit this work item to `wq` for execution after `delay_ms` milliseconds.
+    /// Submit this work item for execution after `delay_ms` milliseconds.
     ///
     /// Call from thread context: it is not ISR-safe on FreeRTOS or NuttX.  Not
     /// guaranteed today: FreeRTOS drops the item if the queue is full when the
@@ -248,9 +306,8 @@ impl Work {
     ///
     /// # Errors
     /// Returns an error if the workqueue is shutting down or the item is already pending.
-    pub fn submit_delayed(&self, wq: &Workqueue, delay_ms: u32) -> Result<()> {
-        let rc =
-            unsafe { bindings::ove_work_submit_delayed(wq.live_handle()?, self.handle, delay_ms) };
+    pub fn submit_delayed(&self, delay_ms: u32) -> Result<()> {
+        let rc = unsafe { bindings::ove_work_schedule_delayed(self.live_handle()?, delay_ms) };
         Error::from_code(rc)
     }
 
@@ -260,8 +317,8 @@ impl Work {
     ///
     /// # Errors
     /// Returns an error if the underlying RTOS call fails.
-    pub fn cancel(&self) -> Result<()> {
-        let rc = unsafe { bindings::ove_work_cancel(self.handle) };
+    pub fn cancel(&mut self) -> Result<()> {
+        let rc = unsafe { bindings::ove_work_cancel(self.live_handle()?) };
         Error::from_code(rc)
     }
 
@@ -270,31 +327,38 @@ impl Work {
     /// fails with [`Error::Busy`].
     #[inline]
     pub fn is_pending(&self) -> bool {
-        unsafe { bindings::ove_work_is_pending(self.handle) }
+        !self.handle.is_null() && unsafe { bindings::ove_work_is_pending(self.handle) }
     }
-}
 
-impl Drop for Work {
-    fn drop(&mut self) {
+    /// Drain the item from another thread that can block. Retry on
+    /// [`Error::Busy`]. Repeated close succeeds. Drop the closed wrapper
+    /// to end the queue borrow.
+    pub fn close(&mut self) -> Result<()> {
         if self.handle.is_null() {
-            return;
+            return Ok(());
         }
+        // SAFETY: Exclusive access excludes submissions. Only successful
+        // native cleanup releases the queue and permits slot reuse.
         #[cfg(not(zero_heap))]
-        unsafe {
-            bindings::ove_work_free(self.handle);
-        }
+        let rc = unsafe { bindings::ove_work_free_checked(self.handle) };
         #[cfg(zero_heap)]
-        unsafe {
-            bindings::ove_work_deinit(self.handle);
-        }
-
+        let rc = unsafe { bindings::ove_work_deinit_checked(self.handle) };
+        Error::from_code(rc)?;
         self.handle = core::ptr::null_mut();
+        #[cfg(zero_heap)]
+        self.claimed.store(false, Ordering::Release);
+        Ok(())
     }
 }
 
-// SAFETY: `Work` wraps `ove_work_t`.  Submission and cancellation are
-// substrate-synchronised; the handler trampoline runs on the workqueue
-// thread, never the constructing thread, so cross-thread transfer is
-// the expected access pattern.
-unsafe impl Send for Work {}
-unsafe impl Sync for Work {}
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+// SAFETY: Moving the owner leaves the native item and queue in place.
+unsafe impl Send for Work<'_> {}
+// SAFETY: Native scheduling and pending queries support concurrent callers.
+// Cancellation and cleanup require exclusive access.
+unsafe impl Sync for Work<'_> {}

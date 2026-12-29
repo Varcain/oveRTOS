@@ -590,8 +590,8 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Submit (thread context) | `work.submit(wq)` | `work.submit(&wq)` | `wq.submit(&work)` |
-| Submit from an interrupt | `work.submit_from_isr(wq)` | `work.submit_from_isr(&wq)` | `wq.submitFromIsr(&work)` |
+| Submit (thread context) | `work.submit(wq)` | `work.submit()` | `wq.submit(&work)` |
+| Submit from an interrupt | `work.submit_from_isr(wq)` | `work.submit_from_isr()` | `wq.submitFromIsr(&work)` |
 | Already pending or running | `Error::Busy` | `Error::Busy` | `error.Busy` |
 | No room (interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
 
@@ -612,7 +612,28 @@ let second = SLOTS[1].create(c"second", Priority::Normal)?;
 first.close()?;
 ```
 
-Each slot reserves the queue and worker stack together. Failed creation
+Rust binds each `Work<'q>` to its queue at creation. Pass a safe `fn()` path
+to `ove::work!` in either mode. The handler must never panic across C.
+
+```rust
+fn on_work() {}
+let mut work = ove::work!(&second, on_work)?;
+work.submit_delayed(50)?;
+work.cancel()?;
+work.close()?;
+drop(work); // End the borrow before closing the queue.
+```
+
+For typed construction use `Work::new(&second, ove::work_handler!(on_work))?`
+in heap mode. In zero-heap mode each macro expansion owns one slot. Replace
+raw `Work::from_static` calls with a static `WorkStorage::new()` per item
+and call `slot.create(&second, ove::work_handler!(on_work))?`. Concurrent
+claims return `Error::Busy`. Submit and pending queries take shared references.
+Cancel and close need mutable access. Retry a refused close from a thread
+that can block. Forgetting an item or dropping it on refusal keeps its slot
+or allocation and prevents queue shutdown.
+
+Each queue slot reserves the queue and worker stack together. Failed creation
 releases both. After releasing all items, call `queue.close()` from another
 thread that can block. Retry on `Error::Busy`. Only successful shutdown
 allows reuse. Forgetting a live owner or a refused close during `Drop` retains
@@ -623,7 +644,7 @@ the allocation or static slot permanently.
 - The interrupt submit never waits; the handler still runs on the queue's
   thread. There is no interrupt-safe delayed submit or cancel.
 - Serialize cancellation with submissions and cleanup. Stop submissions and
-  release every submitted item before its queue. Give the owner exclusive
+  release every bound or submitted item before its queue. Give the owner exclusive
   access during shutdown and use a different thread that can block.
 - Native `ove_work_deinit_checked` and `ove_work_free_checked` wait through
   the last native item access on success. Like `ove_workqueue_deinit_checked`

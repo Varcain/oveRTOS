@@ -410,45 +410,34 @@ macro_rules! workqueue {
     }};
 }
 
-/// Wrap a safe Rust `fn()` into an `ove_work_fn` C trampoline.
-///
-/// The oveRTOS C work handler has no `user_data` slot, so this just
-/// generates a `unsafe extern "C"` trampoline that calls the supplied
-/// safe function. Use this with [`crate::work!`] so app code never has to write
-/// `unsafe extern "C"` itself.
-///
-/// # Example
-/// ```ignore
-/// fn on_work() { /* ... */ }
-/// let w = ove::work!(ove::work_handler!(on_work));
-/// ```
+/// Adapt a safe Rust `fn()` for a typed work constructor.
+/// The function must not panic across the C boundary.
 #[cfg(has_workqueue)]
 #[macro_export]
 macro_rules! work_handler {
-    ($f:ident) => {{
-        unsafe extern "C" fn _tramp(_w: $crate::ffi::ove_work_t) {
-            $f();
+    ($f:path) => {{
+        extern "C" fn _tramp(_w: $crate::ffi::ove_work_t) {
+            let f: fn() = $f;
+            f();
         }
-        Some(_tramp as unsafe extern "C" fn($crate::ffi::ove_work_t))
+        _tramp
     }};
 }
 
-/// Create a [`crate::Work`] item that works in both heap and zero-heap modes.
-///
-/// The handler must be an `ove_work_fn` (an `unsafe extern "C" fn`). To
-/// avoid writing that yourself, wrap a safe `fn()` with [`work_handler!`].
+/// Bind a safe Rust `fn()` to a queue, returning `Result<Work<'_>>`.
+/// Each zero-heap expansion reserves one slot until successful cleanup.
 #[cfg(has_workqueue)]
 #[macro_export]
 macro_rules! work {
-    ($handler:expr) => {{
+    ($queue:expr, $f:path) => {{
         #[cfg(not(zero_heap))]
         {
-            $crate::Work::new($handler).unwrap()
+            $crate::Work::new($queue, $crate::work_handler!($f))
         }
         #[cfg(zero_heap)]
         {
-            static mut _S: $crate::ffi::ove_work_storage_t = unsafe { core::mem::zeroed() };
-            unsafe { $crate::Work::from_static(core::ptr::addr_of_mut!(_S), $handler) }.unwrap()
+            static STORAGE: $crate::WorkStorage = $crate::WorkStorage::new();
+            STORAGE.create($queue, $crate::work_handler!($f))
         }
     }};
 }

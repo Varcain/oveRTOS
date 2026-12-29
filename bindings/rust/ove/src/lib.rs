@@ -424,10 +424,10 @@ pub use timer::{Timer, TimerStorage};
 pub use uart::Uart;
 #[cfg(has_watchdog)]
 pub use watchdog::{Watchdog, WatchdogId};
-#[cfg(all(has_workqueue, zero_heap))]
-pub use workqueue::WorkqueueStorage;
 #[cfg(has_workqueue)]
 pub use workqueue::{Work, Workqueue};
+#[cfg(all(has_workqueue, zero_heap))]
+pub use workqueue::{WorkStorage, WorkqueueStorage};
 
 /// Write a message to the oveRTOS console; no output when CONSOLE is disabled.
 pub fn log(msg: &[u8]) {

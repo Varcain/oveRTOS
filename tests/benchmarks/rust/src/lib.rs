@@ -908,7 +908,7 @@ bench_suite!(
 // =========================================================================
 
 ove::shared!(WQ_BENCH: Workqueue);
-ove::shared!(WQ_WORK: Work);
+ove::shared!(WQ_WORK: Work<'static>);
 ove::shared!(WQ_WORK_SEM: Semaphore);
 #[cfg(not(zero_heap))]
 ove::shared!(WQ_MEM: Workqueue);
@@ -926,24 +926,25 @@ fn wq_create_destroy_run() {
 fn wq_submit_setup() {
     WQ_WORK_SEM.init(ove::semaphore!(0, 1));
     WQ_BENCH.init(ove::workqueue!(c"bench_wq", Priority::Normal, 2048).unwrap());
-    WQ_WORK.init(ove::work!(ove::work_handler!(wq_work_handler)));
+    WQ_WORK.init(ove::work!(WQ_BENCH.get(), wq_work_handler).unwrap());
 }
 
 fn wq_submit_run() {
     WQ_WORK_EXECUTED.store(false, Ordering::Relaxed);
-    if let (Some(w), Some(wq), Some(sem)) =
-        (WQ_WORK.try_get(), WQ_BENCH.try_get(), WQ_WORK_SEM.try_get())
-    {
-        let _ = w.submit(wq);
+    if let (Some(w), Some(sem)) = (WQ_WORK.try_get(), WQ_WORK_SEM.try_get()) {
+        let _ = w.submit();
         let _ = sem.try_acquire_for(core::time::Duration::from_millis(1000));
     }
 }
 
 fn wq_submit_teardown() {
-    // SAFETY: Only the runner borrows Work and Workqueue. Dropping Work
-    // drains the handler before its queue and semaphore are removed.
+    // SAFETY: Only the runner borrows the owner. The handler borrows
+    // just the semaphore and runs against stable native storage.
+    let mut work = unsafe { WQ_WORK.take() }.unwrap();
+    work.close().unwrap();
+    drop(work);
+    // SAFETY: The handler has drained and the queue borrow has ended.
     unsafe {
-        WQ_WORK.shutdown();
         WQ_BENCH.shutdown();
         WQ_WORK_SEM.shutdown();
     }
