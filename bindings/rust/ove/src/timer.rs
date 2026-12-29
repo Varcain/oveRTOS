@@ -393,7 +393,9 @@ mod ownership {
     }
 
     fn get_or_insert_state(key: usize) -> Arc<HandleState> {
-        let mut map = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(
             map.entry(key)
                 .or_insert_with(|| Arc::new(HandleState::default())),
@@ -401,7 +403,9 @@ mod ownership {
     }
 
     fn lookup_state(handle: bindings::ove_timer_t) -> Option<Arc<HandleState>> {
-        let map = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let map = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(&(handle as usize)).cloned()
     }
 
@@ -531,9 +535,10 @@ mod ownership {
     #[test]
     fn timer_traits_preserved() {
         fn assert_traits<T: core::fmt::Debug + Send + Sync>() {}
+        static SLOT: TimerStorage = TimerStorage::new();
+
         assert_traits::<Timer>();
 
-        static SLOT: TimerStorage = TimerStorage::new();
         let timer = Timer::create(&SLOT, || {}, 10, true).unwrap();
         assert!(std::format!("{timer:?}").contains("Timer"));
     }
