@@ -6,20 +6,24 @@
 
 use crate::framework::run_suite;
 use crate::test_entry;
-use ove::Watchdog;
+use ove::{Error, Watchdog};
+use static_assertions::{assert_impl_all, assert_not_impl_any};
 
-fn test_create_destroy() {
-    let _wdog = Watchdog::new(5000).unwrap();
-    // Drop triggers destroy — should not panic
+assert_impl_all!(Watchdog: Send);
+assert_not_impl_any!(Watchdog: Sync);
+
+fn test_exclusive_take() {
+    let _wdog = Watchdog::take(5000).unwrap();
+    assert_eq!(Watchdog::take(1000).unwrap_err(), Error::Busy);
 }
 
 fn test_start() {
-    let wdog = Watchdog::new(5000).unwrap();
+    let mut wdog = Watchdog::take(5000).unwrap();
     wdog.start().unwrap();
 }
 
 fn test_feed() {
-    let wdog = Watchdog::new(5000).unwrap();
+    let mut wdog = Watchdog::take(5000).unwrap();
     wdog.start().unwrap();
     wdog.feed().unwrap();
     wdog.feed().unwrap();
@@ -27,16 +31,15 @@ fn test_feed() {
 
 fn test_raii_drop() {
     {
-        let wdog = Watchdog::new(1000).unwrap();
+        let mut wdog = Watchdog::take(1000).unwrap();
         wdog.start().unwrap();
         wdog.feed().unwrap();
-        // wdog dropped here — destroy called
     }
-    // No crash after drop
+    let _next = Watchdog::take(1000).unwrap();
 }
 
 fn test_feed_multiple() {
-    let wdog = Watchdog::new(5000).unwrap();
+    let mut wdog = Watchdog::take(5000).unwrap();
     wdog.start().unwrap();
     for _ in 0..10 {
         wdog.feed().unwrap();
@@ -47,7 +50,7 @@ pub fn run() -> (usize, usize) {
     run_suite(
         "Watchdog",
         &[
-            test_entry!(test_create_destroy),
+            test_entry!(test_exclusive_take),
             test_entry!(test_start),
             test_entry!(test_feed),
             test_entry!(test_raii_drop),

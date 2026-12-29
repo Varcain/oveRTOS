@@ -6,6 +6,7 @@
 
 mod framework;
 mod test_native_strings;
+mod test_watchdog;
 
 // Heap-mode suites use the `::new()` heap constructors throughout, which do
 // not exist under CONFIG_OVE_ZERO_HEAP — compile them only in heap mode.  The
@@ -48,8 +49,6 @@ mod test_led;
 mod test_console;
 #[cfg(not(zero_heap))]
 mod test_nvs;
-#[cfg(not(zero_heap))]
-mod test_watchdog;
 #[cfg(not(zero_heap))]
 mod test_audio;
 #[cfg(not(zero_heap))]
@@ -129,7 +128,10 @@ fn main() {
     ];
 
     #[cfg(zero_heap)]
-    let suites: &[(&str, fn() -> (usize, usize))] = &[("ZeroHeapStatic", test_zero_heap::run)];
+    let suites: &[(&str, fn() -> (usize, usize))] = &[
+        ("ZeroHeapStatic", test_zero_heap::run),
+        ("Watchdog", test_watchdog::run),
+    ];
 
     let (passed, failed) = test_native_strings::run();
     total_passed += passed;
