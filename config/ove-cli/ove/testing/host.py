@@ -1755,8 +1755,8 @@ def test_zig_infer(ove_dir, output_dir):
     return result
 
 
-def _run_zig_timer_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=False):
-    """Build and run the inert Zig Timer.close() contract suite."""
+def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=False):
+    """Check compile-time context rejection and run the inert timer suite."""
     zig = _find_zig(ove_dir)
     gen_dir = os.path.join(output_dir, "tests",
                            "zig_zh_gen" if zero_heap else "zig_gen")
@@ -1767,12 +1767,8 @@ def _run_zig_timer_contracts(ove_dir, output_dir, result, *, debug=False, zero_h
     contracts_exe = os.path.join(output_dir, "tests", output_subdir,
                                  "ove_test_zig_timer_contracts")
     opt_flag = "-ODebug" if debug else "-OReleaseSafe"
-    cmd = [
-        zig, "build-exe",
-        "-target", "native-native-gnu",
-        opt_flag,
-        "--dep", "ove",
-        "-Mroot=" + os.path.join(zig_test_dir, "timer_contracts.zig"),
+    flags = ["-target", "native-native-gnu", opt_flag, "--dep", "ove"]
+    bindings = [
         "-Move=" + zig_bindings,
         "-I" + gen_dir,
         "-I" + os.path.join(ove_dir, "include"),
@@ -1780,8 +1776,26 @@ def _run_zig_timer_contracts(ove_dir, output_dir, result, *, debug=False, zero_h
         "-I" + os.path.join(ove_dir, "tests", "host", "posix", "include"),
         "-I" + os.path.join(ove_dir, "tests", "host"),
         "-lc",
-        "-femit-bin=" + contracts_exe,
     ]
+    probe = [zig, "build-obj", *flags, "-Mroot=invalid_contexts.zig", *bindings,
+             "-fno-emit-bin", "--color", "off"]
+    check = subprocess.run(probe, cwd=zig_test_dir, text=True, timeout=30,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    errors = [line for line in check.stdout.splitlines() if "error:" in line]
+    expected = ("*u32", "?*u64", "*align(1) u64")
+    if check.returncode == 1 and len(errors) == len(expected) and all(
+        any(f"expected type '*u64', found '{arg}'" in line for line in errors)
+        for arg in expected
+    ):
+        result.passed += 1
+    else:
+        logger.error("Unexpected Zig context diagnostics (status %d)\n%s",
+                     check.returncode, check.stdout)
+        result.failed += 1
+        result.failed_names.append("invalid_contexts")
+
+    cmd = [zig, "build-exe", *flags, "-Mroot=timer_contracts.zig", *bindings,
+           "-femit-bin=" + contracts_exe]
     run(cmd, cwd=zig_test_dir)
     rc = _run_owned_test_process([contracts_exe], env=None, timeout=30)
     if rc == 0:
@@ -1797,7 +1811,7 @@ def test_zig(ove_dir, output_dir):
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir)
     logger.info("Running Zig tests")
     result = _run_test_binary([zig_exe], "zig", summary=True)
-    _run_zig_timer_contracts(ove_dir, output_dir, result)
+    _run_zig_contracts(ove_dir, output_dir, result)
     return result
 
 
@@ -1812,7 +1826,7 @@ def test_zig_zeroheap(ove_dir, output_dir):
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir, zero_heap=True)
     logger.info("Running Zig tests (zero-heap)")
     result = _run_test_binary([zig_exe], "zig-zeroheap", summary=True)
-    _run_zig_timer_contracts(ove_dir, output_dir, result, zero_heap=True)
+    _run_zig_contracts(ove_dir, output_dir, result, zero_heap=True)
     return result
 
 
@@ -1833,7 +1847,7 @@ def test_zig_debug(ove_dir, output_dir):
     zig_exe, _ = _build_zig_test_binary(ove_dir, output_dir, debug=True)
     logger.info("Running Zig tests (Debug mode)")
     result = _run_test_binary([zig_exe], "zig-debug", summary=True)
-    _run_zig_timer_contracts(ove_dir, output_dir, result, debug=True)
+    _run_zig_contracts(ove_dir, output_dir, result, debug=True)
     for case in ("copy-build", "copy-add-processor"):
         with tempfile.TemporaryFile("w+", errors="replace") as log:
             rc = _run_owned_test_process([zig_exe, case], env=None, timeout=30, stdout=log)

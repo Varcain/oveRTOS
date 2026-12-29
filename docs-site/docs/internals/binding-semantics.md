@@ -154,6 +154,15 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   cooperative stop, then joins/destroys. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
+- Zig `Thread.spawn` and `Timer.create` take `.{}` or `.{&ctx}`. A leading
+  `StopToken` is supplied by the thread wrapper. Both APIs now check the
+  argument against the declared callback type before passing it to C.
+  Use a single or many-item Zig pointer, including const or optional forms.
+  For example, `?*const Context` accepts `&ctx` or `null`. For a required
+  `*Context`, unwrap optional values first and supply aligned mutable storage.
+  Wrap slices, C pointers or `allowzero` pointers in a context struct.
+  Keep the context at a stable address and synchronize shared access until
+  the worker exits, including after `detach()`.
 - Rust `Thread<'a>` and `StopToken<'a>` are copyable views. A view from
   `h.thread()`, `h.stop_token()` or `h.thread().stop_token()` borrows `h`.
   Finish using all copies before joining, dropping or detaching the owner.
@@ -526,6 +535,9 @@ native contracts.
   repeated `close()` succeeds without calling C, `~Timer()` and move
   replacement skip teardown, `start`/`stop`/`reset` return `Error::BadHandle`,
   and `period()` returns zero.
+- Zig timer callbacks follow the [thread context rules](#thread). Keep
+  their context alive and synchronized until cleanup succeeds, including
+  while retrying a refused `close()`. Stopping alone does not drain callbacks.
 - Zig `Timer.close()` calls checked deinit in both heap and zero-heap modes
   (storage is always allocator-managed) and reports refusal (`error.Busy`)
   without mutating `handle`, `storage`, or `allocator`: the timer stays live

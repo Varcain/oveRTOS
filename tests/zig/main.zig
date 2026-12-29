@@ -814,19 +814,32 @@ fn testTimerRaiiDrop() !void {
     t.deinit();
 }
 
-var ctx_count: u32 = 0;
+var context_seen = std.atomic.Value(usize).init(0);
 
-fn ctxTimerCallback(ctx: *u32) void {
-    ctx.* += 1;
+fn recordContext(ctx: ?*const usize) void {
+    context_seen.store(if (ctx) |value| value.* else 1, .release);
+}
+
+fn countTimer(ctx: *std.atomic.Value(usize)) void {
+    _ = ctx.fetchAdd(1, .release);
 }
 
 fn testTimerContextCallback() !void {
-    ctx_count = 0;
-    var t = try ove.Timer.create(test_allocator, .{ .period_ms = 50, .mode = .one_shot }, ctxTimerCallback, .{&ctx_count});
-    defer t.deinit();
-    try t.start();
-    ove.thread.sleepMs(150);
-    try expectEqual(u32, 1, ctx_count);
+    var count = std.atomic.Value(usize).init(0);
+    const cfg: ove.timer.Config = .{ .period_ms = 10, .mode = .one_shot };
+    var timer = try ove.Timer.create(test_allocator, cfg, countTimer, .{&count});
+    defer timer.deinit();
+    try timer.start();
+    try expectEqual(usize, 1, waitNonZero(&count, 1000));
+
+    const value: usize = 42;
+    for ([_]?*const usize{ &value, null }) |ctx| {
+        context_seen.store(0, .release);
+        var t = try ove.Timer.create(test_allocator, cfg, recordContext, .{ctx});
+        defer t.deinit();
+        try t.start();
+        try expectEqual(usize, if (ctx == null) 1 else value, waitNonZero(&context_seen, 1000));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -837,6 +850,26 @@ var thread_ran: bool = false;
 
 fn threadEntry() void {
     thread_ran = true;
+}
+
+fn recordTokenContext(stop: ove.StopToken, ctx: ?*const usize) void {
+    if (stop.stopPossible()) recordContext(ctx);
+}
+
+fn testThreadContextCallback() !void {
+    const value: usize = 42;
+    const cfg: ove.thread.SpawnConfig = .{ .name = "ctx" };
+    context_seen.store(0, .release);
+    var plain = try ove.Thread(4096).spawn(test_allocator, cfg, recordContext, .{&value});
+    plain.deinit();
+    try expectEqual(usize, value, context_seen.load(.acquire));
+
+    for ([_]?*const usize{ &value, null }) |ctx| {
+        context_seen.store(0, .release);
+        var t = try ove.Thread(4096).spawn(test_allocator, cfg, recordTokenContext, .{ctx});
+        t.deinit();
+        try expectEqual(usize, if (ctx == null) 1 else value, context_seen.load(.acquire));
+    }
 }
 
 fn testThreadCreateDestroy() !void {
@@ -2259,6 +2292,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     runSuite("Thread", &.{
+        .{ .name = "context_callback", .func = testThreadContextCallback },
         .{ .name = "create_destroy", .func = testThreadCreateDestroy },
         .{ .name = "deinit_idempotent", .func = testThreadDeinitIdempotent },
         .{ .name = "sleep_duration", .func = testThreadSleepDuration },

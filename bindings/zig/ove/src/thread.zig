@@ -21,7 +21,7 @@
 //! its embedded stack array inline; on Zephyr the binding rounds up to
 //! a power-of-two with a 128-byte MPU guard (see [`stackTotal`]).
 //!
-//! `spawn` accepts any callable via comptime introspection and a tuple
+//! `spawn` accepts a function via comptime introspection and a tuple
 //! of runtime args.  If the callable's first parameter is [`StopToken`],
 //! the trampoline injects a token referencing the new thread; otherwise
 //! the args go straight through.  Cooperative cancellation is opt-in
@@ -76,7 +76,8 @@
 //! `ctx` must outlive the thread.  The simplest discipline is to declare
 //! it at the same (or wider) scope as the wrapper, so `defer th.deinit()`
 //! waits for the worker to exit before `ctx` is popped.  For long-lived
-//! threads, place `ctx` in file-scope storage.
+//! threads, place `ctx` in file-scope storage. Keep its address stable
+//! even after detach, and synchronize concurrent access.
 //!
 //! This binding deliberately does *not* heap-box arbitrary args tuples
 //! the way `std.Thread.spawn` does — the substrate's single-pointer ABI
@@ -90,6 +91,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const context = @import("callback_context.zig");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
@@ -346,26 +348,11 @@ pub fn getSelf() c.ove_thread_t {
 
 /// Describes a `spawn` entry signature at comptime.  `takes_token` is
 /// `true` when the first parameter is a [`StopToken`] (auto-injected
-/// by the trampoline); `user_param_count` is 0 or 1.
+/// by the trampoline). Context is void when no argument is passed.
 const EntryInfo = struct {
     takes_token: bool,
-    user_param_count: usize,
+    Context: type,
 };
-
-/// `true` for any single-machine-word pointer type — `*T`, `?*T`,
-/// `[*]T`, `[*c]T`, and their optional/const variants.  Slices are
-/// fat pointers (two words) and are rejected — they cannot be packed
-/// into the substrate's `void *arg` slot.
-fn isPointerArg(comptime T: type) bool {
-    return switch (@typeInfo(T)) {
-        .pointer => |p| p.size != .slice,
-        .optional => |o| switch (@typeInfo(o.child)) {
-            .pointer => |p| p.size != .slice,
-            else => false,
-        },
-        else => false,
-    };
-}
 
 inline fn introspect(comptime EntryFn: type, comptime ArgsT: type) EntryInfo {
     const fn_info = @typeInfo(EntryFn);
@@ -406,27 +393,12 @@ inline fn introspect(comptime EntryFn: type, comptime ArgsT: type) EntryInfo {
             "module doc for a worked example.");
     }
 
-    if (user_count == 1) {
-        const param_idx = if (takes_token) @as(usize, 1) else 0;
-        const UserT = params[param_idx].type.?;
-        if (!isPointerArg(UserT)) {
-            @compileError("ove.Thread.spawn: entry's non-token parameter must be a " ++
-                "pointer (`*T`, `?*T`, `[*]T`, `*anyopaque`, etc.).  Got `" ++
-                @typeName(UserT) ++ "`.  The substrate ABI is `void(*)(void*)` — " ++
-                "slices and non-pointer values cannot be packed into the single " ++
-                "arg slot.  Pass a pointer to a struct holding your data instead.");
-        }
-        const ArgT = args_info.@"struct".fields[0].type;
-        if (!isPointerArg(ArgT)) {
-            @compileError("ove.Thread.spawn: args tuple element must be a pointer " ++
-                "matching the entry's parameter.  Got `" ++ @typeName(ArgT) ++
-                "`.  Pass `&value` or an existing pointer, not the value itself.");
-        }
-    }
-
     return .{
         .takes_token = takes_token,
-        .user_param_count = user_count,
+        .Context = if (user_count == 0) void else context.parameter(
+            params[@intFromBool(takes_token)].type,
+            args_info.@"struct".fields[0].type,
+        ),
     };
 }
 
@@ -435,11 +407,11 @@ inline fn introspect(comptime EntryFn: type, comptime ArgsT: type) EntryInfo {
 /// first arg when the entry's signature requires it.
 fn makeTrampoline(
     comptime entry: anytype,
-    comptime info: anytype,
+    comptime info: EntryInfo,
 ) type {
     return struct {
         fn invoke(arg: ?*anyopaque) callconv(.c) void {
-            const fn_info = @typeInfo(@TypeOf(entry)).@"fn";
+            const args = if (info.Context == void) .{} else .{@as(info.Context, @ptrCast(@alignCast(arg)))};
             if (info.takes_token) {
                 // Every engine publishes the thread's own handle before
                 // the entry runs, even when it preempts its creator.
@@ -447,29 +419,12 @@ fn makeTrampoline(
                 if (builtin.mode == .Debug and h == null)
                     @panic("ove_thread_get_self() is NULL at thread entry");
                 const tok = StopToken{ .handle = h };
-                if (info.user_param_count == 0) {
-                    entry(tok);
-                } else {
-                    const UserT = fn_info.params[1].type.?;
-                    const ptr: UserT = @ptrCast(@alignCast(arg));
-                    entry(tok, ptr);
-                }
+                @call(.auto, entry, .{tok} ++ args);
             } else {
-                if (info.user_param_count == 0) {
-                    entry();
-                } else {
-                    const UserT = fn_info.params[0].type.?;
-                    const ptr: UserT = @ptrCast(@alignCast(arg));
-                    entry(ptr);
-                }
+                @call(.auto, entry, args);
             }
         }
     };
-}
-
-inline fn ctxPointer(comptime user_param_count: usize, args: anytype) ?*anyopaque {
-    if (user_param_count == 0) return null;
-    return @ptrCast(args[0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -505,7 +460,12 @@ pub fn Thread(comptime stack_size: usize) type {
         /// `.{}` for all defaults).  `entry` may take zero, one, or two
         /// parameters; the first may be a [`StopToken`] (auto-injected
         /// by the trampoline).  `args` is a tuple matching the
-        /// remaining parameters (zero or one pointer).  Task context only:
+        /// remaining parameters. Pass `.{}` or `.{&ctx}`. Zig must be able
+        /// to coerce the argument to the declared single or many-item
+        /// pointer, including const and optional forms. Use `.{null}` for
+        /// an optional context. Slices, C pointers and allowzero pointers
+        /// are unsupported. Keep the context alive until thread exit.
+        /// Task context only:
         /// from an ISR `ove_thread_init` returns `error.WouldBlock`, but
         /// `allocator` has already run.
         pub fn spawn(
@@ -516,7 +476,7 @@ pub fn Thread(comptime stack_size: usize) type {
         ) Error!Self {
             const info = comptime introspect(@TypeOf(entry), @TypeOf(args));
             const Tramp = makeTrampoline(entry, info);
-            const ctx_ptr = ctxPointer(info.user_param_count, args);
+            const ctx_ptr = if (info.Context == void) null else context.erase(info.Context, args[0]);
 
             const backing = try allocator.create(Backing);
             errdefer allocator.destroy(backing);

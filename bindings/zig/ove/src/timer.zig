@@ -22,6 +22,7 @@
 //! are rejected, never shortened. Watchdog expiry defers callbacks to HPWORK.
 
 const std = @import("std");
+const context = @import("callback_context.zig");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
@@ -43,9 +44,7 @@ pub const Config = struct {
     mode: Mode = .periodic,
 };
 
-fn validateCallback(comptime Cb: type, comptime ArgsT: type) struct {
-    user_param_count: usize,
-} {
+fn callbackContext(comptime Cb: type, comptime ArgsT: type) type {
     const cb_info = @typeInfo(Cb);
     if (cb_info != .@"fn") {
         @compileError("ove.Timer.create: callback must be a function, got " ++ @typeName(Cb));
@@ -56,11 +55,9 @@ fn validateCallback(comptime Cb: type, comptime ArgsT: type) struct {
     }
 
     const args_info = @typeInfo(ArgsT);
-    const args_field_count = if (args_info == .@"struct")
-        args_info.@"struct".fields.len
-    else
+    if (args_info != .@"struct" or !args_info.@"struct".is_tuple)
         @compileError("ove.Timer.create: args must be a tuple, got " ++ @typeName(ArgsT));
-
+    const args_field_count = args_info.@"struct".fields.len;
     if (fn_info.params.len != args_field_count) {
         @compileError(std.fmt.comptimePrint(
             "ove.Timer.create: callback takes {d} params but args has {d} elements",
@@ -73,7 +70,8 @@ fn validateCallback(comptime Cb: type, comptime ArgsT: type) struct {
     if (fn_info.params.len > 1) {
         @compileError("ove.Timer.create: callback may take at most 1 user param (Thread-style)");
     }
-    return .{ .user_param_count = fn_info.params.len };
+    if (args_field_count == 0) return void;
+    return context.parameter(fn_info.params[0].type, args_info.@"struct".fields[0].type);
 }
 
 /// Software timer with single ownership.
@@ -103,30 +101,35 @@ pub const Timer = struct {
     handle: c.ove_timer_t,
     storage: ?*c.ove_timer_storage_t,
 
+    /// Pass `.{}` or `.{&ctx}`. Zig must be able to coerce the argument
+    /// to the declared single or many-item pointer, including const and
+    /// optional forms. Use `.{null}` for an optional context. Slices, C
+    /// pointers and allowzero pointers are unsupported. Keep the context
+    /// alive at a stable address and synchronize access through successful
+    /// cleanup, including retries after a refused close.
     pub fn create(
         allocator: std.mem.Allocator,
         comptime cfg: Config,
         comptime callback: anytype,
         args: anytype,
     ) Error!Timer {
-        const info = comptime validateCallback(@TypeOf(callback), @TypeOf(args));
+        const Context = comptime callbackContext(@TypeOf(callback), @TypeOf(args));
 
-        const Tramp = if (info.user_param_count == 0) struct {
+        const Tramp = if (Context == void) struct {
             fn invoke(_: c.ove_timer_t, _: ?*anyopaque) callconv(.c) void {
                 callback();
             }
         } else struct {
             fn invoke(_: c.ove_timer_t, user_data: ?*anyopaque) callconv(.c) void {
-                const ParamT = @typeInfo(@TypeOf(callback)).@"fn".params[0].type.?;
-                const p: ParamT = @ptrCast(@alignCast(user_data));
+                const p: Context = @ptrCast(@alignCast(user_data));
                 callback(p);
             }
         };
 
-        const user_data: ?*anyopaque = if (info.user_param_count == 0)
+        const user_data: ?*anyopaque = if (Context == void)
             null
         else
-            @ptrCast(args[0]);
+            context.erase(Context, args[0]);
 
         const storage = try allocator.create(c.ove_timer_storage_t);
         errdefer allocator.destroy(storage);
