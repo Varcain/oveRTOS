@@ -25,6 +25,7 @@ const Error = err.Error;
 ///
 /// Must be called before any widget or drawing API is used.
 /// Registers the display driver and input devices with the LVGL core.
+/// Calls during initialization return `error.Busy`. Calls after success are no-ops.
 pub fn init() Error!void {
     try err.fromCode(c.ove_lvgl_init());
 }
@@ -63,6 +64,8 @@ pub const LvglGuard = struct {
 };
 
 /// Acquire the LVGL global mutex and return an RAII guard.
+/// Wait for `init()` to succeed. Early locking or failed acquisition traps
+/// even in release builds. Do not nest locks. Release on the same thread.
 ///
 /// All LVGL API calls from non-LVGL threads must be wrapped between
 /// `lock()` / `guard.deinit()` to prevent concurrent access:

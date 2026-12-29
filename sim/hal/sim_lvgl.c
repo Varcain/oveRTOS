@@ -18,6 +18,7 @@
 #include "ove/sync.h"
 #include "ove/time.h"
 #include "ove_backend_common.h"
+#include "ove_lvgl_lifecycle.h"
 #include "ove/sim/ove_sim_display.h"
 #include "ove/sim/ove_sim_transport.h"
 #if defined(__ZEPHYR__)
@@ -31,7 +32,6 @@
 #include <string.h>
 
 static ove_mutex_t lvgl_mutex;
-static volatile int lvgl_ready;
 
 #ifdef CONFIG_OVE_ZERO_HEAP
 static ove_mutex_storage_t lvgl_mutex_storage;
@@ -101,12 +101,9 @@ static void sim_indev_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
 /* ── Public LVGL API implementation ────────────────────────────────── */
 
-int ove_lvgl_init(void)
+static int lvgl_start(void)
 {
 	int ret;
-
-	if (lvgl_ready)
-		return OVE_OK;
 
 #ifdef CONFIG_OVE_ZERO_HEAP
 	ret = ove_mutex_init(&lvgl_mutex, &lvgl_mutex_storage);
@@ -125,8 +122,14 @@ int ove_lvgl_init(void)
 
 	/* Create a memory-only display. */
 	lv_display_t *disp = lv_display_create(OVE_DISPLAY_WIDTH, OVE_DISPLAY_HEIGHT);
-	if (!disp)
+	if (!disp) {
+#ifdef CONFIG_OVE_ZERO_HEAP
+		ove_mutex_deinit(lvgl_mutex);
+#else
+		ove_mutex_destroy(lvgl_mutex);
+#endif
 		return OVE_ERR_NO_MEMORY;
+	}
 
 	/* A single framebuffer in XRGB8888 format.
 	 * Single-buffer is correct here: the sim transport writes each
@@ -157,34 +160,37 @@ int ove_lvgl_init(void)
 		lv_indev_set_read_cb(indev, sim_indev_read_cb);
 	}
 
-	lvgl_ready = 1;
 	return OVE_OK;
+}
+
+int ove_lvgl_init(void)
+{
+	return lvgl_init_once(lvgl_start);
 }
 
 void ove_lvgl_lock(void)
 {
-	if (!lvgl_ready)
-		return;
-	OVE_LOCK_INFINITE(lvgl_mutex);
+	if (!lvgl_ready() || ove_mutex_lock(lvgl_mutex, OVE_WAIT_FOREVER) != OVE_OK)
+		__builtin_trap();
 }
 
 void ove_lvgl_unlock(void)
 {
-	if (!lvgl_ready)
+	if (!lvgl_ready())
 		return;
 	ove_mutex_unlock(lvgl_mutex);
 }
 
 void ove_lvgl_tick(uint32_t ms)
 {
-	if (!lvgl_ready)
+	if (!lvgl_ready())
 		return;
 	lv_tick_inc(ms);
 }
 
 void ove_lvgl_handler(void)
 {
-	if (!lvgl_ready)
+	if (!lvgl_ready())
 		return;
 	lv_timer_handler();
 }

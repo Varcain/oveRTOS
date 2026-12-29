@@ -2787,11 +2787,11 @@ unsafe extern "C" {
     pub fn ove_lvgl_get_encoder_indev() -> *mut core::ffi::c_void;
 }
 unsafe extern "C" {
-    #[doc = " @brief Initialise the LVGL library and register the board's display driver.\n\n Calls @c lv_init(), registers the backend display and (if present) the\n touch input driver, and starts any required background tasks.\n\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise the LVGL library and register the board's display driver.\n\n Calls @c lv_init(), registers the backend display and (if present) the\n touch input driver, and starts any required background tasks.\n A call during initialization returns OVE_ERR_BUSY. Calls after success\n return OVE_OK without rebuilding the display or mutex.\n\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_lvgl_init() -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Acquire the LVGL mutex before calling any LVGL API.\n\n Must be paired with ove_lvgl_unlock().  Nesting is not supported."]
+    #[doc = " @brief Acquire the LVGL mutex before calling any LVGL API.\n\n Wait for ove_lvgl_init() to succeed. Locking earlier or failing to\n acquire the mutex traps even in release builds. Pair each successful\n call with ove_lvgl_unlock() on the same thread. Do not nest locks."]
     pub fn ove_lvgl_lock();
 }
 unsafe extern "C" {

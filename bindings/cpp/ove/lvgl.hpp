@@ -77,6 +77,8 @@ namespace ove::lvgl
  * Acquires the LVGL lock on construction (via `ove_lvgl_lock()`) and
  * releases it on destruction (via `ove_lvgl_unlock()`).  Use this whenever
  * LVGL API calls are made from a thread other than the dedicated LVGL task.
+ * Construct only after init() succeeds. Early locking or failed acquisition
+ * traps even in release builds. Do not nest guards.
  *
  * @note Non-copyable and non-movable.
  *
@@ -119,6 +121,7 @@ class LvglGuard
 
 /**
  * @brief Initialise the LVGL display integration (wraps `ove_lvgl_init`).
+ * Calls during initialization return OVE_ERR_BUSY. Calls after success are no-ops.
  * @return `OVE_OK` on success, otherwise a negative `OVE_ERR_*` code.
  *
  * Call once at startup before creating any widgets.  Returns the raw rc

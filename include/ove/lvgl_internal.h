@@ -113,6 +113,8 @@ void *ove_lvgl_get_encoder_indev(void);
  *
  * Calls @c lv_init(), registers the backend display and (if present) the
  * touch input driver, and starts any required background tasks.
+ * A call during initialization returns OVE_ERR_BUSY. Calls after success
+ * return OVE_OK without rebuilding the display or mutex.
  *
  * @return OVE_OK on success, negative error code on failure.
  */
@@ -121,7 +123,9 @@ OVE_NODISCARD int ove_lvgl_init(void);
 /**
  * @brief Acquire the LVGL mutex before calling any LVGL API.
  *
- * Must be paired with ove_lvgl_unlock().  Nesting is not supported.
+ * Wait for ove_lvgl_init() to succeed. Locking earlier or failing to
+ * acquire the mutex traps even in release builds. Pair each successful
+ * call with ove_lvgl_unlock() on the same thread. Do not nest locks.
  */
 void ove_lvgl_lock(void);
 

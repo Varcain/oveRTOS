@@ -120,6 +120,16 @@ foreach(platform freertos zephyr zephyr_core nuttx)
             "${CMAKE_BINARY_DIR}/sdk" "${OVE_ROOT}/include"
             "${OVE_ROOT}/backends/freertos/include" "${OVE_ROOT}/backends/common")
         instrument(contracts_freertos_timer)
+        foreach(header lvgl lv_port_disp)
+            file(WRITE "${CMAKE_BINARY_DIR}/sdk/${header}.h" "/* Doubles in freertos_lvgl.c */\n")
+        endforeach()
+        add_executable(contracts_freertos_lvgl freertos_lvgl.c)
+        target_compile_definitions(contracts_freertos_lvgl PRIVATE NDEBUG=1 CONFIG_OVE_LVGL=1
+            OVE_LVGL_BACKEND_SOURCE="${OVE_ROOT}/backends/freertos/freertos_lvgl.c")
+        target_include_directories(contracts_freertos_lvgl PRIVATE
+            $<TARGET_PROPERTY:contracts_freertos_timer,INCLUDE_DIRECTORIES>)
+        instrument(contracts_freertos_lvgl)
+        set(cases_contracts_freertos_lvgl early failed pair overlap repeat retry)
     elseif(backend STREQUAL "zephyr")
         set(target contracts_${platform}_timer)
         add_executable(${target} zephyr_timer.c)

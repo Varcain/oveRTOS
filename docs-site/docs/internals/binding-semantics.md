@@ -971,7 +971,12 @@ are value-sized views; deleting the widget tree is an explicit `.del()`.
 - The graphics thread must hold the LVGL lock around `tick`/`handler` and any
   widget mutation. C++ and Rust release the lock at scope exit (destructor /
   `Drop`); Zig uses `const g = lvgl.lock(); defer g.deinit();`.
-- Wait for `init()` to succeed before locking. Do not nest locks. Rust's
+- Zephyr LVGL workqueue rendering is unsupported on both hardware and simulators.
+- Calls to `init()` during initialization return `Busy` (`OVE_ERR_BUSY` in
+  C and C++). Calls after success reuse the existing display and mutex.
+- Wait for `init()` to succeed before locking. With LVGL enabled, early
+  locking or failed acquisition traps even in release builds.
+  Do not nest locks. Release on the same thread. Rust's
   zero-sized `LvglGuard` implements neither `Send` nor `Sync`. Keep it on
   the thread that acquired the mutex and drop it there to release the lock.
 - **`init()` is the one place the return shape legitimately differs.** Rust and

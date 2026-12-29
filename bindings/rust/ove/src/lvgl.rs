@@ -3871,6 +3871,7 @@ impl Drop for LvglGuard {
 // =========================================================================
 
 /// Initialize LVGL via `ove_lvgl_init()`.
+/// Calls during initialization return `Busy`. Calls after success are no-ops.
 pub fn init() -> Result<()> {
     let ret = unsafe { bindings::ove_lvgl_init() };
     Error::from_code(ret)
@@ -3889,6 +3890,7 @@ pub fn handler() {
 /// Acquire the LVGL mutex and return an RAII guard.
 ///
 /// Wait for [`init()`] to succeed before locking. Do not nest locks.
+/// Early locking or failed acquisition traps even in release builds.
 pub fn lock() -> LvglGuard {
     unsafe { bindings::ove_lvgl_lock() };
     LvglGuard(core::marker::PhantomData)
