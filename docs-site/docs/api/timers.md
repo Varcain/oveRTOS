@@ -294,6 +294,12 @@ Use a second item, timer, or an external submitter for recurring work.
 
 ### Example: Deferred I/O from an Interrupt
 
+The DMA interrupt schedules a save and a periodic timer schedules
+housekeeping. Both work items share `g_io_wq`. On NuttX, the timer callback
+uses `ove_work_schedule_from_isr` to avoid waiting for space in a full queue.
+On FreeRTOS, the timer service runs in thread context and
+`ove_work_schedule` already uses a zero wait.
+
 ```c
 #include <ove/ove.h>
 
@@ -316,14 +322,7 @@ void DMA1_Stream0_IRQHandler(void)
          * OVE_ERR_QUEUE_FULL: no room, try on the next interrupt */
     }
 }
-```
 
-For periodic deferred work, add this timer to the same file. It shares
-`g_io_wq` with the save handler. On NuttX, use `ove_work_schedule_from_isr`
-to avoid waiting for space in a full queue. On FreeRTOS, the timer service
-runs in thread context and `ove_work_schedule` already uses a zero wait.
-
-```c
 void do_background_housekeeping(void);     /* your code */
 
 static void housekeeping_handler(ove_work_t work)
