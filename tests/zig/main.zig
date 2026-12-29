@@ -125,6 +125,29 @@ fn expectErrorIs(result: anytype, comptime expected: anyerror) !void {
     }
 }
 
+fn testCAllocator() !void {
+    const allocator = ove.allocators.c_allocator;
+    // Keep oversized requests at comptime so they can never reach libc.
+    comptime {
+        const max = std.math.maxInt(usize);
+        if (allocator.rawAlloc(max, .@"64", 0) != null)
+            @compileError("expected alignment padding overflow to fail");
+        if (allocator.rawAlloc(max - 64 - @sizeOf(usize) + 1, .@"64", 0) != null)
+            @compileError("expected allocation header overflow to fail");
+    }
+
+    inline for ([_]std.mem.Alignment{ .@"8", .@"64" }) |alignment| {
+        var bytes = try allocator.alignedAlloc(u8, alignment, 17);
+        defer allocator.free(bytes);
+        try expect(@intFromPtr(bytes.ptr) % alignment.toByteUnits() == 0);
+        @memset(bytes, 0xa5);
+        bytes = try allocator.realloc(bytes, 97);
+        try expect(@intFromPtr(bytes.ptr) % alignment.toByteUnits() == 0);
+        for (bytes[0..17]) |byte| try expectEqual(u8, 0xa5, byte);
+        bytes[96] = 0xff;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Mutex tests (9)
 // ---------------------------------------------------------------------------
@@ -2202,6 +2225,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (args.len == 2) return copiedAudioGraph(std.mem.span(args[1]));
     }
     test_allocator = counting_allocator.allocator();
+
+    if (!ove.zero_heap) {
+        runSuite("Allocator", &.{
+            .{ .name = "c_allocator", .func = testCAllocator },
+        });
+    }
 
     runSuite("Mutex", &.{
         .{ .name = "create", .func = testMutexCreate },

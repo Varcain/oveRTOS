@@ -58,6 +58,9 @@ pub const StackFallbackAllocator = std.heap.StackFallbackAllocator;
 /// `free` / `realloc` symbols are wrapped by
 /// `backends/freertos/freertos_libc_malloc.c` so every libc malloc
 /// transparently routes through `pvPortMalloc` (single heap policy).
+///
+/// Over-aligned requests fail before calling malloc if adding the
+/// alignment padding or pointer header would overflow `usize`.
 pub const c_allocator: std.mem.Allocator = if (pin.zero_heap)
     @compileError(
         \\ove.allocators.c_allocator is unavailable in zero-heap builds.
@@ -120,7 +123,8 @@ const libc_allocator_impl = struct {
             const p = malloc(len) orelse return null;
             return @ptrCast(@alignCast(p));
         }
-        const total = len + align_bytes + @sizeOf(usize);
+        const padded = std.math.add(usize, len, align_bytes) catch return null;
+        const total = std.math.add(usize, padded, @sizeOf(usize)) catch return null;
         const raw = malloc(total) orelse return null;
         const raw_addr = @intFromPtr(raw);
         const aligned_addr = std.mem.alignForward(
