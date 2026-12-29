@@ -41,11 +41,11 @@ def add(name, provider, defines, cases, fallback=False):
     )
 
 
-def timer_only(sync_defines):
+def add_module_profiles(name, provider, sync_defines, cases):
     flags = dict(sync_defines)
     del flags["CONFIG_OVE_SYNC"]
-    flags["CONFIG_OVE_TIMER"] = 1
-    return flags
+    add(name + "-timer", provider, dict(flags, CONFIG_OVE_TIMER=1), cases)
+    add(name + "-workqueue", provider, dict(flags, CONFIG_OVE_WORKQUEUE=1), cases)
 
 
 f = [
@@ -74,7 +74,7 @@ fa = {
     "INCLUDE_xTaskGetIdleTaskHandle": 1,
 }
 add("f-arm7em-sync", "freertos", fa, f)
-add("f-arm7em-timer", "freertos", timer_only(fa), f)
+add_module_profiles("f-arm7em", "freertos", fa, f)
 fb = dict(fa)
 del fb["__ARM_ARCH_7EM__"]
 fb["__ARM_ARCH_7M__"] = 1
@@ -157,10 +157,10 @@ znative = [
     ("final_ordinary", 7, 3),
 ]
 add("z-arm-up", "zephyr", za, zarm)
-add("z-arm-up-timer", "zephyr", timer_only(za), zarm)
+add_module_profiles("z-arm-up", "zephyr", za, zarm)
 za8m = {"CONFIG_OVE_SYNC": 1, "CONFIG_MULTITHREADING": 1, "__ARM_ARCH_8M_MAIN__": 1}
 add("z-arm8m-up", "zephyr", za8m, zarm)
-add("z-arm8m-up-timer", "zephyr", timer_only(za8m), zarm)
+add_module_profiles("z-arm8m-up", "zephyr", za8m, zarm)
 zb = {
     "CONFIG_OVE_SYNC": 1,
     "CONFIG_OVE_ASYNC": 1,
@@ -220,7 +220,7 @@ nsim = states + [
     ("final_ordinary", 7, 3),
 ]
 add("n-arm-flat-up", "nuttx", na, narm)
-add("n-arm-flat-up-timer", "nuttx", timer_only(na), narm)
+add_module_profiles("n-arm-flat-up", "nuttx", na, narm)
 add(
     "n-sim-flat-up",
     "nuttx",
@@ -258,7 +258,7 @@ add(
 
 p = [("ordinary", 7, 3), ("modeled_isr", 0, 0), ("after_leave_isr", 7, 3)]
 add("p-sync", "posix", {"CONFIG_OVE_SYNC": 1}, p)
-add("p-timer", "posix", {"CONFIG_OVE_TIMER": 1}, p)
+add_module_profiles("p", "posix", {"CONFIG_OVE_SYNC": 1}, p)
 add(
     "p-async",
     "posix",

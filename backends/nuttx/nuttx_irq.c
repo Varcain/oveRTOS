@@ -21,16 +21,16 @@
 #include <stdint.h>
 #include "ove_sync_context.h"
 
-#if (defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) || \
-     defined(CONFIG_OVE_TIMER) || defined(CONFIG_OVE_ASYNC)) &&                                 \
-	defined(CONFIG_BUILD_FLAT) && !defined(CONFIG_SMP) &&                                   \
+#if (defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) ||  \
+     defined(CONFIG_OVE_TIMER) || defined(CONFIG_OVE_WORKQUEUE) || defined(CONFIG_OVE_ASYNC)) && \
+	defined(CONFIG_BUILD_FLAT) && !defined(CONFIG_SMP) &&                                    \
 	(defined(OVE_SYNC_CORTEX_M) || defined(CONFIG_ARCH_SIM))
 #include <nuttx/init.h>
 #include <nuttx/sched.h>
 #endif
 
 #if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) || \
-	defined(CONFIG_OVE_TIMER)
+	defined(CONFIG_OVE_TIMER) || defined(CONFIG_OVE_WORKQUEUE)
 uint32_t ove_sync_context(void)
 {
 #if defined(CONFIG_BUILD_FLAT) && !defined(CONFIG_SMP) && \

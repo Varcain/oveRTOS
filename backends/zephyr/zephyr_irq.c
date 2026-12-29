@@ -27,7 +27,7 @@
 #include "ove_sync_context.h"
 
 #if defined(CONFIG_OVE_SYNC) || defined(CONFIG_OVE_QUEUE) || defined(CONFIG_OVE_EVENTGROUP) || \
-	defined(CONFIG_OVE_TIMER)
+	defined(CONFIG_OVE_TIMER) || defined(CONFIG_OVE_WORKQUEUE)
 #ifdef CONFIG_MULTITHREADING
 #ifndef CONFIG_SMP
 extern struct k_thread z_idle_threads[];
