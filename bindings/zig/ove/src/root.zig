@@ -89,9 +89,11 @@
 //! defer mtx.unlock();
 //! ```
 //!
-//! The substrate-storage block lives in allocator-managed memory; the
-//! wrapper itself holds an `Allocator` plus two pointers and is movable by
-//! value for operations.  Cleanup is single-owner: `deinit` takes `*Self`,
+//! With these constructors, substrate storage lives in allocator-managed
+//! memory and the wrapper can move by value. For threads, `spawnIn` also
+//! accepts a caller-owned `Thread(N).Storage` slot in either heap mode.
+//! Keep that slot exclusive and stationary through successful cleanup.
+//! Cleanup is single-owner. `deinit` takes `*Self`,
 //! clears the wrapper, and is idempotent — call it on the owning variable
 //! (not a by-value copy), and a redundant `defer x.deinit()` after an
 //! explicit `deinit()` is a safe no-op.  Heap mode passes a libc allocator
@@ -114,8 +116,7 @@
 //! address; `.ReleaseSafe` / `.ReleaseFast` / `.ReleaseSmall` builds
 //! compile the check out at zero cost (see `safety` in `pin.zig`).
 //! The allocator-based wrappers do not need pinning because the storage
-//! lives at the allocator's stable address; only the wrapper's two-word
-//! handle moves.
+//! lives at the allocator's stable address. Only the wrapper moves.
 //!
 //! ## Entry point
 //!
@@ -167,8 +168,8 @@ pub const CondVar = sync.CondVar;
 /// Thread creation and lifecycle management.
 pub const thread = @import("thread.zig");
 /// Templated RTOS thread wrapper.  `Thread(stack_size)` returns the type.
-/// Spawn via `try ove.Thread(2048).spawn(allocator, .{ .name = "worker" }, entry, .{})`;
-/// works uniformly across heap and zero-heap builds.
+/// Use `spawn(allocator, cfg, entry, args)` or `spawnIn(&slot, cfg, entry, args)`
+/// in either heap mode. Only allocator-backed threads support detach.
 pub const Thread = thread.Thread;
 /// Thread priority level (maps to `ove_prio_t`).  See [`thread.Priority`] for
 /// the enum variants (`.idle`, `.low`, `.normal`, `.high`, ...).

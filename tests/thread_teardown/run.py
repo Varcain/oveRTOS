@@ -24,6 +24,12 @@ def check(binary, case, fault, trace, status):
     env = dict(os.environ)
     env.pop("SELF", None)
     env.pop("FAIL", None)
+    env.pop("SLOT", None)
+    env.pop("DETACH", None)
+    if case.startswith("slot"):
+        env["SLOT"] = "1"
+    if case.endswith("detach"):
+        env["DETACH"] = "1"
     if fault:
         env[fault] = "1"
     result = subprocess.run([binary, case], env=env, capture_output=True, text=True, timeout=5)
@@ -56,12 +62,15 @@ for mode in ("heap", "zero"):
               "--dep", "ove", "-Mroot=" + str(here / "main.zig"),
               "-Move=bindings/zig/ove/src/root.zig", *includes, spy, "-lc", "-femit-bin=" + str(zig))
         for binary, case, trace in [(cpp, "join", "join0"), (cpp, "drop", "stop0 join0"),
-                                    (zig, "drop", "stop0 join0"), (cpp, "move", "stop0 join0")]:
+                                    (zig, "drop", "stop0 join0"), (zig, "slot", "stop0 join0"),
+                                    (cpp, "move", "stop0 join0")]:
             if case == "move" and zero:
                 continue
             fatal = 42 if binary == zig else -signal.SIGABRT
             check(binary, case, "", trace + (" stop1 join1" if case == "move" else ""), 0)
             check(binary, case, "FAIL", trace, fatal)
             check(binary, case, "SELF", "", fatal)
+        check(zig, "detach", "", "", 0)
+        check(zig, "slot-detach", "", "", 42)
 
 sys.exit(bool(failures))

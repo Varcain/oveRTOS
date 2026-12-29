@@ -6,22 +6,16 @@
 
 //! Thread management.
 //!
-//! `Thread(stack_size)` is the templated wrapper.  The substrate-storage
-//! block (stack + `ove_thread_storage_t`) lives in caller-supplied
-//! allocator memory; the wrapper itself holds an `Allocator` plus a
-//! kernel handle and is movable by value for operations.  Cleanup is
-//! single-owner: `deinit` (and `detach`) take `*Self` and clear the
-//! wrapper, so call them on the owning variable; `deinit` is idempotent —
-//! a redundant `defer t.deinit()` after an explicit `deinit()`/`detach()`
-//! is a safe no-op.  Heap and zero-heap modes share the same shape — they
-//! differ only in which allocator the caller passes in (libc-backed vs.
-//! `FixedBufferAllocator` over BSS).
+//! In either heap mode, `Thread(stack_size).spawn` allocates the stack and
+//! control block with your allocator. `spawnIn` uses a caller-owned Storage
+//! slot. Both return a movable wrapper with a single owner. Call `deinit`
+//! on the owning variable to stop and join. Repeated cleanup is harmless.
 //!
 //! `stack_size` is a comptime parameter so the backing struct can size
 //! its embedded stack array inline. Zephyr stack layout comes from the
 //! target kernel configuration (see [`stackTotal`]).
 //!
-//! `spawn` accepts a function via comptime introspection and a tuple
+//! Both constructors accept a function via comptime introspection and a tuple
 //! of runtime args.  If the callable's first parameter is [`StopToken`],
 //! the trampoline injects a token referencing the new thread; otherwise
 //! the args go straight through.  Cooperative cancellation is opt-in
@@ -440,9 +434,8 @@ fn makeTrampoline(
 /// actual allocation includes Zephyr's reserved bytes and alignment padding.
 /// `stack_size` must be at least 512 bytes. Size it for the actual workload.
 ///
-/// Stack + substrate storage live in allocator-managed memory; the
-/// substrate's `_init` path runs against them.  Works uniformly in
-/// heap and zero-heap builds.
+/// Both heap modes support allocator-backed `spawn` and caller-backed
+/// `spawnIn`. Only the wrapper may move. Keep one owner for cleanup.
 ///
 /// ```zig
 /// var th = try ove.Thread(2048).spawn(allocator, .{ .name = "worker" }, workerEntry, .{});
@@ -457,9 +450,15 @@ pub fn Thread(comptime stack_size: usize) type {
             storage: c.ove_thread_storage_t,
         };
 
-        allocator: std.mem.Allocator,
+        /// Space for one thread's stack and native control block.
+        /// Declare as `undefined` and pass its address to `spawnIn`.
+        pub const Storage = struct {
+            bytes: [@sizeOf(Backing)]u8 align(@alignOf(Backing)),
+        };
+
+        allocator: ?std.mem.Allocator,
         handle: c.ove_thread_t,
-        backing: ?*Backing, // null after `detach()` (resources leaked).
+        backing: ?*Backing,
 
         /// Spawn a thread.  `cfg` is a [`SpawnConfig`] literal (pass
         /// `.{}` for all defaults).  `entry` may take zero, one, or two
@@ -470,6 +469,7 @@ pub fn Thread(comptime stack_size: usize) type {
         /// pointer, including const and optional forms. Use `.{null}` for
         /// an optional context. Slices, C pointers and allowzero pointers
         /// are unsupported. Keep the context alive until thread exit.
+        /// Keep the allocator and its backing valid through cleanup.
         /// Task context only:
         /// from an ISR `ove_thread_init` returns `error.WouldBlock`, but
         /// `allocator` has already run.
@@ -479,12 +479,36 @@ pub fn Thread(comptime stack_size: usize) type {
             comptime entry: anytype,
             args: anytype,
         ) Error!Self {
+            const backing = try allocator.create(Backing);
+            errdefer allocator.destroy(backing);
+            return start(backing, allocator, cfg, entry, args);
+        }
+
+        /// Spawn in an exclusive caller-owned slot with the same configuration,
+        /// entry and argument rules as `spawn`. Task context only. Keep the
+        /// slot at a stable address and leave it untouched until `deinit`
+        /// returns successfully. On spawn failure the slot is reusable
+        /// immediately. A live caller-backed thread cannot be detached.
+        pub fn spawnIn(
+            slot: *Storage,
+            comptime cfg: SpawnConfig,
+            comptime entry: anytype,
+            args: anytype,
+        ) Error!Self {
+            return start(@ptrCast(&slot.bytes), null, cfg, entry, args);
+        }
+
+        fn start(
+            backing: *Backing,
+            allocator: ?std.mem.Allocator,
+            comptime cfg: SpawnConfig,
+            comptime entry: anytype,
+            args: anytype,
+        ) Error!Self {
             const info = comptime introspect(@TypeOf(entry), @TypeOf(args));
             const Tramp = makeTrampoline(entry, info);
             const ctx_ptr = if (info.Context == void) null else context.erase(info.Context, args[0]);
 
-            const backing = try allocator.create(Backing);
-            errdefer allocator.destroy(backing);
             // Deliberately do NOT zero `backing.stack`.  It is the worker's
             // stack. The substrate sets up the initial frame, the worker writes
             // the rest as it runs, and `getStackUsage` reads the RTOS's own
@@ -526,24 +550,20 @@ pub fn Thread(comptime stack_size: usize) type {
             return .{ .handle = self.handle };
         }
 
-        /// Consume the wrapper without waiting for the worker to exit.
-        /// The underlying kernel thread keeps running and the backing
-        /// stack+storage stays mapped — they're leaked from the
-        /// binding's perspective.  Subsequent calls to `deinit` on a
-        /// detached `Self` are no-ops.
-        ///
-        /// This is sound because the substrate still reads from the
-        /// backing memory until the worker function returns; freeing
-        /// the backing before that point would be use-after-free.
-        /// Choosing to detach means accepting the leak.
+        /// Discard an allocator-backed owner without joining. This leaks the
+        /// allocation. Keep the backing valid permanently, including across
+        /// allocator resets. A live caller-backed owner panics before any
+        /// change in every build mode. An empty owner does nothing.
         pub fn detach(self: *Self) void {
+            if (self.handle == null) return;
+            if (self.allocator == null) @panic("cannot detach a caller-backed thread");
             self.handle = null;
             self.backing = null;
         }
 
         /// Request cooperative stop, then wait for the worker to exit
-        /// and free the allocator-managed backing.  Cooperative workers
-        /// (those polling [`StopToken.isStopped`]) exit cleanly.
+        /// before freeing allocator-managed backing or releasing a borrowed
+        /// slot for reuse. Cooperative workers polling `StopToken` exit cleanly.
         /// Workers that ignore the flag block here indefinitely.
         /// Call from another task. Self-join or a failed native join
         /// panics before freeing the backing, including in release builds.
@@ -561,7 +581,7 @@ pub fn Thread(comptime stack_size: usize) type {
                 self.handle = null;
             }
             if (self.backing) |b| {
-                self.allocator.destroy(b);
+                if (self.allocator) |allocator| allocator.destroy(b);
                 self.backing = null;
             }
         }

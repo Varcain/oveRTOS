@@ -67,6 +67,30 @@ buffer. Keep the allocator state and backing at stable addresses until all
 users have stopped and each owner has been released once. Borrow owners by
 pointer to avoid copying them.
 
+For a thread, `spawnIn` lets the compiler size and align the slot for the
+target. In either heap mode, give each concurrent worker its own slot.
+
+```zig
+const Worker = ove.Thread(4096);
+var slots: [2]Worker.Storage = undefined;
+
+fn worker(stop: ove.StopToken) void {
+    while (!stop.isStopped()) ove.thread.sleepMs(1);
+}
+
+fn runPair() !void {
+    var first = try Worker.spawnIn(&slots[0], .{}, worker, .{});
+    defer first.deinit();
+    var second = try Worker.spawnIn(&slots[1], .{}, worker, .{});
+    defer second.deinit();
+    // Use the two workers here.
+}
+```
+
+The wrapper can move. Keep one owner and leave each slot untouched at its
+original address from the start of `spawnIn` until `deinit` returns successfully.
+The caller enforces exclusive use. A failed spawn releases the slot immediately.
+
 ---
 
 ## Timeouts
@@ -153,9 +177,9 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 | Entry — no token | `void(void*)` | `spawn_simple(fn())` | `fn()` |
 | Entry — cooperative | `void(stop_token)` | `FnOnce(StopToken)` / `fn(StopToken)` | first param `StopToken` |
 | Capturing closure | heap mode only | heap `spawn` (`FnOnce`) | via context pointer arg |
-| Zero-heap form | caller storage + stack | `spawn_static(&STORAGE, …)` or `spawn_static_simple(&STORAGE, …)` | embedded `Backing` (stack in handle) |
+| Zero-heap form | caller storage + stack | `spawn_static(&STORAGE, …)` or `spawn_static_simple(&STORAGE, …)` | `Thread(N).spawnIn(&slot, cfg, fn, args)` or `spawn` with a fixed allocator |
 | Drop / deinit | `~Thread` → request-stop + join | `Drop` → request-stop + destroy | `deinit()` → request-stop + deinit |
-| Opt out of join-on-drop | `detach()` (heap; deleted in zero-heap) | `detach()` | `detach()` |
+| Opt out of join-on-drop | `detach()` (heap; deleted in zero-heap) | `detach()` | `detach()` (allocator-backed only) |
 | Idempotent deinit | yes | yes | yes |
 | Cancellation flag | `stop_token::stop_requested()` | `StopToken::is_stopped()` | `StopToken.isStopped()` |
 | Request stop | `Thread::request_stop()` | `Thread::request_stop()` | `Thread.requestStop()` |
@@ -171,8 +195,11 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   cooperative stop, then joins/destroys. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
-- Zig `Thread.spawn` and `Timer.create` take `.{}` or `.{&ctx}`. A leading
-  `StopToken` is supplied by the thread wrapper. Both APIs now check the
+- Zig `detach()` panics before modifying a live `spawnIn` owner even in release
+  builds. It does nothing on an empty owner. For `spawn`, detaching leaks the
+  allocation. Keep the allocator's backing memory reserved permanently.
+- Zig `Thread.spawn`, `Thread.spawnIn` and `Timer.create` take `.{}` or `.{&ctx}`.
+  The thread wrapper supplies a leading `StopToken` when declared. All three check the
   argument against the declared callback type before passing it to C.
   Use a single or many-item Zig pointer, including const or optional forms.
   For example, `?*const Context` accepts `&ctx` or `null`. For a required

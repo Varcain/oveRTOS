@@ -895,6 +895,44 @@ fn testThreadContextCallback() !void {
     }
 }
 
+fn slotWorker(stop: ove.StopToken, seen: *std.atomic.Value(usize)) void {
+    seen.store(@intFromPtr(stop.rawHandle()), .release);
+    while (!stop.isStopped()) ove.thread.sleepMs(1);
+}
+
+fn testThreadStorage() !void {
+    const Worker = Thread(4096);
+    var slots: [2]Worker.Storage = undefined;
+    var seen = [_]std.atomic.Value(usize){.init(0)} ** 2;
+    const invalid = ove.thread.SpawnConfig{ .priority = @enumFromInt(32) };
+    if (Worker.spawnIn(&slots[0], invalid, slotWorker, .{&seen[0]})) |thread| {
+        var unexpected = thread;
+        unexpected.deinit();
+        return error.AssertionFailed;
+    } else |err| {
+        try expect(err == ove.Error.InvalidParam);
+    }
+
+    var first = try Worker.spawnIn(&slots[0], .{}, slotWorker, .{&seen[0]});
+    defer first.deinit();
+    var sibling = try Worker.spawnIn(&slots[1], .{}, slotWorker, .{&seen[1]});
+    defer sibling.deinit();
+    try expect(first.handle != sibling.handle);
+    try expectEqual(usize, @intFromPtr(first.handle), waitNonZero(&seen[0], 1000));
+    try expectEqual(usize, @intFromPtr(sibling.handle), waitNonZero(&seen[1], 1000));
+    first.deinit();
+    first.detach();
+
+    seen[0].store(0, .release);
+    var next = try Worker.spawnIn(&slots[0], .{}, slotWorker, .{&seen[0]});
+    defer next.deinit();
+    try expectEqual(usize, @intFromPtr(next.handle), waitNonZero(&seen[0], 1000));
+    first.deinit();
+    try expect(!next.shouldStop());
+    sibling.requestStop();
+    try expect(sibling.shouldStop() and !next.shouldStop());
+}
+
 fn testThreadCreateDestroy() !void {
     thread_ran = false;
     var t = try ove.Thread(4096).spawn(test_allocator, .{ .name = "test", .priority = .normal }, threadEntry, .{});
@@ -2322,6 +2360,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     runSuite("Thread", &.{
         .{ .name = "context_callback", .func = testThreadContextCallback },
+        .{ .name = "storage", .func = testThreadStorage },
         .{ .name = "create_destroy", .func = testThreadCreateDestroy },
         .{ .name = "deinit_idempotent", .func = testThreadDeinitIdempotent },
         .{ .name = "sleep_duration", .func = testThreadSleepDuration },
