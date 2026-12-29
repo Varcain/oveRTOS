@@ -7,13 +7,17 @@
  */
 
 #include "ove/workqueue.h"
+#include "ove/irq.h"
 #include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove_nuttx_priority.h"
 #include <nuttx/irq.h>
+#include <nuttx/sched.h>
 #include <nuttx/semaphore.h>
 #include <nuttx/clock.h>
 #include <sched.h>
+#include <unistd.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
@@ -95,7 +99,8 @@ static int wq_task_fn(int argc, char *argv[])
 		}
 	}
 
-	nxsem_post(&nwq->stopped_sem);
+	if (nxsem_post(&nwq->stopped_sem) != 0)
+		__builtin_trap();
 	return 0;
 }
 
@@ -162,13 +167,29 @@ static void wq_stop(struct ove_workqueue *nwq)
 {
 	irqstate_t flags;
 
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    nxsched_self()->pid == nwq->worker_pid)
+		__builtin_trap();
+
 	nwq->running = 0;
-	/* Wake thread from delay sleep */
-	nxsem_post(&nwq->delay_sem);
-	/* Wake thread from receive wait (poison pill) */
-	nxsem_post(&nwq->not_empty);
-	nxsem_wait_uninterruptible(&nwq->stopped_sem);
-	task_delete(nwq->worker_pid);
+	if (nxsem_post(&nwq->delay_sem) != 0 || nxsem_post(&nwq->not_empty) != 0 ||
+	    nxsem_wait_uninterruptible(&nwq->stopped_sem) != 0)
+		__builtin_trap();
+
+	/* The worker posts before returning. On single-core NuttX (required
+	 * by ove_sync_context), PID disappearance proves it left its stack. */
+	struct sched_param param;
+	int saved_errno = errno;
+	int status;
+	while ((status = sched_getparam(nwq->worker_pid, &param)) == 0) {
+		/* NuttX usleep can pass through clock_nanosleep's positive errno. */
+		int ret = usleep(1000);
+		if (ret != 0 && ret != EINTR && !(ret == -1 && errno == EINTR))
+			__builtin_trap();
+	}
+	if (status != -1 || errno != ESRCH)
+		__builtin_trap();
+	errno = saved_errno;
 
 	/* Publish completion for entries the stopped worker never dequeued. */
 	flags = enter_critical_section();
@@ -178,14 +199,13 @@ static void wq_stop(struct ove_workqueue *nwq)
 		nwq->count--;
 		work->wq = NULL;
 		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-		if (work->completion_sem_inited)
-			nxsem_post(&work->completion_sem);
+		if (work->completion_sem_inited && nxsem_post(&work->completion_sem) != 0)
+			__builtin_trap();
 	}
 	leave_critical_section(flags);
-	nxsem_destroy(&nwq->not_full);
-	nxsem_destroy(&nwq->not_empty);
-	nxsem_destroy(&nwq->delay_sem);
-	nxsem_destroy(&nwq->stopped_sem);
+	if (nxsem_destroy(&nwq->not_full) != 0 || nxsem_destroy(&nwq->not_empty) != 0 ||
+	    nxsem_destroy(&nwq->delay_sem) != 0 || nxsem_destroy(&nwq->stopped_sem) != 0)
+		__builtin_trap();
 }
 
 /* ─── _init / _deinit ────────────────────────────────────────────────── */
