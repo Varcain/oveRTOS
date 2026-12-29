@@ -8,16 +8,12 @@
 //!
 //! Mirrors apps/zig/heap/example_net. The network interface, sockets
 //! and HTTP/MQTT clients use in-place `init`. The network thread uses
-//! `spawn` with a fixed buffer allocator. Protocol pools (lwIP heap,
+//! `spawnIn` with file-scope storage. Protocol pools (lwIP heap,
 //! mbedTLS arena, MQTT rx/tx, HTTP response borrow buffer) live in BSS,
 //! sized at compile time.
 
 const std = @import("std");
 const ove = @import("ove");
-
-// FixedBufferAllocator over a static BSS buffer — zero-heap-compatible.
-var arena_bytes: [8192]u8 = undefined;
-var fba: std.heap.FixedBufferAllocator = undefined;
 
 /// Route `std.log.*` and any library using `std.log.scoped(...)` through
 /// `ove.log.logFn` — emits to the oveRTOS console.
@@ -32,11 +28,11 @@ const Address = ove.Address;
 var pass_count: u32 = 0;
 var fail_count: u32 = 0;
 
-// File-scope thread owner. The arena must fit the stack, kernel storage
-// and alignment padding. The deep lwIP TCP receive path previously
-// overflowed an 8 KiB stack in sock.recv and corrupted the FreeRTOS
-// mailbox list, so this worker requests 16 KiB.
-var net_thread: ove.Thread(16384) = undefined;
+// The deep lwIP TCP receive path previously overflowed an 8 KiB stack
+// in sock.recv and corrupted the FreeRTOS mailbox list.
+const NetThread = ove.Thread(16384);
+var net_storage: NetThread.Storage = undefined;
+var net_thread: NetThread = undefined;
 
 fn testCase(name: []const u8) void {
     std.log.info("  [TEST] {s}", .{name});
@@ -485,12 +481,9 @@ fn netThread() void {
 // -- App entry point --------------------------------------------------------
 
 fn appMain() void {
-    fba = std.heap.FixedBufferAllocator.init(&arena_bytes);
-    const allocator = fba.allocator();
-
     std.log.info("Zig networking example (zero-heap mode): init", .{});
 
-    net_thread = ove.Thread(16384).spawn(allocator, .{ .name = "net-test", .priority = .normal }, netThread, .{}) catch |e| {
+    net_thread = NetThread.spawnIn(&net_storage, .{ .name = "net-test", .priority = .normal }, netThread, .{}) catch |e| {
         std.log.err("Failed to init net thread: {d}", .{errCode(e)});
         return;
     };

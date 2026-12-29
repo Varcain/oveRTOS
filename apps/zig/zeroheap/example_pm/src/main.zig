@@ -6,29 +6,25 @@
 
 //! oveRTOS Zig Power Management Example — zero-heap mode.
 //!
-//! `spawn` allocates each thread's stack and kernel storage from the
-//! fixed buffer. The returned thread owners live at file scope.
+//! Each worker has its own slot for the stack and kernel storage.
+//! The slots and thread owners live at file scope.
 
 const std = @import("std");
 const ove = @import("ove");
-
-// FixedBufferAllocator over a static BSS buffer — zero-heap-compatible.
-var arena_bytes: [8192]u8 = undefined;
-var fba: std.heap.FixedBufferAllocator = undefined;
 
 /// Route `std.log.*` and any library using `std.log.scoped(...)` through
 /// `ove.log.logFn` — emits to the oveRTOS console.
 pub const std_options: std.Options = .{
     .logFn = ove.log.logFn,
 };
-const Thread = ove.Thread;
-
 const pm = ove.pm;
 
 var battery_pct: std.atomic.Value(i32) = std.atomic.Value(i32).init(85);
 
-var sensor_thread: Thread(4096) = undefined;
-var monitor_thread: Thread(4096) = undefined;
+const Worker = ove.Thread(4096);
+var worker_storage: [2]Worker.Storage = undefined;
+var sensor_thread: Worker = undefined;
+var monitor_thread: Worker = undefined;
 
 fn batteryPolicy(
     current: pm.State,
@@ -114,9 +110,6 @@ fn monitorEntry() void {
 }
 
 fn appMain() void {
-    fba = std.heap.FixedBufferAllocator.init(&arena_bytes);
-    const allocator = fba.allocator();
-
     std.log.info("pm example (zero-heap mode): init", .{});
 
     pm.init(.{
@@ -134,11 +127,11 @@ fn appMain() void {
     pm.setPolicy(batteryPolicy, null) catch {};
     pm.setBudget(6000) catch {};
 
-    sensor_thread = ove.Thread(4096).spawn(allocator, .{ .name = "sensor", .priority = .normal }, sensorEntry, .{}) catch {
+    sensor_thread = Worker.spawnIn(&worker_storage[0], .{ .name = "sensor", .priority = .normal }, sensorEntry, .{}) catch {
         std.log.err("Failed to init sensor", .{});
         return;
     };
-    monitor_thread = ove.Thread(4096).spawn(allocator, .{ .name = "monitor", .priority = .low }, monitorEntry, .{}) catch {
+    monitor_thread = Worker.spawnIn(&worker_storage[1], .{ .name = "monitor", .priority = .low }, monitorEntry, .{}) catch {
         std.log.err("Failed to init monitor", .{});
         return;
     };

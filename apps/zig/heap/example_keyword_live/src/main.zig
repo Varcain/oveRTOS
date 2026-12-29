@@ -126,8 +126,8 @@ const DmicProcessor = struct {
 var dmic_proc: DmicProcessor = .{};
 
 // Keep the audio graph and inference thread alive for the app lifetime.
-// Zephyr's ove.Thread adds 128 B and rounds up to an aligned power of two.
-// The zero-heap request keeps its stack at 8 KB instead of 16 KB.
+// The zero-heap request retains the 128-byte reduction from
+// Zig’s former stack sizing rule for Zephyr.
 const infer_stack = if (ove.zero_heap) 8192 - 128 else 8192;
 const InferThread = ove.Thread(infer_stack);
 var graph: ove.audio.Graph = undefined;

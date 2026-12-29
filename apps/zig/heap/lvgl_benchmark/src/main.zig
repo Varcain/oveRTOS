@@ -1013,10 +1013,9 @@ fn graphicsEntry() void {
 // App entry
 // ---------------------------------------------------------------------------
 
-// 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image transforms) recurse
-// deep in the draw pipeline — 4 KB overflows on the real 480x272 LTDC panel. Zephyr's
-// ove.Thread adds 128 B and rounds up to an aligned power of two, so ask for 128 B less to
-// keep its stack at 16 KB instead of 32 KB (a 64 KB block once aligned).
+// The widgets demo, nested containers and image transforms recurse deep
+// in LVGL's draw pipeline. A 4 KiB stack overflowed on the 480x272 LTDC panel.
+// Retain the 128-byte reduction from Zig’s former stack sizing rule for Zephyr.
 const graphics_stack = 16 * 1024 - 128;
 const GraphicsThread = ove.Thread(graphics_stack);
 var graphics_thread: if (ove.zero_heap) GraphicsThread else ?GraphicsThread =
