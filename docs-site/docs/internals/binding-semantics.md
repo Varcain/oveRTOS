@@ -544,9 +544,18 @@ native contracts.
 
 ---
 
-## Rust watchdog ownership
+## Watchdog ownership
 
-Replace `Watchdog::take(ms)`, `Watchdog::new(ms)`,
+**C++** — Replace `ove::Watchdog watchdog(ms);` with
+`auto watchdog = ove::Watchdog::try_acquire(ove::WatchdogId::Wdt0, ms);`
+in either heap mode. Check the returned `ove::Result<ove::Watchdog>` before
+calling `watchdog->start()`. Transfer ownership by move construction only.
+The source becomes invalid and its operations return `Error::BadHandle`.
+Serialize all access, including moves, destruction and calls through
+the borrowed `handle()`. Never release that handle yourself or use it
+after the owner releases the claim.
+
+**Rust** — Replace `Watchdog::take(ms)`, `Watchdog::new(ms)`,
 `Watchdog::from_static(storage, ms)` and `watchdog!(ms)` with
 `let mut watchdog = Watchdog::take(WatchdogId::Wdt0, ms)?;` in either
 heap mode. Import `ove::WatchdogId` and remove caller-provided storage.
@@ -555,10 +564,10 @@ The timeout must be nonzero. The owner is `Send` and `!Sync`.
 
 All callers of `ove_watchdog_take` share one claim per device and use
 internal static storage. A competing take with a valid timeout returns
-`Error::Busy` in Rust, including during initialisation and teardown.
+`Error::Busy` in C++ and Rust, including during initialisation and teardown.
 Failed initialisation releases the claim. Stopping retains ownership.
-Dropping the owner releases the claim after native cleanup. Forgetting
-the owner keeps the claim forever.
+Destruction releases the claim after native cleanup. Forgetting the Rust
+owner keeps the claim forever.
 
 **Keep the handle if startup or stopping fails.** The watchdog may be armed.
 Continue feeding a running watchdog to avoid a reset. Dropping the handle

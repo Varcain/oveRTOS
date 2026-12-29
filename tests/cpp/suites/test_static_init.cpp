@@ -2,8 +2,8 @@
 #include <cstdio>
 
 /*
- * Tests for C++ constructor-based initialization.
- * These verify that each RAII class auto-initializes on construction
+ * Tests for C++ RAII initialization.
+ * These verify that each RAII class initializes successfully
  * and works correctly in both heap and zero-heap modes.
  */
 
@@ -154,8 +154,9 @@ static void test_cpp_static_stream_init(void **state)
 static void test_cpp_static_watchdog_init(void **state)
 {
 	(void)state;
-	ove::Watchdog wdt(5000);
-	assert_true(wdt.valid());
+	auto wdt = ove::Watchdog::try_acquire(ove::WatchdogId::Wdt0, 5000);
+	assert_ok(wdt);
+	assert_true(wdt->valid());
 }
 
 /* ── Workqueue ──────────────────────────────────────────────────────── */

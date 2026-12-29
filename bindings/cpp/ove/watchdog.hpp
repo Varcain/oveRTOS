@@ -19,98 +19,63 @@
 #include <ove/types.hpp>
 #include <ove/error.hpp>
 
+#include <utility>
+
 namespace ove
 {
 
+/** @brief Board watchdog selector. */
+enum class WatchdogId : uint32_t {
+	Wdt0 = OVE_WATCHDOG_0,
+};
+
 /**
- * @class Watchdog
- * @brief RAII wrapper around an oveRTOS hardware watchdog timer.
+ * @brief Exclusive watchdog owner in either heap mode.
  *
- * The watchdog resets the system if `feed()` is not called within the
- * configured timeout.  Use `start()` to arm the watchdog after construction.
- * Destruction or move assignment can release a handle while the device
- * stays armed. To disarm it, check that `stop()` succeeds first. If it
- * fails, keep the object and continue feeding the watchdog to avoid a reset.
- *
- * @note Not copyable.  Move-only when heap allocation is enabled.
+ * Serialize all access, including moves and destruction. A moved-from
+ * object returns Error::BadHandle from start(), stop() and feed().
+ * If start() or stop() fails, keep the owner and continue feeding any
+ * running watchdog. Destruction may leave it armed, and the hardware
+ * may refuse a later acquisition or restart.
  */
 class Watchdog
 {
       public:
 	/**
-	 * @brief Constructs the watchdog and tries to initialise it with the
-	 * given timeout.
-	 *
-	 * Unlike the other RAII wrappers in this header set, the watchdog
-	 * ctor does **not** abort if the underlying create/init call fails:
-	 * boards without an enabled IWDG/WWDG (or a Zephyr `watchdog0`
-	 * alias) are a common, legitimate runtime configuration, so the
-	 * binding leaves `handle_` as `nullptr` and lets `start()`/`stop()`/
-	 * `feed()` return `OVE_ERR_NOT_SUPPORTED`.  Apps that care can check
-	 * `valid()` after construction or just inspect each method's return
-	 * value (the existing `[[nodiscard]]` discipline already prompts
-	 * callers to do so).
-	 *
-	 * @param[in] timeout_ms Watchdog timeout in milliseconds.
+	 * @brief Claim and configure a watchdog. Call start() separately to arm it.
+	 * @param id Board watchdog to claim.
+	 * @param timeout_ms Nonzero watchdog timeout in milliseconds.
+	 * @return An owner, Error::Busy if claimed, Error::InvalidParam for an
+	 *         invalid selector or zero timeout, or the backend error.
 	 */
-	explicit Watchdog(uint32_t timeout_ms)
+	[[nodiscard]] static Result<Watchdog> try_acquire(WatchdogId id,
+							  uint32_t timeout_ms) noexcept
 	{
-#ifdef CONFIG_OVE_ZERO_HEAP
-		int err = ove_watchdog_init(&handle_, &storage_, timeout_ms);
-#else
-		int err = ove_watchdog_create(&handle_, timeout_ms);
-#endif
-		if (err != OVE_OK) {
-			handle_ = nullptr;
-		}
+		if (id != WatchdogId::Wdt0)
+			return std::unexpected(Error::InvalidParam);
+
+		ove_watchdog_t handle = nullptr;
+		int rc = ove_watchdog_take(&handle, OVE_WATCHDOG_0, timeout_ms);
+		if (rc != OVE_OK)
+			return std::unexpected(static_cast<Error>(rc));
+		return Watchdog(handle);
 	}
 
-	/**
-	 * @brief Releases the handle. The watchdog may remain armed.
-	 */
+	/** @brief Release the claim after native cleanup. */
 	~Watchdog() noexcept
 	{
-		if (!handle_)
-			return;
-#ifdef CONFIG_OVE_ZERO_HEAP
-		ove_watchdog_deinit(handle_);
-#else
-		ove_watchdog_destroy(handle_);
-#endif
+		if (handle_)
+			ove_watchdog_release(handle_);
 	}
 
 	Watchdog(const Watchdog &) = delete;
 	Watchdog &operator=(const Watchdog &) = delete;
-
-#ifdef CONFIG_OVE_ZERO_HEAP
-	Watchdog(Watchdog &&) = delete;
 	Watchdog &operator=(Watchdog &&) = delete;
-#else
-	/**
-	 * @brief Move constructor — transfers ownership of the kernel handle.
-	 * @param other The source; its handle is set to null after the move.
-	 */
-	Watchdog(Watchdog &&other) noexcept : handle_(other.handle_)
-	{
-		other.handle_ = nullptr;
-	}
 
-	/**
-	 * @brief Move-assignment operator — transfers ownership of the kernel handle.
-	 * @param other The source; its handle is set to null after the move.
-	 * @return Reference to this object.
-	 */
-	Watchdog &operator=(Watchdog &&other) noexcept
+	/** @brief Transfer ownership and clear the source handle. */
+	Watchdog(Watchdog &&other) noexcept : handle_(std::exchange(other.handle_, nullptr))
 	{
-		if (this != &other) {
-			if (handle_)
-				ove_watchdog_destroy(handle_);
-			handle_ = other.handle_;
-			other.handle_ = nullptr;
-		}
-		return *this;
 	}
-#endif
 
 	/**
 	 * @brief Arms the watchdog and starts the countdown.
@@ -120,16 +85,20 @@ class Watchdog
 	 */
 	[[nodiscard]] Result<void> start() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_watchdog_start(handle_));
 	}
 
 	/**
-	 * @brief Disarms the watchdog, stopping the countdown.
+	 * @brief Attempt to disarm the watchdog while retaining the claim.
 	 * @return Empty `Result<void>` on success; `unexpected`
 	 *         @ref Error on failure.
 	 */
 	[[nodiscard]] Result<void> stop() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_watchdog_stop(handle_));
 	}
 
@@ -143,32 +112,32 @@ class Watchdog
 	 */
 	[[nodiscard]] Result<void> feed() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_watchdog_feed(handle_));
 	}
 
-	/**
-	 * @brief Returns `true` if the underlying kernel handle is non-null.
-	 * @return `true` when the watchdog was successfully initialised.
-	 */
-	bool valid() const
+	/** @brief True while this object owns the claim. */
+	[[nodiscard]] bool valid() const noexcept
 	{
 		return handle_ != nullptr;
 	}
 
 	/**
-	 * @brief Returns the raw oveRTOS watchdog handle.
-	 * @return The opaque `ove_watchdog_t` handle.
+	 * @brief Borrow the native handle, or nullptr after a move.
+	 * Never release it or use it after the owner releases the claim.
 	 */
-	ove_watchdog_t handle() const
+	[[nodiscard]] ove_watchdog_t handle() const noexcept
 	{
 		return handle_;
 	}
 
       private:
-	ove_watchdog_t handle_ = nullptr;
-#ifdef CONFIG_OVE_ZERO_HEAP
-	ove_watchdog_storage_t storage_ = {};
-#endif
+	explicit Watchdog(ove_watchdog_t handle) noexcept : handle_(handle)
+	{
+	}
+
+	ove_watchdog_t handle_;
 };
 
 } /* namespace ove */
