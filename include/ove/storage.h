@@ -146,9 +146,6 @@ typedef struct {
 } ove_stream_storage_t;
 typedef struct {
 	uint8_t _opaque;
-} ove_watchdog_storage_t;
-typedef struct {
-	uint8_t _opaque;
 } ove_file_storage_t;
 typedef struct {
 	uint8_t _opaque;
@@ -246,8 +243,6 @@ OVE_OPAQUE_(ove_workqueue_storage_t, OVE_SIZEOF_OVE_WORKQUEUE_STORAGE,
 	    OVE_ALIGNOF_OVE_WORKQUEUE_STORAGE);
 OVE_OPAQUE_(ove_work_storage_t, OVE_SIZEOF_OVE_WORK_STORAGE, OVE_ALIGNOF_OVE_WORK_STORAGE);
 OVE_OPAQUE_(ove_stream_storage_t, OVE_SIZEOF_OVE_STREAM_STORAGE, OVE_ALIGNOF_OVE_STREAM_STORAGE);
-OVE_OPAQUE_(ove_watchdog_storage_t, OVE_SIZEOF_OVE_WATCHDOG_STORAGE,
-	    OVE_ALIGNOF_OVE_WATCHDOG_STORAGE);
 OVE_OPAQUE_(ove_file_storage_t, OVE_SIZEOF_OVE_FILE_STORAGE, OVE_ALIGNOF_OVE_FILE_STORAGE);
 OVE_OPAQUE_(ove_dir_storage_t, OVE_SIZEOF_OVE_DIR_STORAGE, OVE_ALIGNOF_OVE_DIR_STORAGE);
 #if defined(CONFIG_OVE_INFER) && defined(OVE_SIZEOF_OVE_MODEL_STORAGE)
@@ -539,11 +534,6 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 	static ove_stream_storage_t name; \
 	static uint8_t name##_buffer[(buf_size) + 1]
 
-/**
- * @brief Declare a static watchdog storage variable named @p name.
- */
-#define OVE_WATCHDOG_DEFINE(name) static ove_watchdog_storage_t name
-
 #ifdef CONFIG_OVE_INFER
 /**
  * @brief Declare a static model storage variable named @p name.
@@ -801,19 +791,6 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 	static ove_stream_t name;                                                                  \
 	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                                        \
 	int _err = ove_stream_init(&name, &_##name##_storage, _##name##_buf, (buf_sz), (trigger)); \
-	OVE_DEFINE_STATIC_CTOR_END_(name)
-
-/**
- * @brief Declare and auto-initialise a static watchdog timer.
- *
- * @param name        Variable name for the resulting @c ove_watchdog_t handle.
- * @param timeout_ms  Watchdog timeout in milliseconds.
- */
-#define OVE_WATCHDOG_DEFINE_STATIC(name, timeout_ms)                           \
-	static ove_watchdog_storage_t _##name##_storage;                       \
-	static ove_watchdog_t name;                                            \
-	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                    \
-	int _err = ove_watchdog_init(&name, &_##name##_storage, (timeout_ms)); \
 	OVE_DEFINE_STATIC_CTOR_END_(name)
 
 #ifdef CONFIG_OVE_INFER

@@ -558,6 +558,10 @@ endif()
 
 # --- CTest registration ---
 enable_testing()
+add_executable(ove_test_watchdog_claim host/test_watchdog_claim.c ${OVE_SRC}/ove_watchdog.c)
+target_include_directories(ove_test_watchdog_claim PRIVATE
+    ${OVE_INCLUDE} ${OVE_ROOT}/backends/common ${CMAKE_CURRENT_SOURCE_DIR} ${POSIX_CORE_DIR}/include)
+add_test(NAME ove_watchdog_claim COMMAND ove_test_watchdog_claim)
 add_test(NAME ove_stub_tests COMMAND ove_test_stub)
 add_test(NAME ove_trace_ring COMMAND ove_test_trace_ring)
 add_test(NAME ove_trace_ring_preempt COMMAND ove_test_trace_ring_preempt)

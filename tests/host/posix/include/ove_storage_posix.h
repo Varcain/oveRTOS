@@ -214,8 +214,6 @@ struct ove_watchdog {
 	volatile uint64_t last_feed_us;
 };
 
-typedef struct ove_watchdog ove_watchdog_storage_t;
-
 /* ── Filesystem ───────────────────────────────────────────────────── */
 
 struct ove_file {

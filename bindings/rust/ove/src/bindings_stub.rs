@@ -172,7 +172,6 @@ pub const OVE_ALIGNOF_OVE_SEM_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_STREAM_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_THREAD_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_TIMER_STORAGE: u32 = 8;
-pub const OVE_ALIGNOF_OVE_WATCHDOG_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_WORKQUEUE_STORAGE: u32 = 8;
 pub const OVE_ALIGNOF_OVE_WORK_STORAGE: u32 = 8;
 pub const OVE_SIZEOF_OVE_CONDVAR_STORAGE: u32 = 64;
@@ -186,7 +185,6 @@ pub const OVE_SIZEOF_OVE_SEM_STORAGE: u32 = 48;
 pub const OVE_SIZEOF_OVE_STREAM_STORAGE: u32 = 200;
 pub const OVE_SIZEOF_OVE_THREAD_STORAGE: u32 = 128;
 pub const OVE_SIZEOF_OVE_TIMER_STORAGE: u32 = 144;
-pub const OVE_SIZEOF_OVE_WATCHDOG_STORAGE: u32 = 16;
 pub const OVE_SIZEOF_OVE_WORKQUEUE_STORAGE: u32 = 616;
 pub const OVE_SIZEOF_OVE_WORK_STORAGE: u32 = 32;
 pub const OVE_ALIGNOF_OVE_HTTP_CLIENT_STORAGE: u32 = 8;
@@ -860,20 +858,6 @@ const _: () = {
     ["Alignment of ove_stream_storage_t"][core::mem::align_of::<ove_stream_storage_t>() - 8usize];
     ["Offset of field: ove_stream_storage_t::_opaque"]
         [core::mem::offset_of!(ove_stream_storage_t, _opaque) - 0usize];
-};
-#[repr(C)]
-#[repr(align(8))]
-#[derive(Debug, Copy, Clone)]
-pub struct ove_watchdog_storage_t {
-    pub _opaque: [u8; 16usize],
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of ove_watchdog_storage_t"][core::mem::size_of::<ove_watchdog_storage_t>() - 16usize];
-    ["Alignment of ove_watchdog_storage_t"]
-        [core::mem::align_of::<ove_watchdog_storage_t>() - 8usize];
-    ["Offset of field: ove_watchdog_storage_t::_opaque"]
-        [core::mem::offset_of!(ove_watchdog_storage_t, _opaque) - 0usize];
 };
 #[repr(C)]
 #[repr(align(4))]
@@ -3066,18 +3050,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[doc = " @brief Release a live handle from @ref ove_watchdog_take exactly once.\n\n All copies become invalid. Release does not guarantee disarming the\n device or that the hardware can be configured again. To disarm, call\n @ref ove_watchdog_stop and check for success before releasing.\n\n @param[in] wdt Exclusive handle or NULL for no action."]
     pub fn ove_watchdog_release(wdt: ove_watchdog_t);
-}
-unsafe extern "C" {
-    #[doc = " @brief Initialise a watchdog timer using caller-provided static storage.\n\n Configures the watchdog with a timeout of @p timeout_ms milliseconds.\n Use @ref ove_watchdog_start to arm the watchdog. Reserve @p storage\n exclusively for this handle until @ref ove_watchdog_deinit returns.\n\n @param[out] wdt         Receives the initialised watchdog handle.\n @param[in]  storage     Pointer to statically-allocated watchdog storage.\n @param[in]  timeout_ms  Watchdog timeout period in milliseconds.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
-    pub fn ove_watchdog_init(
-        wdt: *mut ove_watchdog_t,
-        storage: *mut ove_watchdog_storage_t,
-        timeout_ms: u32,
-    ) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " @brief Deinitialise a statically-allocated watchdog timer.\n\n The caller may reuse the storage after return. The device may remain\n armed. To disarm it, call @ref ove_watchdog_stop and check for success\n before releasing the handle.\n\n @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_init.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
-    pub fn ove_watchdog_deinit(wdt: ove_watchdog_t);
 }
 unsafe extern "C" {
     #[doc = " @brief Start (arm) the watchdog timer.\n\n Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed\n at intervals shorter than the configured timeout, or the system will reset.\n A failed start can leave the watchdog armed.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]

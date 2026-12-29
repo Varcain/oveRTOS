@@ -10,6 +10,7 @@
 
 #ifdef CONFIG_OVE_WATCHDOG
 
+#include "ove_watchdog_internal.h"
 #include <stdatomic.h>
 
 static struct ove_watchdog watchdog0;
@@ -24,14 +25,13 @@ int ove_watchdog_take(ove_watchdog_t *wdt, ove_watchdog_id_t id, uint32_t timeou
 		return OVE_ERR_BUSY;
 	}
 
-	ove_watchdog_t handle = NULL;
-	int rc = ove_watchdog_init(&handle, &watchdog0, timeout_ms);
+	int rc = ove_backend_watchdog_setup(&watchdog0, timeout_ms);
 	if (rc != OVE_OK) {
 		atomic_flag_clear_explicit(&claimed, memory_order_release);
 		return rc;
 	}
 
-	*wdt = handle;
+	*wdt = &watchdog0;
 	return OVE_OK;
 }
 
@@ -41,7 +41,7 @@ void ove_watchdog_release(ove_watchdog_t wdt)
 		return;
 	}
 
-	ove_watchdog_deinit(wdt);
+	ove_backend_watchdog_cleanup(wdt);
 	atomic_flag_clear_explicit(&claimed, memory_order_release);
 }
 

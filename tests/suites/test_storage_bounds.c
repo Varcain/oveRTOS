@@ -74,7 +74,6 @@ CANARY_SLOT(ove_queue_storage_t, q);
 CANARY_SLOT(ove_timer_storage_t, tm);
 CANARY_SLOT(ove_eventgroup_storage_t, eg);
 CANARY_SLOT(ove_stream_storage_t, strm);
-CANARY_SLOT(ove_watchdog_storage_t, wd);
 
 /* Queue/stream backing buffers live outside the canary wrapper — they are
  * caller-provided memory that the backend is expected to write into. The
@@ -193,25 +192,6 @@ static void test_storage_stream(void **state)
 	assert_canaries("stream_deinit", s_strm.pre, s_strm.post);
 }
 
-static void test_storage_watchdog(void **state)
-{
-	(void)state;
-	reset_canaries(s_wd.pre, s_wd.post);
-	ove_watchdog_t w = NULL;
-	int rc = ove_watchdog_init(&w, &s_wd.storage, 5000);
-	/* Some stub backends don't support static storage for the watchdog;
-	 * those return NOT_SUPPORTED instead of OK. Canaries must still be
-	 * untouched in both cases. */
-	if (rc != OVE_OK && rc != OVE_ERR_NOT_SUPPORTED) {
-		fail_msg("unexpected watchdog_init rc=%d", rc);
-	}
-	assert_canaries("watchdog_init", s_wd.pre, s_wd.post);
-	if (rc == OVE_OK) {
-		ove_watchdog_deinit(w);
-		assert_canaries("watchdog_deinit", s_wd.pre, s_wd.post);
-	}
-}
-
 #endif /* CONFIG_OVE_ZERO_HEAP */
 
 /* ── Runner ─────────────────────────────────────────────────────────── */
@@ -227,7 +207,6 @@ int test_storage_bounds_run(void)
 		cmocka_unit_test(test_storage_event),	   cmocka_unit_test(test_storage_condvar),
 		cmocka_unit_test(test_storage_queue),	   cmocka_unit_test(test_storage_timer),
 		cmocka_unit_test(test_storage_eventgroup), cmocka_unit_test(test_storage_stream),
-		cmocka_unit_test(test_storage_watchdog),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 #endif

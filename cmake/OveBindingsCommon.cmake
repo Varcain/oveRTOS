@@ -181,7 +181,6 @@ S(ove_eventgroup_storage_t) A(ove_eventgroup_storage_t)\n\
 S(ove_workqueue_storage_t)  A(ove_workqueue_storage_t)\n\
 S(ove_work_storage_t)       A(ove_work_storage_t)\n\
 S(ove_stream_storage_t)     A(ove_stream_storage_t)\n\
-S(ove_watchdog_storage_t)   A(ove_watchdog_storage_t)\n\
 S(ove_file_storage_t)       A(ove_file_storage_t)\n\
 S(ove_dir_storage_t)        A(ove_dir_storage_t)\n"
     )

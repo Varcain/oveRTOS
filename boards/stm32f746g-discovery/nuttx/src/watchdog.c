@@ -19,6 +19,7 @@
 #include "ove_config.h"
 #include "ove/reset.h"
 #include "ove/watchdog.h"
+#include "ove_watchdog_internal.h"
 
 #define IWDG_BASE 0x40003000u
 #define IWDG_KR (*(volatile uint32_t *)(IWDG_BASE + 0x00u))
@@ -75,21 +76,16 @@ ove_reset_cause_t ove_reset_cause(void)
 
 /* ─── watchdog ───────────────────────────────────────────────────────── */
 
-int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint32_t timeout_ms)
+int ove_backend_watchdog_setup(struct ove_watchdog *w, uint32_t timeout_ms)
 {
-	if (wdt == NULL || storage == NULL || timeout_ms == 0)
-		return OVE_ERR_INVALID_PARAM;
-
-	struct ove_watchdog *w = (struct ove_watchdog *)storage;
 	w->timeout_ms = timeout_ms;
 	w->started = 0;
 	/* Latch the reset cause before the dog can add a reset of its own. */
 	(void)ove_reset_cause();
-	*wdt = w;
 	return OVE_OK;
 }
 
-void ove_watchdog_deinit(ove_watchdog_t wdt)
+void ove_backend_watchdog_cleanup(struct ove_watchdog *wdt)
 {
 	(void)wdt;
 }

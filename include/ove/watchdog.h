@@ -19,8 +19,6 @@
  *
  * Select a device explicitly with @ref ove_watchdog_take in either heap
  * mode. Serialize all access to the live handle, including release.
- * The legacy init API bypasses the claim and must not be mixed
- * with take on the same device.
  *
  * @note Requires @c CONFIG_OVE_WATCHDOG.
  * @{
@@ -31,7 +29,6 @@
 
 #include "ove/types.h"
 #include "ove_config.h"
-#include "ove/storage.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,34 +66,6 @@ OVE_NODISCARD int ove_watchdog_take(ove_watchdog_t *wdt, ove_watchdog_id_t id, u
  * @param[in] wdt Exclusive handle or NULL for no action.
  */
 void ove_watchdog_release(ove_watchdog_t wdt);
-
-/**
- * @brief Initialise a watchdog timer using caller-provided static storage.
- *
- * Configures the watchdog with a timeout of @p timeout_ms milliseconds.
- * Use @ref ove_watchdog_start to arm the watchdog. Reserve @p storage
- * exclusively for this handle until @ref ove_watchdog_deinit returns.
- *
- * @param[out] wdt         Receives the initialised watchdog handle.
- * @param[in]  storage     Pointer to statically-allocated watchdog storage.
- * @param[in]  timeout_ms  Watchdog timeout period in milliseconds.
- * @return OVE_OK on success, negative error code on failure.
- * @note Requires @c CONFIG_OVE_WATCHDOG.
- */
-OVE_NODISCARD int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage,
-				    uint32_t timeout_ms);
-
-/**
- * @brief Deinitialise a statically-allocated watchdog timer.
- *
- * The caller may reuse the storage after return. The device may remain
- * armed. To disarm it, call @ref ove_watchdog_stop and check for success
- * before releasing the handle.
- *
- * @param[in] wdt  Watchdog handle returned by @ref ove_watchdog_init.
- * @note Requires @c CONFIG_OVE_WATCHDOG.
- */
-void ove_watchdog_deinit(ove_watchdog_t wdt);
 
 /**
  * @brief Start (arm) the watchdog timer.
@@ -151,21 +120,6 @@ OVE_NODISCARD static inline int ove_watchdog_take(ove_watchdog_t *wdt, ove_watch
 static inline void ove_watchdog_release(ove_watchdog_t wdt)
 {
 	(void)wdt;
-}
-
-/* P0-3: _init/_deinit stubs so OVE_WATCHDOG_DEFINE_STATIC links cleanly
- * when CONFIG_OVE_WATCHDOG=n. */
-OVE_NODISCARD static inline int ove_watchdog_init(ove_watchdog_t *w, ove_watchdog_storage_t *s,
-						  uint32_t t)
-{
-	(void)w;
-	(void)s;
-	(void)t;
-	return OVE_ERR_NOT_SUPPORTED;
-}
-static inline void ove_watchdog_deinit(ove_watchdog_t w)
-{
-	(void)w;
 }
 
 OVE_NODISCARD static inline int ove_watchdog_start(ove_watchdog_t w)

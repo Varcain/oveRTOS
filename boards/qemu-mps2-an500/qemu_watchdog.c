@@ -18,6 +18,7 @@
 #include "ove_config.h"
 #include "ove/reset.h"
 #include "ove/watchdog.h"
+#include "ove_watchdog_internal.h"
 #include "board_desc.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -77,22 +78,17 @@ ove_reset_cause_t ove_reset_cause(void)
 	return OVE_RESET_UNKNOWN;
 }
 
-int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint32_t timeout_ms)
+int ove_backend_watchdog_setup(struct ove_watchdog *w, uint32_t timeout_ms)
 {
-	if (!wdt || !storage || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	struct ove_watchdog *w = (struct ove_watchdog *)storage;
 	w->timeout_ms = timeout_ms;
 	w->started = 0;
 #if defined(CONFIG_OVE_RTOS_NUTTX)
 	irq_attach(WDOG_NMI_IRQ, wdog_nmi, NULL);
 #endif
-	*wdt = w;
 	return OVE_OK;
 }
 
-void ove_watchdog_deinit(ove_watchdog_t wdt)
+void ove_backend_watchdog_cleanup(struct ove_watchdog *wdt)
 {
 	(void)ove_watchdog_stop(wdt);
 }

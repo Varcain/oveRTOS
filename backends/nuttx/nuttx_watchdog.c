@@ -7,19 +7,14 @@
  */
 
 #include "ove/watchdog.h"
+#include "ove_watchdog_internal.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <nuttx/timers/watchdog.h>
-/* ─── _init / _deinit ────────────────────────────────────────────────── */
 
-int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint32_t timeout_ms)
+int ove_backend_watchdog_setup(struct ove_watchdog *nw, uint32_t timeout_ms)
 {
-	if (wdt == NULL || storage == NULL || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	struct ove_watchdog *nw = (struct ove_watchdog *)storage;
 	nw->fd = open("/dev/watchdog0", O_RDONLY);
 	if (nw->fd < 0) {
 		return OVE_ERR_NOT_SUPPORTED;
@@ -37,11 +32,10 @@ int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
-	*wdt = nw;
 	return OVE_OK;
 }
 
-void ove_watchdog_deinit(ove_watchdog_t wdt)
+void ove_backend_watchdog_cleanup(struct ove_watchdog *wdt)
 {
 	if (wdt != NULL) {
 		close(wdt->fd);

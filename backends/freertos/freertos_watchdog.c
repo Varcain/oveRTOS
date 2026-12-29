@@ -6,11 +6,8 @@
  * This file is part of oveRTOS.
  */
 
-/* struct ove_watchdog is defined in ove_storage_freertos.h (pulled in via
- * ove/storage.h) so every consumer — C app, C++ binding, Rust/Zig storage
- * size probes — sees the same 20-byte layout this backend writes. */
 #include "ove/watchdog.h"
-#include "ove/storage.h"
+#include "ove_watchdog_internal.h"
 #include "FreeRTOS.h"
 static void compute_prescaler_reload(uint32_t timeout_ms, uint32_t *prescaler, uint32_t *reload)
 {
@@ -32,17 +29,10 @@ static void compute_prescaler_reload(uint32_t timeout_ms, uint32_t *prescaler, u
 	}
 }
 
-/* ─── _init / _deinit ────────────────────────────────────────────────── */
-
-int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint32_t timeout_ms)
+int ove_backend_watchdog_setup(struct ove_watchdog *fw, uint32_t timeout_ms)
 {
 	uint32_t prescaler, reload;
 
-	if (wdt == NULL || storage == NULL || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	struct ove_watchdog *fw = (struct ove_watchdog *)storage;
 	fw->timeout_ms = timeout_ms;
 	compute_prescaler_reload(timeout_ms, &prescaler, &reload);
 
@@ -51,11 +41,10 @@ int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint
 	fw->hiwdg.Init.Reload = reload;
 	fw->hiwdg.Init.Window = IWDG_WINDOW_DISABLE;
 
-	*wdt = fw;
 	return OVE_OK;
 }
 
-void ove_watchdog_deinit(ove_watchdog_t wdt)
+void ove_backend_watchdog_cleanup(struct ove_watchdog *wdt)
 {
 	(void)wdt;
 }

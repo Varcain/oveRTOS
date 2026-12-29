@@ -11,20 +11,16 @@
  */
 
 #include "ove/ove.h"
+#include "ove_watchdog_internal.h"
 
-int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint32_t timeout_ms)
+int ove_backend_watchdog_setup(struct ove_watchdog *w, uint32_t timeout_ms)
 {
-	if (!wdt || !storage) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	struct ove_watchdog *w = (struct ove_watchdog *)storage;
 	w->timeout_ms = timeout_ms;
 	w->started = 0;
-	*wdt = w;
 	return OVE_OK;
 }
 
-void ove_watchdog_deinit(ove_watchdog_t wdt)
+void ove_backend_watchdog_cleanup(struct ove_watchdog *wdt)
 {
 	(void)wdt;
 }

@@ -189,8 +189,6 @@ struct ove_watchdog {
 	int started;
 };
 
-typedef struct ove_watchdog ove_watchdog_storage_t;
-
 /* ── Filesystem ───────────────────────────────────────────────────── */
 
 struct ove_file {

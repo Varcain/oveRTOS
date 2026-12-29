@@ -7,6 +7,7 @@
  */
 
 #include "ove/watchdog.h"
+#include "ove_watchdog_internal.h"
 #include "ove/reset.h"
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/hwinfo.h>
@@ -52,23 +53,17 @@ ove_reset_cause_t ove_reset_cause(void)
 {
 	return g_reset_cause;
 }
-/* ─── _init / _deinit ────────────────────────────────────────────────── */
 
-int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint32_t timeout_ms)
+int ove_backend_watchdog_setup(struct ove_watchdog *zw, uint32_t timeout_ms)
 {
 	struct wdt_timeout_cfg cfg;
 	const struct device *dev;
-
-	if (wdt == NULL || storage == NULL || timeout_ms == 0) {
-		return OVE_ERR_INVALID_PARAM;
-	}
 
 	dev = DEVICE_DT_GET_OR_NULL(DT_ALIAS(watchdog0));
 	if (dev == NULL || !device_is_ready(dev)) {
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
-	struct ove_watchdog *zw = (struct ove_watchdog *)storage;
 	zw->dev = dev;
 	zw->timeout_ms = timeout_ms;
 	zw->started = 0;
@@ -83,11 +78,10 @@ int ove_watchdog_init(ove_watchdog_t *wdt, ove_watchdog_storage_t *storage, uint
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
-	*wdt = zw;
 	return OVE_OK;
 }
 
-void ove_watchdog_deinit(ove_watchdog_t wdt)
+void ove_backend_watchdog_cleanup(struct ove_watchdog *wdt)
 {
 	(void)wdt;
 }

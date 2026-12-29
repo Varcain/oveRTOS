@@ -239,13 +239,7 @@ struct ove_stream {
 typedef struct ove_stream ove_stream_storage_t;
 
 /* ── Watchdog ─────────────────────────────────────────────────────── */
-/*
- * The FreeRTOS watchdog backend is board-specific.  Consumers that embed
- * `ove_watchdog_storage_t` must see the exact same size/layout the backend
- * writes, so the real struct is defined here — not just in the backend .c.
- * A defining .c unit can still set OVE_WATCHDOG_DEFINED first to override
- * with a custom layout.
- */
+/* The common owner and board provider must agree on the device layout. */
 #ifndef OVE_WATCHDOG_DEFINED
 #if defined(STM32F746xx) || defined(STM32F745xx) || defined(STM32F756xx) || defined(STM32F7)
 #include "stm32f7xx_hal.h"
@@ -262,8 +256,6 @@ struct ove_watchdog {
 #define OVE_WATCHDOG_DEFINED
 #endif
 #endif
-
-typedef struct ove_watchdog ove_watchdog_storage_t;
 
 /* ── Filesystem ───────────────────────────────────────────────────── */
 #ifdef CONFIG_OVE_FS
