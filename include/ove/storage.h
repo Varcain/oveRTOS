@@ -594,7 +594,7 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
  * initialises the handle before @c main().  No runtime init boilerplate is
  * needed.
  *
- * The constructor calls the corresponding @c _init() function with static
+ * The constructor initialises the handle with static
  * storage in both heap and zero-heap modes — the macros perform a true
  * static allocation regardless of build configuration.
  *
@@ -608,8 +608,9 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 
 /** @cond INTERNAL */
 /* Helper: constructor preamble */
-#define OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                                 \
-	__attribute__((used)) static void __attribute__((constructor)) _##name##_ctor(void) \
+#define OVE_DEFINE_STATIC_CTOR_BEGIN_(name) OVE_STATIC_CTOR_(name, constructor)
+#define OVE_STATIC_CTOR_(name, attr)                                                 \
+	__attribute__((used)) static void __attribute__((attr)) _##name##_ctor(void) \
 	{
 #define OVE_DEFINE_STATIC_CTOR_END_(name)       \
 	(void)_err;                             \
@@ -751,6 +752,9 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 /**
  * @brief Declare and auto-initialise a static work queue.
  *
+ * Constructor priority 65534 starts the queue before the default-priority
+ * constructors that bind its work items.
+ *
  * @param name      Variable name for the resulting @c ove_workqueue_t handle.
  * @param stack_sz  Stack size in bytes for the work queue thread.
  * @param wq_name   Human-readable work queue name string.
@@ -760,7 +764,7 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 	static ove_workqueue_storage_t _##name##_storage;                                       \
 	OVE_THREAD_STACK_DEFINE_(_##name##_stack, (stack_sz));                                  \
 	static ove_workqueue_t name;                                                            \
-	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                                     \
+	OVE_STATIC_CTOR_(name, constructor(65534))                                              \
 	int _err = ove_workqueue_init(&name, &_##name##_storage, (wq_name), (prio), (stack_sz), \
 				      _##name##_stack);                                         \
 	OVE_DEFINE_STATIC_CTOR_END_(name)
@@ -769,13 +773,14 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
  * @brief Declare and auto-initialise a static work item.
  *
  * @param name     Variable name for the resulting @c ove_work_t handle.
+ * @param queue    Queue initialised by @ref OVE_WORKQUEUE_DEFINE_STATIC.
  * @param handler  Work handler function invoked when the item is executed.
  */
-#define OVE_WORK_DEFINE_STATIC(name, handler)                                  \
-	static ove_work_storage_t _##name##_storage;                           \
-	static ove_work_t name;                                                \
-	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                    \
-	int _err = ove_work_init_static(&name, &_##name##_storage, (handler)); \
+#define OVE_WORK_DEFINE_STATIC(name, queue, handler)                                    \
+	static ove_work_storage_t _##name##_storage;                                    \
+	static ove_work_t name;                                                         \
+	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                             \
+	int _err = ove_work_bind_static(&name, &_##name##_storage, (queue), (handler)); \
 	OVE_DEFINE_STATIC_CTOR_END_(name)
 
 /**

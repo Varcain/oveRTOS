@@ -242,15 +242,20 @@ static void noop_work_handler(ove_work_t work)
 	(void)work;
 }
 
-static void test_work_init_static_no_alloc(void **state)
+static void test_work_bind_static_no_alloc(void **state)
 {
 	(void)state;
 	OVE_TEST_STORAGE(ove_work_storage_t, storage);
 	ove_work_t w = NULL;
 	int rc;
-	TRACE_INIT(rc, ove_work_init_static(&w, &storage, noop_work_handler));
+	OVE_TEST_STORAGE(ove_workqueue_storage_t, queue_storage);
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_workqueue_init(&wq, &queue_storage, "bind", OVE_PRIO_NORMAL,
+					      OVE_THREAD_STACK_SIZEOF_(s_wq_stack), s_wq_stack));
+	TRACE_INIT(rc, ove_work_bind_static(&w, &storage, wq, noop_work_handler));
 	assert_non_null(w);
 	ove_work_deinit(w);
+	ove_workqueue_deinit(wq);
 }
 
 /* ── Thread ─────────────────────────────────────────────────────────── */
@@ -327,7 +332,7 @@ int test_init_no_alloc_run(void)
 		cmocka_unit_test(test_stream_init_no_alloc),
 		cmocka_unit_test(test_timer_init_no_alloc),
 		cmocka_unit_test(test_workqueue_init_no_alloc),
-		cmocka_unit_test(test_work_init_static_no_alloc),
+		cmocka_unit_test(test_work_bind_static_no_alloc),
 		cmocka_unit_test(test_thread_init_no_alloc),
 		cmocka_unit_test(test_watchdog_take_no_alloc),
 	};

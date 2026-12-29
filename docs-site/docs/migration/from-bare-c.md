@@ -126,10 +126,21 @@ In oveRTOS, ISRs should do the bare minimum and hand off to a thread:
 static void button_isr(unsigned int port, unsigned int pin, void *_) {
     ove_event_signal_from_isr(button_evt);
 }
+```
 
-/* Option B: post to a work queue (a workqueue handle is required) */
+```c
+/* Option B posts a bound work item. */
+static void handle_button(ove_work_t work) {
+    (void)work;
+    update_state_machine();
+    redraw_screen();
+}
+
+OVE_WORKQUEUE_DEFINE_STATIC(my_wq, 2048, "button", OVE_PRIO_NORMAL);
+OVE_WORK_DEFINE_STATIC(button_work, my_wq, handle_button);
+
 static void button_isr(unsigned int port, unsigned int pin, void *_) {
-    if (ove_work_submit_from_isr(my_wq, button_work) != OVE_OK) {
+    if (ove_work_schedule_from_isr(button_work) != OVE_OK) {
         /* OVE_ERR_BUSY: already queued; OVE_ERR_QUEUE_FULL: no room */
     }
 }

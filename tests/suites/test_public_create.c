@@ -91,6 +91,8 @@ static int pub_thread_teardown(void **state)
 
 static struct {
 	ove_workqueue_t wq;
+	ove_work_t work;
+	bool heap_work;
 	int sem_created;
 	int wq_created;
 } s_wq_fx;
@@ -98,6 +100,8 @@ static struct {
 static int pub_wq_setup(void **state)
 {
 	(void)state;
+	s_wq_fx.work = NULL;
+	s_wq_fx.heap_work = false;
 	s_wq_fx.sem_created = 0;
 	s_wq_fx.wq_created = 0;
 	return 0;
@@ -106,6 +110,10 @@ static int pub_wq_setup(void **state)
 static int pub_wq_teardown(void **state)
 {
 	(void)state;
+	if (s_wq_fx.heap_work)
+		ove_work_free(s_wq_fx.work);
+	else
+		ove_work_deinit(s_wq_fx.work);
 	if (s_wq_fx.wq_created)
 		ove_workqueue_destroy(s_wq_fx.wq);
 	if (s_wq_fx.sem_created)
@@ -283,25 +291,28 @@ static void test_public_create_workqueue(void **state)
 
 	static ove_work_storage_t work_storage;
 	ove_work_t w = NULL;
-	assert_int_equal(ove_work_init_static(&w, &work_storage, work_handler_signal), OVE_OK);
+	assert_int_equal(ove_work_bind_static(&w, &work_storage, wq, work_handler_signal), OVE_OK);
+	s_wq_fx.work = w;
 	assert_non_null(w);
 
-	assert_int_equal(ove_work_submit(wq, w), OVE_OK);
+	assert_int_equal(ove_work_schedule(w), OVE_OK);
 	assert_int_equal(ove_sem_take(s_work_done_sem, OVE_MS(1000)), OVE_OK);
 	assert_int_equal(s_work_ran, 1);
-	ove_work_deinit(w);
-	/* workqueue + sem reclaimed by pub_wq_teardown (success and failure). */
+	/* Item, workqueue and sem reclaimed by pub_wq_teardown (success and failure). */
 }
 
-/* ove_work_init self-allocates the work item from the heap. */
+/* ove_work_bind allocates the work item from the heap. */
 static void test_public_create_work(void **state)
 {
 	(void)state;
 	ove_work_t w = NULL;
-	int rc = ove_work_init(&w, work_handler_signal);
+	OVE_TEST_ASSERT_OK(ove_workqueue_create(&s_wq_fx.wq, "pub_work", OVE_PRIO_NORMAL, 4096));
+	s_wq_fx.wq_created = 1;
+	int rc = ove_work_bind(&w, s_wq_fx.wq, work_handler_signal);
 	assert_int_equal(rc, OVE_OK);
+	s_wq_fx.work = w;
+	s_wq_fx.heap_work = true;
 	assert_non_null(w);
-	ove_work_free(w);
 }
 
 #endif /* !CONFIG_OVE_ZERO_HEAP */
@@ -388,7 +399,8 @@ int test_public_create_run(void)
 						pub_thread_teardown),
 		cmocka_unit_test_setup_teardown(test_public_create_workqueue, pub_wq_setup,
 						pub_wq_teardown),
-		cmocka_unit_test(test_public_create_work),
+		cmocka_unit_test_setup_teardown(test_public_create_work, pub_wq_setup,
+						pub_wq_teardown),
 #endif
 #if defined(CONFIG_OVE_ZERO_HEAP) && defined(CONFIG_OVE_RTOS_ZEPHYR)
 		cmocka_unit_test(test_public_create_no_kernel_heap),

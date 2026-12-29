@@ -46,14 +46,14 @@ static void wq_submit_setup(void *ctx)
 	bench_check(ove_sem_init(&work_sem, &work_sem_storage, 0, 1));
 	bench_check(ove_workqueue_init(&bench_wq, &bench_wq_storage, "bench_wq", OVE_PRIO_NORMAL,
 				       OVE_THREAD_STACK_SIZEOF_(bench_wq_stack), bench_wq_stack));
-	bench_check(ove_work_init_static(&bench_work, &bench_work_storage, work_handler));
+	bench_check(ove_work_bind_static(&bench_work, &bench_work_storage, bench_wq, work_handler));
 }
 
 static void wq_submit_run(void *ctx)
 {
 	(void)ctx;
 	work_executed = 0;
-	bench_check(ove_work_submit(bench_wq, bench_work));
+	bench_check(ove_work_schedule(bench_work));
 	bench_check(ove_sem_take(work_sem, OVE_MS(1000)));
 }
 

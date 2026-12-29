@@ -96,16 +96,18 @@ All 32 bits are usable on Zephyr; `ove_eventgroup_valid_mask()` exposes that mas
 
 ## Workqueues
 
-Each work item is submitted to a specific workqueue; oveRTOS does not expose a global "system workqueue". Create your own with `ove_workqueue_create` (heap) or `OVE_WORKQUEUE_DEFINE_STATIC`.
+Create a queue with `ove_workqueue_create` (heap) or `OVE_WORKQUEUE_DEFINE_STATIC`.
+Bind each item to its queue at creation. Release all items before the queue.
+To switch queues, close and recreate the item.
 
 | Zephyr | oveRTOS |
 |---|---|
-| `K_WORK_DEFINE(w, handler)` | `OVE_WORK_DEFINE_STATIC(w, handler)` |
-| `k_work_init(&w, handler)` | `ove_work_init(&w, handler)` (heap) or `ove_work_init_static(&w, &storage, handler)`; pair static init with `ove_work_deinit()` |
-| `k_work_submit_to_queue(&q, &w)` | `ove_work_submit(wq, w)` from a thread; from an interrupt `ove_work_submit_from_isr(wq, w)` (unlike Zephyr's, `ove_work_submit` is not interrupt-safe on every engine) |
-| `k_work_submit(&w)` (system queue) | not exposed — submit to a workqueue you've created |
+| `K_WORK_DEFINE(w, handler)` | `OVE_WORK_DEFINE_STATIC(w, wq, handler)` |
+| `k_work_init(&w, handler)` | `ove_work_bind(&w, wq, handler)` (heap, release with `ove_work_free(w)`) or `ove_work_bind_static(&w, &storage, wq, handler)` (release with `ove_work_deinit(w)`) |
+| `k_work_submit_to_queue(&q, &w)` | `ove_work_schedule(w)` from a thread or `ove_work_schedule_from_isr(w)` from an interrupt |
+| `k_work_submit(&w)` (system queue) | `ove_work_schedule(w)` uses the bound queue. oveRTOS has no global system queue. |
 
-Delayable work (`k_work_delayable`) is not a separate type — use `ove_work_submit_delayed(wq, w, delay_ms)`.
+Delayable work (`k_work_delayable`) is not a separate type — use `ove_work_schedule_delayed(w, delay_ms)`.
 
 ## Stack-based memory (slabs, pools)
 

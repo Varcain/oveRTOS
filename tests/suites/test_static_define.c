@@ -24,9 +24,12 @@ static void dummy_timer_cb(ove_timer_t timer, void *user_data)
 	(void)user_data;
 }
 
+static volatile int s_sd_ran;
+
 static void dummy_work_handler(ove_work_t work)
 {
 	(void)work;
+	TEST_FLAG_SET(s_sd_ran, 1);
 }
 
 static void dummy_thread_entry(void *arg)
@@ -46,7 +49,10 @@ OVE_EVENTGROUP_DEFINE_STATIC(s_sd_eg);
 OVE_QUEUE_DEFINE_STATIC(s_sd_queue, sizeof(int), 4);
 OVE_STREAM_DEFINE_STATIC(s_sd_stream, 64, 1);
 OVE_TIMER_DEFINE_STATIC(s_sd_timer, dummy_timer_cb, NULL, 1000, 1);
-OVE_WORK_DEFINE_STATIC(s_sd_work, dummy_work_handler);
+/* Exercise constructor priority independently of declaration order. */
+static ove_workqueue_t s_sd_wq;
+OVE_WORK_DEFINE_STATIC(s_sd_work, s_sd_wq, dummy_work_handler);
+OVE_WORKQUEUE_DEFINE_STATIC(s_sd_wq, 2048, "static_wq", OVE_PRIO_NORMAL);
 OVE_THREAD_DEFINE(s_manual_thread_storage, 1024);
 static ove_thread_t s_manual_thread;
 
@@ -123,6 +129,13 @@ static void test_static_define_work(void **state)
 {
 	(void)state;
 	assert_non_null(s_sd_work);
+	assert_int_equal(ove_workqueue_deinit_checked(s_sd_wq), OVE_ERR_BUSY);
+	int result = ove_work_schedule(s_sd_work);
+	bool ran = wait_for_flag(&s_sd_ran, 1, 500);
+	OVE_TEST_ASSERT_OK(ove_work_deinit_checked(s_sd_work));
+	OVE_TEST_ASSERT_OK(ove_workqueue_deinit_checked(s_sd_wq));
+	OVE_TEST_ASSERT_OK(result);
+	assert_true(ran);
 }
 
 static void test_manual_thread_init_companion(void **state)

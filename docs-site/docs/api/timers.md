@@ -9,7 +9,7 @@ oveRTOS provides two complementary primitives for time-based and deferred execut
 | **Timer** | Periodic or one-shot callbacks at a fixed interval | RTOS timer service (backend-specific) |
 | **WorkQueue** | Deferring heavier work off a latency-sensitive thread | Dedicated worker thread per queue |
 
-Use a Timer when you need regular time-driven callbacks (polling, statistics, heartbeats). Use a WorkQueue when you need to run heavier work that a latency-sensitive thread should not do itself. `ove_work_submit` is not ISR-safe on FreeRTOS or NuttX: from an interrupt, use `ove_work_submit_from_isr`.
+Use a Timer when you need regular time-driven callbacks (polling, statistics, heartbeats). Use a WorkQueue when you need to run heavier work that a latency-sensitive thread should not do itself. From an interrupt, use `ove_work_schedule_from_isr` because `ove_work_schedule` requires thread context on FreeRTOS and NuttX.
 
 Both follow the standard oveRTOS allocation pattern: `_init` / `_deinit` work in zero-heap mode with caller-supplied storage, while `_create` / `_destroy` are heap-only. The matching `OVE_*_DEFINE_STATIC` macros in `ove/storage.h` combine declaration and init at file scope.
 
@@ -265,12 +265,15 @@ stateDiagram-v2
 | `ove_work_cancel` | `int (ove_work_t work)` | Synchronously remove a pending item, or wait for a running handler. Returns `OVE_ERR_INVAL` if the handler already began or the item was idle. |
 | `ove_work_is_pending` | `bool (ove_work_t work)` | `true` while the item is queued or its delay runs (the PENDING state above), `false` once the handler starts — when a submit still returns `OVE_ERR_BUSY` — or for NULL. A snapshot; any context. |
 
-Handler signature: `typedef void (*ove_work_fn)(ove_work_t work)`. The handler runs on the queue's own thread, one item at a time. The handle it receives is the item's storage (`ove_work_init_static()` writes `storage` itself as the handle), so embed the storage in your own struct and recover the struct from the handle with `container_of` to attach per-item context.
+Handler signature: `typedef void (*ove_work_fn)(ove_work_t work)`. The handler runs on the queue's own thread, one item at a time. The handle it receives is the item's storage (`ove_work_bind_static()` writes `storage` itself as the handle), so embed the storage in your own struct and recover the struct from the handle with `container_of` to attach per-item context.
 
 Static-storage macros (in `ove/storage.h`):
 
 - `OVE_WORKQUEUE_DEFINE_STATIC(name, stack_sz, wq_name, prio)`
-- `OVE_WORK_DEFINE_STATIC(name, handler)`
+- `OVE_WORK_DEFINE_STATIC(name, queue, handler)`
+
+Queue constructors run at priority 65534, before item constructors at the
+default priority. Use a queue declared with `OVE_WORKQUEUE_DEFINE_STATIC`.
 
 Serialize cancellation with submissions and cleanup of the same item.
 Exclude binding and other queue operations during shutdown. Stop submissions
@@ -279,8 +282,8 @@ returns `OVE_ERR_BUSY` while any item remains bound, even if it was never
 scheduled or was cancelled. A false pending snapshot gives no guarantee
 that the handler or native worker has finished.
 
-During migration, `ove_work_init`, `ove_work_init_static` and
-`OVE_WORK_DEFINE_STATIC` still create unbound items. For these legacy items
+During migration, `ove_work_init` and `ove_work_init_static` still create
+unbound items. For these legacy items
 the caller must enforce item-first cleanup. Scheduling an unbound item or
 passing a different queue to a legacy submit call for a bound item returns
 `OVE_ERR_INVALID_PARAM`.
@@ -310,24 +313,24 @@ static void save_handler(ove_work_t work)
     (void)work;
     do_blocking_save();
 }
-OVE_WORK_DEFINE_STATIC(g_save_work, save_handler);
+OVE_WORK_DEFINE_STATIC(g_save_work, g_io_wq, save_handler);
 
 /* DMA RX complete ISR: the interrupt-safe submit never waits. */
 void DMA1_Stream0_IRQHandler(void)
 {
-    if (ove_work_submit_from_isr(g_io_wq, g_save_work) != OVE_OK) {
+    if (ove_work_schedule_from_isr(g_save_work) != OVE_OK) {
         /* OVE_ERR_BUSY: a save is already queued or running;
          * OVE_ERR_QUEUE_FULL: no room, try on the next interrupt */
     }
 }
 ```
 
-For periodic deferred work, let a periodic timer submit the item. A handler
-cannot resubmit its own item while it runs, but the timer callback runs
-outside it:
+For periodic deferred work, add this timer to the same file. It shares
+`g_io_wq` with the save handler. On NuttX, use `ove_work_schedule_from_isr`
+to avoid waiting for space in a full queue. On FreeRTOS, the timer service
+runs in thread context and `ove_work_schedule` already uses a zero wait.
 
 ```c
-extern ove_workqueue_t g_io_wq;            /* the queue from the example above */
 void do_background_housekeeping(void);     /* your code */
 
 static void housekeeping_handler(ove_work_t work)
@@ -335,24 +338,27 @@ static void housekeeping_handler(ove_work_t work)
     (void)work;
     do_background_housekeeping();
 }
-OVE_WORK_DEFINE_STATIC(g_housekeeping_work, housekeeping_handler);
+OVE_WORK_DEFINE_STATIC(g_housekeeping_work, g_io_wq, housekeeping_handler);
 
 static void housekeeping_tick(ove_timer_t t, void *user_data)
 {
     (void)t;
     (void)user_data;
-    if (ove_work_submit(g_io_wq, g_housekeeping_work) != OVE_OK) {
-        /* OVE_ERR_BUSY: the last run has not finished; skip this period */
+#ifdef CONFIG_OVE_RTOS_NUTTX
+    int rc = ove_work_schedule_from_isr(g_housekeeping_work);
+#else
+    int rc = ove_work_schedule(g_housekeeping_work);
+#endif
+    if (rc != OVE_OK) {
+        /* Skip this period if the item is busy or the queue is full. */
     }
 }
 
+OVE_TIMER_DEFINE_STATIC(tick, housekeeping_tick, NULL, 500 /* ms */, 0 /* periodic */);
+
 int housekeeping_start(void)
 {
-    static ove_timer_t tick;
-    int rc = ove_timer_create(&tick, housekeeping_tick, NULL, 500 /* ms */, 0 /* periodic */);
-    if (rc == OVE_OK)
-        rc = ove_timer_start(tick);
-    return rc;
+    return ove_timer_start(tick);
 }
 ```
 

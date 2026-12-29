@@ -95,8 +95,9 @@ static void test_wq_refuses_worker_close(void **state)
 	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&s_close_queue, &s_wq_storage, "close_wq",
 						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
 	ove_work_t work = NULL;
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&work, &s_work_storage, close_from_worker));
-	OVE_TEST_ASSERT_OK(ove_work_submit(s_close_queue, work));
+	OVE_TEST_ASSERT_OK(
+		ove_work_bind_static(&work, &s_work_storage, s_close_queue, close_from_worker));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(work));
 	bool ran = wait_for_flag(&s_work_called, 1, 500);
 	ove_work_deinit(work);
 	OVE_TEST_ASSERT_OK(close_queue_checked());
@@ -187,7 +188,7 @@ static void test_wq_wrong_queue(void **state)
 	assert_int_equal(ove_work_submit_from_isr(other, work), OVE_ERR_INVALID_PARAM);
 	assert_int_equal(ove_work_submit_delayed(other, work, 1), OVE_ERR_INVALID_PARAM);
 	ove_workqueue_destroy(other);
-	OVE_TEST_ASSERT_OK(ove_work_schedule_from_isr(work));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(work));
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 	ove_work_free(work);
 	ove_workqueue_destroy(owner);
@@ -233,10 +234,10 @@ static void test_wq_uses_supplied_stack_bounds(void **state)
 	ove_workqueue_t wq = NULL;
 	uint8_t *guard = s_wq_stack + HALF_MIN_STACK_SIZE;
 	memset(guard, 0x5c, HALF_MIN_STACK_SIZE);
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&work, &s_work_storage, delayed_handler));
 	OVE_TEST_ASSERT_OK(ove_workqueue_init(&wq, &s_wq_storage, "wqguard", OVE_PRIO_NORMAL,
 					      HALF_MIN_STACK_SIZE, s_wq_stack));
-	int rc = ove_work_submit(wq, work);
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&work, &s_work_storage, wq, delayed_handler));
+	int rc = ove_work_schedule(work);
 	int ran = rc == OVE_OK && wait_for_flag(&s_work_called, 1, 500);
 	ove_work_deinit(work);
 	ove_workqueue_deinit(wq);
@@ -268,27 +269,35 @@ static void test_wq_rejects_invalid_stack(void **state)
 static void test_wq_init_free_work(void **state)
 {
 	(void)state;
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "idle", OVE_PRIO_NORMAL,
+						     2048, s_wq_stack));
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, work_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, work_handler));
 #endif
 	assert_non_null(w);
 	ove_test_work_destroy(w);
+	ove_test_workqueue_destroy(wq);
 }
 
-/* Contract the bindings rely on: the handle produced by ove_work_init_static
+/* Contract the bindings rely on: the handle produced by ove_work_bind_static
  * IS the caller's storage, so a binding can recover per-item context from the
  * handle its trampoline receives (e.g. by embedding the storage first in a
  * larger struct). */
 static void test_wq_init_static_handle_is_storage(void **state)
 {
 	(void)state;
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "idle", OVE_PRIO_NORMAL,
+						     2048, s_wq_stack));
 	ove_work_t w = NULL;
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, work_handler));
 	assert_ptr_equal(w, (ove_work_t)&s_work_storage);
 	ove_work_deinit(w);
+	ove_test_workqueue_destroy(wq);
 }
 
 static void test_wq_submit_handler_called(void **state)
@@ -297,16 +306,17 @@ static void test_wq_submit_handler_called(void **state)
 	s_work_called = 0;
 
 	ove_workqueue_t wq = NULL;
-	ove_test_workqueue_create(&wq, &s_wq_storage, "sub_wq", OVE_PRIO_NORMAL, 2048, s_wq_stack);
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "sub_wq", OVE_PRIO_NORMAL,
+						     2048, s_wq_stack));
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, work_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, work_handler));
 #endif
 
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, w));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(w));
 
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 
@@ -320,18 +330,18 @@ static void test_wq_submit_multiple(void **state)
 	atomic_store(&s_work_count, 0);
 
 	ove_workqueue_t wq = NULL;
-	ove_test_workqueue_create(&wq, &s_wq_storage, "multi_wq", OVE_PRIO_NORMAL, 2048,
-				  s_wq_stack);
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "multi_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
 
 	ove_work_t works[3];
 	for (int i = 0; i < 3; i++) {
 #ifdef CONFIG_OVE_ZERO_HEAP
 		OVE_TEST_ASSERT_OK(
-			ove_work_init_static(&works[i], &s_work_storages[i], counting_handler));
+			ove_work_bind_static(&works[i], &s_work_storages[i], wq, counting_handler));
 #else
-		OVE_TEST_ASSERT_OK(ove_work_init(&works[i], counting_handler));
+		OVE_TEST_ASSERT_OK(ove_work_bind(&works[i], wq, counting_handler));
 #endif
-		OVE_TEST_ASSERT_OK(ove_work_submit(wq, works[i]));
+		OVE_TEST_ASSERT_OK(ove_work_schedule(works[i]));
 	}
 
 	/* Poll the atomic counter via deadline loop (wait_for_flag only takes
@@ -358,17 +368,17 @@ static void test_wq_submit_delayed(void **state)
 	s_work_called = 0;
 
 	ove_workqueue_t wq = NULL;
-	ove_test_workqueue_create(&wq, &s_wq_storage, "delay_wq", OVE_PRIO_NORMAL, 2048,
-				  s_wq_stack);
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "delay_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, delayed_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, delayed_handler));
 #endif
 
-	OVE_TEST_ASSERT_OK(ove_work_submit_delayed(wq, w, 50));
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(w, 50));
 
 	/* Should not have fired yet — check well before the 50 ms delay */
 	test_msleep(10);
@@ -386,20 +396,20 @@ static void test_wq_cancel_work(void **state)
 	s_work_called = 0;
 
 	ove_workqueue_t wq = NULL;
-	ove_test_workqueue_create(&wq, &s_wq_storage, "cancel_wq", OVE_PRIO_NORMAL, 2048,
-				  s_wq_stack);
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "cancel_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, delayed_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, delayed_handler));
 #endif
 
 	/* Cancel immediately — well before the 200 ms delay could fire — so the
 	 * outcome is unambiguous: cancel must synchronously drain the submission
 	 * and the handler must never run. */
-	OVE_TEST_ASSERT_OK(ove_work_submit_delayed(wq, w, 200));
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(w, 200));
 	OVE_TEST_ASSERT_OK(ove_work_cancel(w));
 
 	/* Wait past the original delay window; a cancelled item never fires. */
@@ -413,11 +423,14 @@ static void test_wq_cancel_work(void **state)
 static void test_wq_cancel_not_pending(void **state)
 {
 	(void)state;
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "idle", OVE_PRIO_NORMAL,
+						     2048, s_wq_stack));
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, delayed_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, delayed_handler));
 #endif
 
 	/* Never submitted -> not pending -> OVE_ERR_INVAL (ove/workqueue.h). */
@@ -425,20 +438,21 @@ static void test_wq_cancel_not_pending(void **state)
 	assert_int_equal(rc, OVE_ERR_INVAL);
 
 	ove_test_work_destroy(w);
+	ove_test_workqueue_destroy(wq);
 }
 
 static void test_wq_resubmit_after_cancel(void **state)
 {
 	(void)state;
 	ove_workqueue_t wq = NULL;
-	ove_test_workqueue_create(&wq, &s_wq_storage, "resub_wq", OVE_PRIO_NORMAL, 2048,
-				  s_wq_stack);
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "resub_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, counting_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, counting_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, counting_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, counting_handler));
 #endif
 
 	/* Cancel the work, then submit it: the work MUST run.  NuttX sets a
@@ -447,7 +461,7 @@ static void test_wq_resubmit_after_cancel(void **state)
 	 * dropped — this regresses that. */
 	atomic_store(&s_work_count, 0);
 	(void)ove_work_cancel(w);
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, w));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(w));
 
 	for (int i = 0; i < 200 && atomic_load(&s_work_count) == 0; i++)
 		test_msleep(1);
@@ -466,12 +480,12 @@ static void test_wq_rejects_duplicate_submission(void **state)
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, delayed_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, delayed_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, delayed_handler));
 #endif
-	OVE_TEST_ASSERT_OK(ove_work_submit_delayed(wq, w, 200));
-	assert_int_equal(ove_work_submit(wq, w), OVE_ERR_BUSY);
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(w, 200));
+	assert_int_equal(ove_work_schedule(w), OVE_ERR_BUSY);
 	OVE_TEST_ASSERT_OK(ove_work_cancel(w));
 	ove_test_work_destroy(w);
 	ove_test_workqueue_destroy(wq);
@@ -486,11 +500,11 @@ static void test_wq_cancel_waits_for_running_handler(void **state)
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, running_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, running_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, running_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, running_handler));
 #endif
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, w));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(w));
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 	assert_int_equal(ove_work_cancel(w), OVE_ERR_INVAL);
 	assert_int_equal(__atomic_load_n(&s_work_finished, __ATOMIC_ACQUIRE), 1);
@@ -500,7 +514,7 @@ static void test_wq_cancel_waits_for_running_handler(void **state)
 
 /* A submit refused because the item is already pending must not change it:
  * on NuttX it used to overwrite the item's delay, so a delayed item queued
- * behind a busy worker ran at once after an ove_work_submit() that returned
+ * behind a busy worker ran at once after an immediate submission that returned
  * OVE_ERR_BUSY.  The delay counts from the submit on FreeRTOS and Zephyr and
  * from the worker taking the item on NuttX and the host; either way it has
  * passed by the time the item runs. */
@@ -513,20 +527,21 @@ static void test_wq_busy_resubmit_keeps_delay(void **state)
 	ove_work_t blocker = NULL;
 	ove_work_t x = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&blocker, &s_work_storages[0], running_handler));
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&x, &s_work_storages[1], timestamp_handler));
+	OVE_TEST_ASSERT_OK(
+		ove_work_bind_static(&blocker, &s_work_storages[0], wq, running_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&x, &s_work_storages[1], wq, timestamp_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&blocker, running_handler));
-	OVE_TEST_ASSERT_OK(ove_work_init(&x, timestamp_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&blocker, wq, running_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&x, wq, timestamp_handler));
 #endif
 	/* The worker is busy for ~50 ms, so x waits in the queue. */
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, blocker));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(blocker));
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 
 	uint64_t submit_us = 0;
 	(void)ove_time_get_us(&submit_us);
-	OVE_TEST_ASSERT_OK(ove_work_submit_delayed(wq, x, 300));
-	assert_int_equal(ove_work_submit(wq, x), OVE_ERR_BUSY);
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(x, 300));
+	assert_int_equal(ove_work_schedule(x), OVE_ERR_BUSY);
 
 	assert_true(wait_for_flag(&s_work_finished, 1, 1000)); /* the blocker */
 	TEST_FLAG_SET(s_work_finished, 0);
@@ -539,11 +554,10 @@ static void test_wq_busy_resubmit_keeps_delay(void **state)
 	ove_test_workqueue_destroy(wq);
 }
 
-/* Submitting from an interrupt: on FreeRTOS ove_work_submit asserted there,
+/* Submitting from an interrupt: on FreeRTOS thread submission asserted there,
  * on NuttX it could block the interrupted task.  The item runs on the
  * queue's thread; while it is still queued, a second submit is refused. */
 struct isr_submit {
-	ove_workqueue_t wq;
 	ove_work_t work;
 	int rc1;
 	int rc2;
@@ -552,8 +566,8 @@ struct isr_submit {
 static void isr_submit_twice(void *arg)
 {
 	struct isr_submit *s = arg;
-	s->rc1 = ove_work_submit_from_isr(s->wq, s->work);
-	s->rc2 = ove_work_submit_from_isr(s->wq, s->work);
+	s->rc1 = ove_work_schedule_from_isr(s->work);
+	s->rc2 = ove_work_schedule_from_isr(s->work);
 }
 
 static void test_wq_submit_from_isr(void **state)
@@ -564,11 +578,11 @@ static void test_wq_submit_from_isr(void **state)
 						     2048, s_wq_stack));
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, work_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, work_handler));
 #endif
-	struct isr_submit s = {.wq = wq, .work = w, .rc1 = -1, .rc2 = -1};
+	struct isr_submit s = {.work = w, .rc1 = -1, .rc2 = -1};
 	bool in_isr = ove_test_run_in_isr(isr_submit_twice, &s);
 #ifndef CONFIG_OVE_RTOS_POSIX
 	assert_true(in_isr);
@@ -603,7 +617,19 @@ static void gated_handler(ove_work_t work)
 static void isr_submit_once(void *arg)
 {
 	struct isr_submit *s = arg;
-	s->rc1 = ove_work_submit_from_isr(s->wq, s->work);
+	s->rc1 = ove_work_schedule_from_isr(s->work);
+}
+
+static int submit_once_from_isr(ove_work_t work)
+{
+	struct isr_submit s = {.work = work, .rc1 = -1};
+	bool in_isr = ove_test_run_in_isr(isr_submit_once, &s);
+#ifndef CONFIG_OVE_RTOS_POSIX
+	assert_true(in_isr);
+#else
+	(void)in_isr;
+#endif
+	return s.rc1;
 }
 
 static void test_wq_submit_from_isr_full_queue(void **state)
@@ -613,30 +639,23 @@ static void test_wq_submit_from_isr_full_queue(void **state)
 	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "full_wq", OVE_PRIO_NORMAL,
 						     2048, s_wq_stack));
 	ove_work_t blocker = NULL;
-	OVE_TEST_ASSERT_OK(ove_work_init(&blocker, gated_handler));
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, blocker));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&blocker, wq, gated_handler));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(blocker));
 	assert_true(wait_for_flag(&s_work_called, 1, 500)); /* busy until released */
 
 	ove_work_t fill[FILL_MAX] = {0};
 	int n = 0;
 	int rc = OVE_OK;
 	for (; n < FILL_MAX; n++) {
-		OVE_TEST_ASSERT_OK(ove_work_init(&fill[n], counting_handler));
-		rc = ove_work_submit_from_isr(wq, fill[n]);
+		OVE_TEST_ASSERT_OK(ove_work_bind(&fill[n], wq, counting_handler));
+		rc = submit_once_from_isr(fill[n]);
 		if (rc != OVE_OK)
 			break;
 	}
 	assert_int_equal(rc, OVE_ERR_QUEUE_FULL);
 	assert_true(n < FILL_MAX);
 
-	struct isr_submit s = {.wq = wq, .work = fill[n], .rc1 = -1};
-	bool in_isr = ove_test_run_in_isr(isr_submit_once, &s);
-#ifndef CONFIG_OVE_RTOS_POSIX
-	assert_true(in_isr);
-#else
-	(void)in_isr;
-#endif
-	assert_int_equal(s.rc1, OVE_ERR_QUEUE_FULL);
+	assert_int_equal(submit_once_from_isr(fill[n]), OVE_ERR_QUEUE_FULL);
 	assert_false(ove_work_is_pending(fill[n]));
 	TEST_FLAG_SET(s_work_finished, 2); /* release the worker */
 
@@ -669,26 +688,26 @@ static void test_wq_work_is_pending(void **state)
 	ove_work_t w = NULL;
 	ove_work_t w2 = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, running_handler));
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w2, &s_work_storages[0], counting_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, running_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w2, &s_work_storages[0], wq, counting_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, running_handler));
-	OVE_TEST_ASSERT_OK(ove_work_init(&w2, counting_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, running_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w2, wq, counting_handler));
 #endif
 	assert_false(ove_work_is_pending(w));
 
-	OVE_TEST_ASSERT_OK(ove_work_submit_delayed(wq, w, 200));
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(w, 200));
 	assert_true(ove_work_is_pending(w));
 	OVE_TEST_ASSERT_OK(ove_work_cancel(w));
 	assert_false(ove_work_is_pending(w));
 
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, w));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(w));
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 	assert_false(ove_work_is_pending(w));
-	assert_int_equal(ove_work_submit(wq, w), OVE_ERR_BUSY);
+	assert_int_equal(ove_work_schedule(w), OVE_ERR_BUSY);
 
 	/* Queued behind the running handler on the single worker. */
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, w2));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(w2));
 	assert_true(ove_work_is_pending(w2));
 
 	assert_true(wait_for_flag(&s_work_finished, 1, 500));
@@ -720,16 +739,17 @@ static void test_wq_handler_receives_handle(void **state)
 	atomic_store(&s_received_handle_raw, (intptr_t)NULL);
 
 	ove_workqueue_t wq = NULL;
-	ove_test_workqueue_create(&wq, &s_wq_storage, "hndl_wq", OVE_PRIO_NORMAL, 2048, s_wq_stack);
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "hndl_wq", OVE_PRIO_NORMAL,
+						     2048, s_wq_stack));
 
 	ove_work_t w = NULL;
 #ifdef CONFIG_OVE_ZERO_HEAP
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&w, &s_work_storage, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&w, &s_work_storage, wq, work_handler));
 #else
-	OVE_TEST_ASSERT_OK(ove_work_init(&w, work_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind(&w, wq, work_handler));
 #endif
 
-	OVE_TEST_ASSERT_OK(ove_work_submit(wq, w));
+	OVE_TEST_ASSERT_OK(ove_work_schedule(w));
 
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
 	assert_ptr_equal((void *)atomic_load(&s_received_handle_raw), w);
@@ -749,9 +769,13 @@ static void test_wq_create_null(void **state)
 static void test_wq_init_null_handler(void **state)
 {
 	(void)state;
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "idle", OVE_PRIO_NORMAL,
+						     2048, s_wq_stack));
 	ove_work_t w = NULL;
-	int rc = ove_work_init(&w, NULL);
+	int rc = ove_work_bind(&w, wq, NULL);
 	assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+	ove_test_workqueue_destroy(wq);
 }
 #endif
 
