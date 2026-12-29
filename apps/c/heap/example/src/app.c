@@ -235,21 +235,21 @@ void ove_main(void)
 		goto cleanup_queue;
 	}
 
+	/* No worker may enter LVGL before the library and UI are ready. */
+	ret = ove_lvgl_init();
+	if (ret != OVE_OK) {
+		OVE_LOG_ERR("Failed to initialize LVGL: %d", ret);
+		goto cleanup_mutex;
+	}
+	ove_lvgl_lock();
+	create_ui();
+	ove_lvgl_unlock();
+
 	ret = ove_timer_create(&ui_timer, ui_timer_cb, NULL, UI_TIMER_PERIOD_MS, 0);
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("Failed to create UI timer: %d", ret);
 		goto cleanup_mutex;
 	}
-
-	/* No worker may enter LVGL before the library and UI are ready. */
-	ret = ove_lvgl_init();
-	if (ret != OVE_OK) {
-		OVE_LOG_ERR("Failed to initialize LVGL: %d", ret);
-		goto cleanup_timer;
-	}
-	ove_lvgl_lock();
-	create_ui();
-	ove_lvgl_unlock();
 
 	ret = ove_thread_create(&graphics_thread_handle, "graphics", graphics_thread, NULL,
 				OVE_PRIO_HIGH, 4096);

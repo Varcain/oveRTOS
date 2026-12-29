@@ -32,16 +32,9 @@ namespace lv = ove::lvgl;
 
 /* ── Forward declarations ─────────────────────────────────────────── */
 
-static void graphics_thread(void *arg);
 static void create_ui();
 static void tick_cb(lv_timer_t *);
 static void rebuild_page();
-
-/* 16 KB: the gallery's pages (charts, canvas, image transforms) recurse deep in
- * LVGL's draw pipeline — 4 KB overflows on the 32-bit sim display. */
-#ifdef CONFIG_OVE_ZERO_HEAP
-static ove::Thread<16384> gfx_thread(graphics_thread, nullptr, OVE_PRIO_HIGH, "graphics");
-#endif
 
 /* ── Timer-driven widget slots (set by page builder, null otherwise) */
 
@@ -52,7 +45,11 @@ static lv::Chart g_chart{nullptr};
 static lv::Chart::Series g_series{};
 
 #if LV_USE_OBSERVER
-static lv::State<int> g_counter{0};
+static lv::State<int> &counter()
+{
+	static lv::State<int> value{0};
+	return value;
+}
 #endif
 
 /* Canvas buffer (persists across page switches). */
@@ -75,7 +72,7 @@ static void page_label(lv::ObjectView p)
 	lbl.center();
 #if LV_USE_OBSERVER
 	lv::Label::create(p)
-		.bind_text(g_counter, "Tick: %d")
+		.bind_text(counter(), "Tick: %d")
 		.font(&lv_font_montserrat_14)
 		.color(lv_color_hex(0x888888))
 		.align(LV_ALIGN_BOTTOM_MID, 0, -16);
@@ -353,7 +350,7 @@ static void tick_cb(lv_timer_t *)
 		g_series.next_value(v);
 	}
 #if LV_USE_OBSERVER
-	g_counter.set(tick);
+	counter().set(tick);
 #endif
 }
 
@@ -448,12 +445,6 @@ OVE_MAIN()
 {
 	OVE_LOG_INF("LVGL gallery (C++): init");
 
-#ifndef CONFIG_OVE_ZERO_HEAP
-	auto gfx_thread = std::make_unique<ove::Thread<16384>>(graphics_thread, nullptr,
-							       OVE_PRIO_HIGH, "graphics");
-	(void)gfx_thread;
-#endif
-
 	int ret = ove_lvgl_init();
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("ove_lvgl_init failed: %d", ret);
@@ -464,6 +455,16 @@ OVE_MAIN()
 		lv::LvglGuard guard;
 		create_ui();
 	}
+
+	/* 16 KB: the gallery's pages (charts, canvas, image transforms) recurse deep in
+	 * LVGL's draw pipeline — 4 KB overflows on the 32-bit sim display. */
+#ifdef CONFIG_OVE_ZERO_HEAP
+	static ove::Thread<16384> gfx_thread(graphics_thread, nullptr, OVE_PRIO_HIGH, "graphics");
+#else
+	auto gfx_thread = std::make_unique<ove::Thread<16384>>(graphics_thread, nullptr,
+							       OVE_PRIO_HIGH, "graphics");
+	(void)gfx_thread;
+#endif
 
 	OVE_LOG_INF("LVGL gallery (C++): ready");
 	ove::run();

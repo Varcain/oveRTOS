@@ -1121,11 +1121,6 @@ fn app_main() {
     ove::log::try_init();
     log::info!("LVGL benchmark (Rust): init");
 
-    // 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image
-    // transforms) recurse deep in the draw pipeline — 4 KB overflows on the
-    // real 480x272 LTDC panel.
-    ove::thread!("graphics", graphics_entry, Priority::High, 16384).detach();
-
     if lvgl::init().is_err() {
         log::error!("Failed to init LVGL");
         return;
@@ -1171,6 +1166,11 @@ fn app_main() {
                 .expect("LVGL text");
         }
     }
+
+    // 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image
+    // transforms) recurse deep in the draw pipeline — 4 KB overflows on the
+    // real 480x272 LTDC panel.
+    ove::thread!("graphics", graphics_entry, Priority::High, 16384).detach();
 
     log::info!("LVGL benchmark (Rust): running");
     ove::run();

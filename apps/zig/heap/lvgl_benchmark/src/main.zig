@@ -1030,11 +1030,6 @@ fn appMain() void {
 
     std.log.info("LVGL benchmark (Zig): init", .{});
 
-    graphics_thread = GraphicsThread.spawn(allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
-        std.log.err("Failed to spawn graphics", .{});
-        return;
-    };
-
     lvgl.init() catch {
         std.log.err("LVGL init fail", .{});
         return;
@@ -1075,6 +1070,11 @@ fn appMain() void {
             c.lv_label_set_text(title, "Perf monitor unavailable");
         }
     }
+
+    graphics_thread = GraphicsThread.spawn(allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
+        std.log.err("Failed to spawn graphics", .{});
+        return;
+    };
 
     std.log.info("LVGL benchmark (Zig): running", .{});
 

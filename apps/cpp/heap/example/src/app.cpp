@@ -196,13 +196,6 @@ OVE_MAIN()
 	value_mutex = std::make_unique<ove::Mutex>();
 	ui_timer = std::make_unique<ove::Timer>(ui_timer_cb, nullptr, 200);
 
-	gfx_thread =
-		std::make_unique<ove::Thread<4096>>(graphics_thread, OVE_PRIO_HIGH, "graphics");
-	prod_thread =
-		std::make_unique<ove::Thread<4096>>(producer_thread, OVE_PRIO_NORMAL, "producer");
-	cons_thread =
-		std::make_unique<ove::Thread<4096>>(consumer_thread, OVE_PRIO_NORMAL, "consumer");
-
 	if (int rc = lv::init(); rc != OVE_OK) {
 		OVE_LOG_ERR("Failed to initialize LVGL: %d", rc);
 		return;
@@ -212,6 +205,13 @@ OVE_MAIN()
 		lv::LvglGuard guard;
 		create_ui();
 	}
+
+	gfx_thread =
+		std::make_unique<ove::Thread<4096>>(graphics_thread, OVE_PRIO_HIGH, "graphics");
+	prod_thread =
+		std::make_unique<ove::Thread<4096>>(producer_thread, OVE_PRIO_NORMAL, "producer");
+	cons_thread =
+		std::make_unique<ove::Thread<4096>>(consumer_thread, OVE_PRIO_NORMAL, "consumer");
 
 	if (auto r = ui_timer->start(); !r) {
 		OVE_LOG_ERR("Failed to start UI timer: %d", static_cast<int>(r.error()));

@@ -195,6 +195,18 @@ fn appMain() void {
         return;
     };
 
+    lvgl.init() catch {
+        std.log.err("Failed to init LVGL", .{});
+        return;
+    };
+
+    {
+        const guard = lvgl.lock();
+        defer guard.deinit();
+        createUi();
+    }
+    std.log.info("LVGL widgets created", .{});
+
     graphics_thread = Thread(4096).spawn(app_allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
         std.log.err("Failed to spawn graphics", .{});
         return;
@@ -212,18 +224,6 @@ fn appMain() void {
         std.log.err("Failed to create UI timer", .{});
         return;
     };
-
-    lvgl.init() catch {
-        std.log.err("Failed to init LVGL", .{});
-        return;
-    };
-
-    {
-        const guard = lvgl.lock();
-        defer guard.deinit();
-        createUi();
-    }
-    std.log.info("LVGL widgets created", .{});
 
     ui_timer.?.start() catch {
         std.log.err("Failed to start UI timer", .{});

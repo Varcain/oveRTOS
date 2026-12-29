@@ -373,14 +373,6 @@ fn appMain() void {
 
     std.log.info("LVGL gallery (Zig): init", .{});
 
-    graphics_thread = GraphicsThread.spawn(allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
-        std.log.err("Failed to spawn graphics", .{});
-        return;
-    };
-    ui_timer = ove.Timer.create(allocator, .{ .period_ms = 100, .mode = .periodic }, uiTimerCallback, .{}) catch {
-        std.log.err("Timer create fail", .{});
-        return;
-    };
     lvgl.init() catch {
         std.log.err("LVGL init fail", .{});
         return;
@@ -391,6 +383,15 @@ fn appMain() void {
         createUi();
     }
     std.log.info("LVGL widgets created", .{});
+
+    graphics_thread = GraphicsThread.spawn(allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
+        std.log.err("Failed to spawn graphics", .{});
+        return;
+    };
+    ui_timer = ove.Timer.create(allocator, .{ .period_ms = 100, .mode = .periodic }, uiTimerCallback, .{}) catch {
+        std.log.err("Timer create fail", .{});
+        return;
+    };
     ui_timer.start() catch {
         std.log.err("Timer start fail", .{});
         return;

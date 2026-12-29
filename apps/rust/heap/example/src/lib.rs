@@ -134,6 +134,23 @@ fn app_main() {
     let (tx, rx) = channel::channel::<u32, 8>().expect("channel create");
     let last_value: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
+    UI_TIMER.init(Timer::new(ui_timer_cb, 200, false).expect("timer create"));
+
+    if lvgl::init().is_err() {
+        log::error!("Failed to init LVGL");
+        return;
+    }
+    {
+        let _g = lvgl::lock();
+        create_ui();
+    }
+    log::info!("LVGL widgets created");
+
+    if UI_TIMER.start().is_err() {
+        log::error!("Failed to start UI timer");
+        return;
+    }
+
     let tx_p = tx.clone();
     let producer = Thread::builder()
         .name(c"producer")
@@ -205,23 +222,6 @@ fn app_main() {
             }
         })
         .expect("graphics spawn");
-
-    UI_TIMER.init(Timer::new(ui_timer_cb, 200, false).expect("timer create"));
-
-    if lvgl::init().is_err() {
-        log::error!("Failed to init LVGL");
-        return;
-    }
-    {
-        let _g = lvgl::lock();
-        create_ui();
-    }
-    log::info!("LVGL widgets created");
-
-    if UI_TIMER.start().is_err() {
-        log::error!("Failed to start UI timer");
-        return;
-    }
 
     // Detach the worker threads: the kernel side runs for the program
     // lifetime, so we don't want their `Drop` to request-stop + join when

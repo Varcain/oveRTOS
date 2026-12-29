@@ -189,6 +189,17 @@ fn app_main() {
     QUEUE.init(ove::queue!(u32, 8));
     UI_TIMER.init(ove::timer!(ui_timer_cb, 200, false));
 
+    if lvgl::init().is_err() {
+        log::error!("Failed to init LVGL");
+        return;
+    }
+
+    {
+        let _g = lvgl::lock();
+        create_ui();
+    }
+    log::info!("LVGL widgets created");
+
     GFX_THREAD.init(ove::thread!(
         "graphics",
         graphics_entry,
@@ -207,17 +218,6 @@ fn app_main() {
         Priority::Normal,
         4096
     ));
-
-    if lvgl::init().is_err() {
-        log::error!("Failed to init LVGL");
-        return;
-    }
-
-    {
-        let _g = lvgl::lock();
-        create_ui();
-    }
-    log::info!("LVGL widgets created");
 
     if UI_TIMER.start().is_err() {
         log::error!("Failed to start UI timer");

@@ -51,7 +51,6 @@ static void ui_timer_cb(ove_timer_t timer, void *user_data);
 
 static void producer_thread(void *arg);
 static void consumer_thread(void *arg);
-static void graphics_thread(void *arg);
 
 /* --- Statically declared kernel objects ---
  *
@@ -67,12 +66,13 @@ static void graphics_thread(void *arg);
 OVE_QUEUE_DEFINE_STATIC(counter_queue, sizeof(uint32_t), 8);
 OVE_MUTEX_DEFINE_STATIC(value_mutex);
 OVE_TIMER_DEFINE_STATIC(ui_timer, ui_timer_cb, NULL, 200, 0);
-OVE_THREAD_DEFINE_STATIC(graphics_thread_handle, 4096, graphics_thread, NULL, OVE_PRIO_HIGH,
-			 "graphics");
 OVE_THREAD_DEFINE_STATIC(producer_thread_handle, 4096, producer_thread, NULL, OVE_PRIO_NORMAL,
 			 "producer");
 OVE_THREAD_DEFINE_STATIC(consumer_thread_handle, 4096, consumer_thread, NULL, OVE_PRIO_NORMAL,
 			 "consumer");
+
+/* Reserve storage now and launch graphics only once the UI is ready. */
+OVE_THREAD_DEFINE(graphics_storage, 4096);
 
 /* --- Producer thread: generates incrementing counter values --- */
 
@@ -225,11 +225,6 @@ void ove_main(void)
 
 	OVE_LOG_INF("C example (zero-heap mode): init");
 
-	/* Queue, mutex, timer, and threads are statically allocated and
-	 * already initialised by OVE_*_DEFINE_STATIC constructors before
-	 * ove_main() runs.  No _create() / _destroy() calls in this file —
-	 * those symbols don't exist in zero-heap builds. */
-
 	ret = ove_lvgl_init();
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("Failed to initialize LVGL: %d", ret);
@@ -239,6 +234,14 @@ void ove_main(void)
 	ove_lvgl_lock();
 	create_ui();
 	ove_lvgl_unlock();
+
+	ove_thread_t graphics;
+	ret = OVE_THREAD_INIT_DEFINED(graphics, graphics_storage, "graphics", graphics_thread, NULL,
+				      OVE_PRIO_HIGH);
+	if (ret != OVE_OK) {
+		OVE_LOG_ERR("Failed to spawn graphics: %d", ret);
+		return;
+	}
 
 	ret = ove_timer_start(ui_timer);
 	if (ret != OVE_OK) {

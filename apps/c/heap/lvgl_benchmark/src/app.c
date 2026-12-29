@@ -1068,8 +1068,7 @@ static void graphics_thread(void *arg)
 /* 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image transforms) recurse
  * deep in the draw pipeline — 4 KB overflows on the real 480x272 LTDC panel. */
 #ifdef CONFIG_OVE_ZERO_HEAP
-OVE_THREAD_DEFINE_STATIC(graphics_thread_handle, 16384, graphics_thread, NULL, OVE_PRIO_HIGH,
-			 "graphics");
+OVE_THREAD_DEFINE(graphics_storage, 16384);
 #endif
 
 /* ── Entry point ───────────────────────────────────────────────────── */
@@ -1079,15 +1078,6 @@ void ove_main(void)
 	int ret;
 
 	OVE_LOG_INF("LVGL benchmark (C): init");
-
-#ifndef CONFIG_OVE_ZERO_HEAP
-	ove_thread_t graphics;
-	if (ove_thread_create(&graphics, "graphics", graphics_thread, NULL, OVE_PRIO_HIGH, 16384) !=
-	    OVE_OK) {
-		OVE_LOG_ERR("Failed to spawn graphics thread");
-		return;
-	}
-#endif
 
 	/* Init LVGL */
 	ret = ove_lvgl_init();
@@ -1132,6 +1122,18 @@ void ove_main(void)
 #endif
 
 	ove_lvgl_unlock();
+
+	ove_thread_t graphics;
+#ifdef CONFIG_OVE_ZERO_HEAP
+	ret = OVE_THREAD_INIT_DEFINED(graphics, graphics_storage, "graphics", graphics_thread, NULL,
+				      OVE_PRIO_HIGH);
+#else
+	ret = ove_thread_create(&graphics, "graphics", graphics_thread, NULL, OVE_PRIO_HIGH, 16384);
+#endif
+	if (ret != OVE_OK) {
+		OVE_LOG_ERR("Failed to spawn graphics thread: %d", ret);
+		return;
+	}
 
 	OVE_LOG_INF("LVGL benchmark (C): running");
 	ove_run();

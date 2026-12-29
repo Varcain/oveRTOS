@@ -11,16 +11,15 @@
  *
  * Showcases the zero-heap C++ pattern over the same producer/consumer/UI
  * flow as apps/c/zeroheap/example:
- *   - File-scope `ove::Queue<T,N>`, `ove::Mutex`, `ove::Timer`,
+ *   - Static `ove::Queue<T,N>`, `ove::Mutex`, `ove::Timer`,
  *     `ove::Thread<StackSize>` instances.  In zero-heap mode the wrapper
  *     classes carry the kernel-object storage (and thread stack) inline
  *     as struct members; their constructors call `ove_*_init` with
  *     pointers into those members — no heap, no operator new.
  *   - Move/copy operations are deleted on every wrapper in zero-heap
  *     mode (the kernel holds pointers into &storage_), so each instance
- *     is structurally pinned to its file-scope address.
- *   - The constructors run during static initialisation, before
- *     OVE_MAIN() is entered.
+ *     is structurally pinned to its static address.
+ *   - The graphics thread is a local static constructed after UI setup.
  *
  * LVGL specifics (same as the C zero-heap example):
  *   - LVGL has no static-allocation API for widgets.  We pin LVGL's
@@ -43,7 +42,6 @@ namespace lv = ove::lvgl;
 
 static void producer_thread(ove::stop_token st);
 static void consumer_thread(ove::stop_token st);
-static void graphics_thread(ove::stop_token st);
 static void ui_timer_cb(ove_timer_t, void *);
 
 /* --- File-scope statically-allocated kernel objects ---
@@ -62,7 +60,6 @@ static char count_buf[32] = "Count: 0"; /* pinned via lv::Label::text_static */
 
 /* Timer + threads — wrappers embed storage in zero-heap mode. */
 static ove::Timer ui_timer(ui_timer_cb, nullptr, 200);
-static ove::Thread<4096> gfx_thread(graphics_thread, OVE_PRIO_HIGH, "graphics");
 static ove::Thread<4096> prod_thread(producer_thread, OVE_PRIO_NORMAL, "producer");
 static ove::Thread<4096> cons_thread(consumer_thread, OVE_PRIO_NORMAL, "consumer");
 
@@ -201,9 +198,6 @@ OVE_MAIN()
 {
 	OVE_LOG_INF("C++ example (zero-heap mode): init");
 
-	/* All ove::* wrappers are already constructed by static init.  No
-	 * heap allocations from this point on. */
-
 	if (int rc = lv::init(); rc != OVE_OK) {
 		OVE_LOG_ERR("Failed to initialize LVGL: %d", rc);
 		return;
@@ -213,6 +207,8 @@ OVE_MAIN()
 		lv::LvglGuard guard;
 		create_ui();
 	}
+
+	static ove::Thread<4096> gfx_thread(graphics_thread, OVE_PRIO_HIGH, "graphics");
 
 	if (auto r = ui_timer.start(); !r) {
 		OVE_LOG_ERR("Failed to start UI timer: %d", static_cast<int>(r.error()));

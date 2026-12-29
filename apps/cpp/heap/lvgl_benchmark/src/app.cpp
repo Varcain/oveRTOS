@@ -66,8 +66,6 @@ extern "C" void sysmon_perf_observer_cb(lv_observer_t *observer, lv_subject_t *s
 
 /* ── Forward declarations ─────────────────────────────────────────── */
 
-static void graphics_thread(void *arg);
-
 static void load_scene(uint32_t scene);
 static void next_scene_timer_cb(lv_timer_t *timer);
 static void summary_create(void);
@@ -78,12 +76,6 @@ static int32_t rnd_next(int32_t min, int32_t max);
 static lv_obj_t *card_create(void);
 static void widgets_demo_cb(void);
 // All animation / perf / observer callbacks live in `perf_ffi` — see top of file.
-
-/* 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image transforms)
- * recurse deep in the draw pipeline — 4 KB overflows on the real 480x272 LTDC panel. */
-#ifdef CONFIG_OVE_ZERO_HEAP
-static ove::Thread<16384> gfx_thread(graphics_thread, nullptr, OVE_PRIO_HIGH, "graphics");
-#endif
 
 /* ── Scene types ──────────────────────────────────────────────────── */
 
@@ -1126,12 +1118,6 @@ OVE_MAIN()
 {
 	OVE_LOG_INF("LVGL benchmark (C++): init");
 
-#ifndef CONFIG_OVE_ZERO_HEAP
-	auto gfx_thread = std::make_unique<ove::Thread<16384>>(graphics_thread, nullptr,
-							       OVE_PRIO_HIGH, "graphics");
-	(void)gfx_thread;
-#endif
-
 	int ret = ove_lvgl_init();
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("ove_lvgl_init failed: %d", ret);
@@ -1174,6 +1160,16 @@ OVE_MAIN()
 #endif
 
 	ove_lvgl_unlock();
+
+	/* 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image transforms)
+	 * recurse deep in the draw pipeline — 4 KB overflows on the real 480x272 LTDC panel. */
+#ifdef CONFIG_OVE_ZERO_HEAP
+	static ove::Thread<16384> gfx_thread(graphics_thread, nullptr, OVE_PRIO_HIGH, "graphics");
+#else
+	auto gfx_thread = std::make_unique<ove::Thread<16384>>(graphics_thread, nullptr,
+							       OVE_PRIO_HIGH, "graphics");
+	(void)gfx_thread;
+#endif
 
 	OVE_LOG_INF("LVGL benchmark (C++): running");
 	ove::run();
