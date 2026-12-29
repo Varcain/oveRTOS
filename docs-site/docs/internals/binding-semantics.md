@@ -546,19 +546,21 @@ native contracts.
 
 ## Rust watchdog ownership
 
-Replace `Watchdog::new(ms)`, `Watchdog::from_static(storage, ms)` and
-`watchdog!(ms)` with `let mut watchdog = Watchdog::take(ms)?;` in either
-heap mode. Remove caller-provided storage. The owner is `Send` and
-`!Sync`. Both `start()` and `feed()` require mutable access.
+Replace `Watchdog::take(ms)`, `Watchdog::new(ms)`,
+`Watchdog::from_static(storage, ms)` and `watchdog!(ms)` with
+`let mut watchdog = Watchdog::take(WatchdogId::Wdt0, ms)?;` in either
+heap mode. Import `ove::WatchdogId` and remove caller-provided storage.
+The timeout must be nonzero. The owner is `Send` and `!Sync`.
+`start()`, `feed()` and `stop()` require mutable access.
 
-Each linked copy of the Rust binding admits one owner. A competing
-`take` returns `Error::Busy` without calling C, including during initialisation
-and teardown. Coordinate separately with other bindings and raw FFI users.
-Heap mode uses native allocation. Zero-heap mode reserves private static
-storage. Failed initialisation releases the claim. On success, the claim
-lasts until native cleanup returns. Forgetting the owner keeps it forever.
+All callers of `ove_watchdog_take` share one claim per device and use
+internal static storage. A competing take with a valid timeout returns
+`Error::Busy` in Rust, including during initialisation and teardown.
+Failed initialisation releases the claim. Stopping retains ownership.
+Dropping the owner releases the claim after native cleanup. Forgetting
+the owner keeps the claim forever.
 
-**Keep the handle if startup fails.** The watchdog may already be armed.
+**Keep the handle if startup or stopping fails.** The watchdog may be armed.
 Continue feeding a running watchdog to avoid a reset. Dropping the handle
 can leave the device armed, and the driver may refuse a later `take` or
 restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).

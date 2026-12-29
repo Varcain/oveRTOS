@@ -423,7 +423,7 @@ pub use timer::{Timer, TimerStorage};
 #[cfg(has_uart)]
 pub use uart::Uart;
 #[cfg(has_watchdog)]
-pub use watchdog::Watchdog;
+pub use watchdog::{Watchdog, WatchdogId};
 #[cfg(has_workqueue)]
 pub use workqueue::{Work, Workqueue};
 
