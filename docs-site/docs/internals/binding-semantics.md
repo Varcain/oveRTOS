@@ -971,6 +971,9 @@ are value-sized views; deleting the widget tree is an explicit `.del()`.
 - The graphics thread must hold the LVGL lock around `tick`/`handler` and any
   widget mutation. C++ and Rust release the lock at scope exit (destructor /
   `Drop`); Zig uses `const g = lvgl.lock(); defer g.deinit();`.
+- Wait for `init()` to succeed before locking. Do not nest locks. Rust's
+  zero-sized `LvglGuard` implements neither `Send` nor `Sync`. Keep it on
+  the thread that acquired the mutex and drop it there to release the lock.
 - **`init()` is the one place the return shape legitimately differs.** Rust and
   Zig return their typed result; C++ returns a plain `int` rc *on purpose*:
   `lvgl.hpp` must stay **C++20-compatible** (the `test-lvgl-compile` gate compiles

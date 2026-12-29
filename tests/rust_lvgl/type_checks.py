@@ -38,6 +38,18 @@ fn copy<T: Copy>() {}
 pub fn check() { copy::<ove::lvgl::Canvas>(); }
 """, None), ("fallible_state_get", """
 pub fn read(state: &ove::lvgl::State<u8>) -> u8 { state.get() }
+""", "E0277"), ("guard_local", """
+const _: () = assert!(core::mem::size_of::<ove::lvgl::LvglGuard>() == 0);
+pub fn check() {
+    let guard = ove::lvgl::lock();
+    drop(guard);
+}
+""", None), ("guard_send", """
+fn require_send<T: Send>() {}
+pub fn check() { require_send::<ove::lvgl::LvglGuard>(); }
+""", "E0277"), ("guard_sync", """
+fn require_sync<T: Sync>() {}
+pub fn check() { require_sync::<ove::lvgl::LvglGuard>(); }
 """, "E0277")]
 rows = []
 for name, source, error in cases:

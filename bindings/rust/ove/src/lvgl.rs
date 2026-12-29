@@ -3856,8 +3856,9 @@ unsafe impl Sync for Calendar {}
 //  LvglGuard — RAII lock/unlock
 // =========================================================================
 
-/// RAII guard for the LVGL mutex. `Drop` calls `ove_lvgl_unlock()`.
-pub struct LvglGuard(());
+/// Zero-sized guard for the LVGL mutex. It implements neither `Send` nor `Sync`.
+/// Drop it on the thread that acquired the mutex to call `ove_lvgl_unlock()`.
+pub struct LvglGuard(core::marker::PhantomData<*const ()>);
 
 impl Drop for LvglGuard {
     fn drop(&mut self) {
@@ -3886,9 +3887,11 @@ pub fn handler() {
 }
 
 /// Acquire the LVGL mutex and return an RAII guard.
+///
+/// Wait for [`init()`] to succeed before locking. Do not nest locks.
 pub fn lock() -> LvglGuard {
     unsafe { bindings::ove_lvgl_lock() };
-    LvglGuard(())
+    LvglGuard(core::marker::PhantomData)
 }
 
 /// Get the currently active screen.
