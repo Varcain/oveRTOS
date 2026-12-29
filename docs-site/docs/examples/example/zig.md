@@ -6,7 +6,9 @@ The Zig example demonstrates the `ove` module with allocator-aware constructors,
 
 ## Allocator-aware, one API across modes
 
-Every primitive takes a `std.mem.Allocator`. In heap mode it's `std.heap.page_allocator`; in zero-heap mode it's a `FixedBufferAllocator` over a static BSS arena. Wrapper methods are identical in both modes — only the allocator differs.
+Choose a `std.mem.Allocator` for each queue, timer and thread. The heap example
+uses `ove.allocators.c_allocator` backed by libc. The zero-heap example passes
+a `FixedBufferAllocator` over a static buffer to the same constructors.
 
 ```zig
 const std = @import("std");
@@ -15,20 +17,24 @@ const ove = @import("ove");
 // Route std.log.* through the oveRTOS console.
 pub const std_options: std.Options = .{ .logFn = ove.log.logFn };
 
-// Page allocator for heap-mode builds. Substrate's libc-malloc heap
-// and allocator-managed storage stay separate for clean accounting.
-const app_allocator = std.heap.page_allocator;
+const app_allocator = ove.allocators.c_allocator;
 
-// Heap mode keeps wrappers as optionals — populated in appMain, then
-// unwrapped with `.?` from thread entries (which can't capture closures).
+// Keep the owners at file scope and initialize them in appMain.
 var queue: ?ove.Queue(u32, 8) = null;
 var ui_timer: ?ove.Timer = null;
+var graphics_thread: ?ove.Thread(4096) = null;
+var producer_thread: ?ove.Thread(4096) = null;
+var consumer_thread: ?ove.Thread(4096) = null;
 var last_value: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 ```
 
 `ove.Queue(u32, 8)` is a generic queue type — element type and capacity are comptime parameters. `std.atomic.Value(u32)` provides lock-free shared state — same pattern as the Rust example's `AtomicU32`.
 
-A debug-only address tracker inside each wrapper records `&self` at `create()` and panics if any subsequent method call sees a different address. The check is compiled out in `ReleaseFast` / `ReleaseSmall`.
+In both modes, `create` and `spawn` allocate backing storage and pass it to
+the corresponding C `ove_*_init` function. Each wrapper stores the allocator,
+kernel handle and a pointer to that storage. Borrow the owner by pointer to
+avoid copying it. Keep the allocator state and backing storage at stable
+addresses throughout use and cleanup. See [Zig static storage](../../internals/binding-semantics.md#zig-static-storage).
 
 ## RTOS detection — typed enum, exhaustive switch
 
@@ -81,9 +87,17 @@ fn consumerEntry() void {
 }
 ```
 
-## Entry point — `Thread.spawn` with anytype + args
+## Entry point — thread and timer callbacks
 
-`Thread(N).spawn(allocator, config, entry, args)` mirrors `std.Thread.spawn`'s shape. `entry` is `comptime anytype` (any function reference), `args` is a tuple of run-time arguments forwarded to the entry function:
+`Thread(N).spawn` and `Timer.create` take a compile-time callback returning
+`void`. Pass `.{}` for no context or `.{&ctx}` for one pointer context.
+Zig checks that it can coerce the argument to the declared pointer type before
+passing it to C. An optional pointer also accepts `.{null}`. If a thread
+entry declares a leading `StopToken`, the wrapper supplies it automatically.
+
+Keep the context at a stable address and synchronize access until the
+[thread exits](../../internals/binding-semantics.md#thread) or
+[timer cleanup succeeds](../../internals/binding-semantics.md#timer).
 
 ```zig
 fn appMain() void {
@@ -97,19 +111,19 @@ fn appMain() void {
         defer guard.deinit();
         createUi();
     }
-    _ = ove.Thread(4096).spawn(
+    graphics_thread = ove.Thread(4096).spawn(
         app_allocator,
         .{ .name = "graphics", .priority = .high },
         graphicsEntry, .{},
     ) catch return;
 
-    _ = ove.Thread(4096).spawn(
+    producer_thread = ove.Thread(4096).spawn(
         app_allocator,
         .{ .name = "producer", .priority = .normal },
         producerEntry, .{},
     ) catch return;
 
-    _ = ove.Thread(4096).spawn(
+    consumer_thread = ove.Thread(4096).spawn(
         app_allocator,
         .{ .name = "consumer", .priority = .normal },
         consumerEntry, .{},
@@ -188,7 +202,7 @@ try std.fmt.format(w, "value = {d}\n", .{42});
 | Zig API | C Equivalent | Purpose |
 |---------|-------------|---------|
 | `ove.Queue(T, N).create(alloc)` | `ove_queue_init` | Generic typed queue, allocator-aware |
-| `ove.Thread(N).spawn(alloc, cfg, entry, args)` | `ove_thread_init` | Templated thread, anytype entry |
+| `ove.Thread(N).spawn(alloc, cfg, entry, args)` | `ove_thread_init` | Thread with an optional context pointer |
 | `ove.Timer.create(alloc, cfg, cb, args)` | `ove_timer_init` | Periodic / one-shot timer |
 | `Duration` (`.millis`/`.secs`/...) | `uint64_t timeout_ns` | Typed timeouts |
 | `Instant` + `.forever` | `OVE_WAIT_FOREVER` | Typed deadlines |

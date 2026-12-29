@@ -6,22 +6,15 @@
 
 //! oveRTOS Zig example — heap mode.
 //!
-//! Showcases idiomatic heap-mode Zig over the same producer/consumer/UI
-//! flow as the C, C++, and Rust examples:
+//! This producer/consumer/UI demo and `apps/zig/zeroheap/example/` use
+//! the same queue, timer and thread constructors. Each `create` or `spawn`
+//! call allocates backing storage with the supplied allocator and passes
+//! it to the corresponding C `ove_*_init` function. The zero-heap example
+//! supplies a fixed buffer allocator over a static buffer.
 //!
-//!   - Value-returning `Type.create(...)` constructors.  In heap mode
-//!     each Zig wrapper is a single handle; `.create()` calls
-//!     `ove_*_create` under the hood and returns the wrapper by value.
-//!     The wrappers are fully movable — no pin tracker.
-//!   - File-scope handles are stored as nullable optionals
-//!     (`?Type = null`) so thread entry functions (which can't capture
-//!     closures) can reach them.  We `.?` to unwrap once `appMain`
-//!     has populated them.
-//!   - No `OVE_*_DEFINE_STATIC` macros, no embedded storage, no
-//!     two-phase init.  Every kernel handle is heap-allocated.
-//!
-//! Pair with `apps/zig/zeroheap/example/` which uses two-phase init
-//! against caller-owned embedded storage and stacks.
+//! Each wrapper owns its allocation and retains the allocator, kernel
+//! handle and storage pointer. File-scope optionals keep these owners
+//! available after `appMain` initializes them.
 //!
 //! LVGL operates from its own builtin TLSF pool (LV_MEM_SIZE).  In heap
 //! mode the pool is allowed to grow via LV_MEM_POOL_EXPAND_SIZE.
@@ -38,9 +31,7 @@ const Thread = ove.Thread;
 const Queue = ove.Queue;
 const Timer = ove.Timer;
 
-/// Allocator backing every binding primitive in this app.  Page-allocated
-/// pool keeps the substrate's libc-malloc heap separate from
-/// allocator-managed storage so the two don't share accounting state.
+/// Use the libc heap for the queue, timer and thread allocations.
 const app_allocator = ove.allocators.c_allocator;
 
 const lvgl = ove.lvgl;
@@ -56,9 +47,7 @@ const app_title = switch (ove.target.current_rtos) {
 };
 
 // ---------------------------------------------------------------------------
-// Shared state — heap mode keeps everything optional and populated at
-// runtime.  The wrapper types are 1-pointer handles so this layout is
-// genuinely cheap.
+// Shared state and owners initialized by appMain.
 // ---------------------------------------------------------------------------
 
 var queue: ?Queue(u32, 8) = null;
@@ -184,7 +173,7 @@ fn consumerEntry() void {
 }
 
 // ---------------------------------------------------------------------------
-// App entry — heap mode allocates each handle via Type.create().
+// App entry
 // ---------------------------------------------------------------------------
 
 fn appMain() void {
