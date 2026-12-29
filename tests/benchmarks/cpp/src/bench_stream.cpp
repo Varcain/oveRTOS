@@ -8,10 +8,12 @@
 
 #include <ove/ove.hpp>
 #include "ove_bench.hpp"
-#include <cstring>
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <optional>
 
 using namespace std::chrono_literals;
@@ -25,8 +27,8 @@ static std::optional<BenchStream> bench_strm;
 static std::optional<ove::Thread<2048>> stream_producer_th;
 static std::atomic<bool> stream_done{false};
 
-static uint8_t tx_buf[STREAM_MSG_SIZE];
-static uint8_t rx_buf[STREAM_MSG_SIZE];
+static std::byte tx_buf[STREAM_MSG_SIZE];
+static std::byte rx_buf[STREAM_MSG_SIZE];
 
 /* --- send/receive 64B --- */
 
@@ -38,10 +40,9 @@ static void stream_send_recv_setup()
 
 static void stream_send_recv_run()
 {
-	size_t sent = 0;
-	size_t received = 0;
-	bench_strm->send(tx_buf, STREAM_MSG_SIZE, sent);
-	bench_strm->receive(rx_buf, STREAM_MSG_SIZE, received);
+	if (bench_strm->send(tx_buf) != STREAM_MSG_SIZE ||
+	    bench_strm->receive(rx_buf) != STREAM_MSG_SIZE)
+		std::abort();
 }
 
 static void stream_send_recv_teardown()
@@ -63,8 +64,8 @@ static void stream_producer(void *arg)
 {
 	(void)arg;
 	while (!stream_done.load(std::memory_order_acquire)) {
-		size_t sent = 0;
-		bench_strm->send(tx_buf, STREAM_MSG_SIZE, sent);
+		if (bench_strm->send(tx_buf) != STREAM_MSG_SIZE)
+			std::abort();
 	}
 }
 
@@ -78,8 +79,8 @@ static void stream_throughput_setup()
 
 static void stream_throughput_run()
 {
-	size_t received = 0;
-	bench_strm->receive(rx_buf, STREAM_MSG_SIZE, received);
+	if (bench_strm->receive(rx_buf) != STREAM_MSG_SIZE)
+		std::abort();
 }
 
 static void stream_throughput_teardown()

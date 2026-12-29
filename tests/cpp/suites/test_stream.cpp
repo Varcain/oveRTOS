@@ -1,5 +1,6 @@
 #include "../framework/ove_test.hpp"
 #include <cstring>
+#include <span>
 
 static void test_cpp_stream_create_destroy(void **state)
 {
@@ -24,6 +25,23 @@ static void test_cpp_stream_send_receive(void **state)
 		s.try_receive_for(rx, sizeof(rx), std::chrono::milliseconds{100}, received));
 	assert_int_equal(received, sizeof(tx));
 	assert_memory_equal(rx, tx, sizeof(tx));
+}
+
+static void test_cpp_stream_blocking_counts(void **state)
+{
+	(void)state;
+	ove::Stream<64> s(1);
+	const uint8_t tx[] = {1, 2, 3};
+	auto sent = s.send(std::as_bytes(std::span{tx}));
+	assert_true(sent.has_value());
+	assert_int_equal(*sent, sizeof(tx));
+
+	uint8_t rx[] = {0, 0, 0, 0xAA};
+	auto received = s.receive(std::as_writable_bytes(std::span{rx}));
+	assert_true(received.has_value());
+	assert_int_equal(*received, sizeof(tx));
+	assert_memory_equal(rx, tx, sizeof(tx));
+	assert_int_equal(rx[3], 0xAA);
 }
 
 static void test_cpp_stream_bytes_available(void **state)
@@ -118,6 +136,12 @@ static void test_cpp_stream_move_construct(void **state)
 	ove::Stream<128> b(std::move(a));
 	assert_true(b.valid());
 	assert_false(a.valid());
+	auto sent = a.send({});
+	assert_false(sent.has_value());
+	assert_true(sent.error() == ove::Error::BadHandle);
+	auto received = a.receive({});
+	assert_false(received.has_value());
+	assert_true(received.error() == ove::Error::BadHandle);
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
@@ -127,13 +151,13 @@ static void test_cpp_stream_empty_buffer(void **state)
 {
 	(void)state;
 	ove::Stream<64> s(4);
+	auto sent = s.send({});
+	assert_true(sent.has_value());
+	assert_int_equal(*sent, 0);
+	auto received = s.receive({});
+	assert_true(received.has_value());
+	assert_int_equal(*received, 0);
 	size_t n = 99;
-	s.send(nullptr, 0, n);
-	assert_int_equal(n, 0);
-	n = 99;
-	s.receive(nullptr, 0, n);
-	assert_int_equal(n, 0);
-	n = 99;
 	OVE_TEST_ASSERT_OK(s.try_send_for(nullptr, 0, std::chrono::milliseconds{100}, n));
 	assert_int_equal(n, 0);
 	n = 99;
@@ -161,10 +185,8 @@ static void test_cpp_stream_return_type_shape(void **state)
 	using S = ove::Stream<64>;
 	using uchar_p = const void *;
 	using void_p = void *;
-	static_assert(
-		std::is_same_v<decltype(std::declval<S>().send(std::declval<uchar_p>(), size_t{},
-							       std::declval<size_t &>())),
-			       void>);
+	using Send = ove::Result<size_t> (S::*)(std::span<const std::byte>) noexcept;
+	static_assert(std::is_same_v<decltype(&S::send), Send>);
 	static_assert(
 		std::is_same_v<decltype(std::declval<S>().try_send(std::declval<uchar_p>(), size_t{},
 								   std::declval<size_t &>())),
@@ -179,10 +201,8 @@ static void test_cpp_stream_return_type_shape(void **state)
 				       std::declval<uchar_p>(), size_t{},
 				       std::chrono::steady_clock::now(), std::declval<size_t &>())),
 			       ove::Result<void>>);
-	static_assert(
-		std::is_same_v<decltype(std::declval<S>().receive(std::declval<void_p>(), size_t{},
-								  std::declval<size_t &>())),
-			       void>);
+	using Receive = ove::Result<size_t> (S::*)(std::span<std::byte>) noexcept;
+	static_assert(std::is_same_v<decltype(&S::receive), Receive>);
 	static_assert(
 		std::is_same_v<decltype(std::declval<S>().try_receive(
 				       std::declval<void_p>(), size_t{}, std::declval<size_t &>())),
@@ -212,6 +232,7 @@ int test_cpp_stream_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_cpp_stream_create_destroy),
 		cmocka_unit_test(test_cpp_stream_send_receive),
+		cmocka_unit_test(test_cpp_stream_blocking_counts),
 		cmocka_unit_test(test_cpp_stream_bytes_available),
 		cmocka_unit_test(test_cpp_stream_space_available),
 		cmocka_unit_test(test_cpp_stream_reset),

@@ -369,12 +369,21 @@ only an invalid call is an error.
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Blocking send / receive | `send` / `receive` (abort on fail) | `send` / `recv -> Result<usize>` | `send` / `recv -> usize` (panic on fail) |
+| Blocking send / receive | `send` / `receive -> Result<size_t>` | `send` / `recv -> Result<usize>` | `send` / `recv -> usize` (panic on fail) |
 | Non-blocking | `try_send` / `try_receive -> bool` + count | `try_send` / `try_recv -> Result<usize>` | `sendFor` / `recvFor` with a zero duration |
 | Bounded wait | `try_send_for/until` / `try_receive_for/until -> Result<void>` + count | `try_send_for/until` / `try_recv_for/until -> Result<usize>` | `sendFor/Until` / `recvFor/Until -> …!usize` |
 | From an interrupt | `send_from_isr` / `receive_from_isr -> Result<void>` + count | `send_from_isr` / `receive_from_isr -> Result<usize>` | `sendFromIsr` / `receiveFromIsr -> …!usize` |
 | Full stream, timeout, nothing there | success, count 0 or short | `Ok(0)` or short | 0 or short |
 | Empty buffer (`len` 0) | success, count 0, never waits | `Ok(0)`, never waits | 0, never waits |
+
+For blocking C++ transfers, replace the pointer, length and output count with
+a single `std::span<const std::byte>` for `send` or `std::span<std::byte>` for
+`receive`. Pass `std::byte` arrays directly. For `uint8_t` arrays, use
+`stream.send(std::as_bytes(std::span{tx}))` and
+`stream.receive(std::as_writable_bytes(std::span{rx}))`.
+Check the result before using its count. A successful transfer can be short
+or zero, and only the received prefix contains new data. A moved-from stream
+returns `Error::BadHandle` even for an empty span.
 
 **Contract notes**
 

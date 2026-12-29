@@ -33,6 +33,9 @@
 #include <ove/types.hpp>
 #include <ove/error.hpp>
 
+#include <cstddef>
+#include <span>
+
 namespace ove
 {
 
@@ -125,20 +128,17 @@ template <size_t BufSize = 0> class Stream
 	/**
 	 * @brief Sends bytes into the stream, blocking indefinitely.
 	 *
-	 * Forever-wait form: failure means the handle is unusable.  Aborts
-	 * via @c OVE_STATIC_INIT_ASSERT (same pattern as @ref Queue::send).
-	 * Even on success, @p bytes_sent may be less than @p len if the
-	 * substrate's internal buffer dictates a smaller commit — caller
-	 * must inspect @p bytes_sent.
-	 *
-	 * @param[in]  data       Pointer to the data to send.
-	 * @param[in]  len        Number of bytes to send.
-	 * @param[out] bytes_sent Number of bytes actually written.
+	 * @return Number of bytes written, possibly short or zero, Error::BadHandle
+	 *         for an empty handle, or the native transfer error.
 	 */
-	void send(const void *data, size_t len, size_t &bytes_sent)
+	[[nodiscard]] Result<size_t> send(std::span<const std::byte> data) noexcept
 	{
-		const int err = ove_stream_send(handle_, data, len, OVE_WAIT_FOREVER, &bytes_sent);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		size_t count = 0;
+		const int rc = ove_stream_send(handle_, data.data(), data.size(), OVE_WAIT_FOREVER,
+					       &count);
+		return from_rc(rc, count);
 	}
 
 	/**
@@ -199,19 +199,17 @@ template <size_t BufSize = 0> class Stream
 	/**
 	 * @brief Receives bytes from the stream, blocking indefinitely.
 	 *
-	 * Forever-wait form: failure means the handle is unusable.  Aborts
-	 * via @c OVE_STATIC_INIT_ASSERT.  Like @ref send, @p bytes_received
-	 * may be less than @p len on success — caller must inspect it.
-	 *
-	 * @param[out] buf            Buffer to receive the data.
-	 * @param[in]  len            Maximum number of bytes to read.
-	 * @param[out] bytes_received Number of bytes actually read.
+	 * @return Number of bytes read, possibly short or zero, Error::BadHandle
+	 *         for an empty handle, or the native transfer error.
 	 */
-	void receive(void *buf, size_t len, size_t &bytes_received)
+	[[nodiscard]] Result<size_t> receive(std::span<std::byte> buf) noexcept
 	{
-		const int err =
-			ove_stream_receive(handle_, buf, len, OVE_WAIT_FOREVER, &bytes_received);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		size_t count = 0;
+		const int rc = ove_stream_receive(handle_, buf.data(), buf.size(), OVE_WAIT_FOREVER,
+						  &count);
+		return from_rc(rc, count);
 	}
 
 	/**
