@@ -6,14 +6,35 @@
 
 //! Channel (Sender/Receiver) suite.
 //!
-//! Exercises the MPMC channel layered over `ove::Queue`, focused on the
-//! non-blocking `Receiver::try_recv` shape and its `TryRecvError`
-//! distinction between a momentarily-empty channel (`Empty`) and one
-//! whose senders have all been dropped (`Disconnected`).
+//! Exercises backpressure, disconnection and draining buffered messages.
 
 use crate::framework::run_suite;
 use crate::test_entry;
-use ove::channel::{self, TryRecvError};
+use ove::channel::{self, RecvError, SendError, TryRecvError, TrySendError};
+
+fn test_send_returns_item() {
+    let (tx, rx) = channel::channel::<i32, 1>().unwrap();
+    tx.send(1).unwrap();
+    let full = tx.try_send(2).unwrap_err();
+    assert_eq!(full, TrySendError::Full(2));
+    assert_eq!(rx.recv(), Ok(1));
+    tx.try_send(full.into_inner()).unwrap();
+    drop(rx);
+    assert_eq!(tx.try_send(3), Err(TrySendError::Disconnected(3)));
+    let closed = tx.send(4).unwrap_err();
+    assert_eq!(closed, SendError::Disconnected(4));
+    assert_eq!(closed.into_inner(), 4);
+}
+
+fn test_recv_drains_before_disconnect() {
+    let (tx, rx) = channel::channel::<i32, 2>().unwrap();
+    tx.send(1).unwrap();
+    tx.send(2).unwrap();
+    drop(tx);
+    assert_eq!(rx.recv(), Ok(1));
+    assert_eq!(rx.recv(), Ok(2));
+    assert_eq!(rx.recv(), Err(RecvError::Disconnected));
+}
 
 fn test_try_recv_empty_then_item() {
     let (tx, rx) = channel::channel::<i32, 4>().unwrap();
@@ -49,6 +70,8 @@ pub fn run() -> (usize, usize) {
     run_suite(
         "Channel",
         &[
+            test_entry!(test_send_returns_item),
+            test_entry!(test_recv_drains_before_disconnect),
             test_entry!(test_try_recv_empty_then_item),
             test_entry!(test_try_recv_disconnected_drains_first),
             test_entry!(test_try_recv_multi_sender_disconnect),

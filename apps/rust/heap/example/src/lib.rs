@@ -127,10 +127,7 @@ fn app_main() {
     ove::log::try_init();
     log::info!("Rust example (heap mode): init");
 
-    // Construct an MPMC channel: clone Sender/Receiver into each
-    // closure rather than juggling Arc<Queue> by hand. The refcount
-    // lives inside the channel; we still detach the JoinHandles with
-    // core::mem::forget below so they outlive app_main.
+    // Move each endpoint into its worker so exiting drops the last handle.
     let (tx, rx) = channel::channel::<u32, 8>().expect("channel create");
     let last_value: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
@@ -151,7 +148,6 @@ fn app_main() {
         return;
     }
 
-    let tx_p = tx.clone();
     let producer = Thread::builder()
         .name(c"producer")
         .priority(Priority::Normal)
@@ -161,16 +157,19 @@ fn app_main() {
             let mut count: u32 = 0;
             loop {
                 count += 1;
-                match tx_p.try_send(count) {
+                match tx.try_send(count) {
                     Ok(()) => {}
-                    Err(ove::Error::Timeout) | Err(ove::Error::QueueFull) => {
-                        log::warn!("Producer: queue full, dropped {}", count)
+                    Err(channel::TrySendError::Full(item)) => {
+                        log::warn!("Producer: queue full, dropped {}", item)
                     }
-                    Err(ove::Error::NetClosed) => {
+                    Err(channel::TrySendError::Disconnected(_)) => {
                         log::warn!("Producer: receivers gone");
                         break;
                     }
-                    Err(_) => log::error!("Producer: unexpected send error"),
+                    Err(channel::TrySendError::Backend(item, error)) => {
+                        log::error!("Producer: sending {} failed: {}", item, error);
+                        break;
+                    }
                 }
                 Thread::sleep_ms(500);
             }
@@ -193,11 +192,14 @@ fn app_main() {
                             log::info!("Consumer: count = {}", val);
                         }
                     }
-                    Err(ove::Error::NetClosed) => {
+                    Err(channel::RecvError::Disconnected) => {
                         log::warn!("Consumer: senders gone");
                         break;
                     }
-                    Err(_) => log::error!("Consumer: receive error"),
+                    Err(channel::RecvError::Backend(error)) => {
+                        log::error!("Consumer: receive failed: {}", error);
+                        break;
+                    }
                 }
             }
         })

@@ -37,22 +37,23 @@ fn app_main() {
     let (tx, rx) = channel::channel::<u32, 8>()
         .expect("channel create");
 
-    // Producer: clone the Sender into the closure. The channel-side
-    // refcount keeps the queue alive for the program lifetime.
-    let tx_p = tx.clone();
+    // Move the only sender into the producer.
     let producer = Thread::builder()
         .name(c"producer")
         .priority(Priority::Normal)
         .stack_size(4096)
         .spawn(move |_tok| {
             for n in 0u32.. {
-                match tx_p.try_send(n) {
+                match tx.try_send(n) {
                     Ok(()) => {}
-                    Err(ove::Error::QueueFull) => {
-                        log::warn!("queue full, dropped {n}")
+                    Err(channel::TrySendError::Full(item)) => {
+                        log::warn!("queue full, dropped {item}")
                     }
-                    Err(ove::Error::NetClosed) => break,  // all receivers gone
-                    Err(e) => log::error!("send failed: {e:?}"),
+                    Err(channel::TrySendError::Disconnected(_)) => break,  // all receivers gone
+                    Err(channel::TrySendError::Backend(item, error)) => {
+                        log::error!("sending {item} failed: {error}");
+                        break;
+                    }
                 }
                 Thread::sleep_ms(500);
             }
@@ -68,17 +69,18 @@ fn app_main() {
             loop {
                 match rx.recv() {
                     Ok(n) => log::info!("got {n}"),
-                    Err(ove::Error::NetClosed) => break,  // all senders gone
-                    Err(e) => log::error!("recv failed: {e:?}"),
+                    Err(channel::RecvError::Disconnected) => break,  // all senders gone
+                    Err(channel::RecvError::Backend(error)) => {
+                        log::error!("receive failed: {error}");
+                        break;
+                    }
                 }
             }
         })
         .expect("consumer spawn");
 
-    // Threads outlive the closure — detach the handles so Drop doesn't
-    // call request_stop when app_main exits.
-    core::mem::forget(producer);
-    core::mem::forget(consumer);
+    producer.detach();
+    consumer.detach();
 
     ove::run();
 }
@@ -116,11 +118,13 @@ including the ones cloned into spawned threads.
 
 - **`Sender` / `Receiver` are `Clone`** — no `Arc::clone(&queue)`
   juggling, no `Arc<Queue<u32, 8>>` typing noise.
-- **Half-closed detection** — `recv()` returns
-  [`Error::NetClosed`](../api/index.md#error-codes) once every
-  `Sender` has been dropped *and* the queue is drained. `send()`
-  returns the same once every `Receiver` is gone. Bare `Queue::recv`
-  can't tell because it has no notion of producer lifetime.
+- **Disconnection** — after the last sender drops, `recv()` drains
+  buffered items before returning `RecvError::Disconnected`. With no
+  receivers, `send(item)` returns `SendError::Disconnected(item)`.
+  Dropping a peer cannot yet wake a call blocked on the queue.
+- **Retrying a send** — `TrySendError::Full(item)` lets you retry when
+  space becomes available. Both send error types provide `into_inner()`
+  to recover the item. The `Backend` variants preserve the native error.
 - **Single API across heap and zero-heap** — the `channel()` factory
   for heap, `Sender::from_static` / `Receiver::from_static` for
   zero-heap; everything downstream is identical.

@@ -9,74 +9,134 @@
 //! [`Sender<T, N>`] and [`Receiver<T, N>`] are cloneable handles to a
 //! shared backing [`crate::Queue`]. Multiple producers can hold their
 //! own [`Sender`]; multiple consumers can hold their own [`Receiver`].
-//! The semantics match `std::sync::mpsc` / `crossbeam::channel`:
 //!
-//! - `Sender::send` blocks until the queue accepts the item, or returns
-//!   [`Error::NetClosed`] if all receivers have been dropped.
-//! - `Receiver::recv` blocks until a producer sends, or returns
-//!   [`Error::NetClosed`] if all senders have been dropped.
-//! - `Sender::try_send` is the non-blocking send: it returns
-//!   [`Error::Timeout`] when the queue is momentarily full, or
-//!   [`Error::NetClosed`] once all receivers have been dropped.  (The
-//!   underlying [`crate::Queue`] reports full as `Error::QueueFull`; the
-//!   channel maps that to the above.)
-//! - `Receiver::try_recv` is the non-blocking receive: it returns
-//!   [`TryRecvError::Empty`] when the queue is momentarily empty but
-//!   senders remain, or [`TryRecvError::Disconnected`] once the queue is
-//!   empty *and* all senders have been dropped — matching
-//!   `std::sync::mpsc::Receiver::try_recv`.
+//! Failed sends return the item. Non-blocking calls distinguish a full
+//! or empty queue from a disconnected peer. Receivers drain queued items
+//! before reporting disconnection. Backend failures carry the original
+//! [`Error`]. A blocking call already waiting on the queue can remain
+//! blocked if the last peer drops.
 //!
 //! Variants:
 //!
-//! - **Heap mode** ([`channel`]) — convenience constructor that
+//! - **Heap mode** (`channel()`) — convenience constructor that
 //!   allocates the queue + a refcount on the heap. Requires the
 //!   `alloc` feature.
 //! - **Static mode** ([`Sender::from_static`]) — wraps a caller-owned
-//!   `&'static Queue<T, N>` for zero-heap builds; refcount lives in a
-//!   companion `&'static AtomicUsize` you provide.
+//!   `&'static Queue<T, N>` for zero-heap builds; the counts live in a
+//!   pair of caller-owned atomic counters.
 //!
-//! Mirrors `zephyr::sync::channel::{Sender, Receiver}` but rides on
-//! the existing `ove_queue_*` FFI so frames can bridge to C producers
-//! / consumers (the C side just calls `ove_queue_send` / `_receive`
-//! and stays oblivious of the Rust-side refcount).
+//! Use a bare [`crate::Queue`] for C peers outside the channel counts.
 
 use ::core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::error::{Error, Result};
+use crate::error::Error;
 use crate::queue::Queue;
 
 #[cfg(all(feature = "alloc", not(zero_heap)))]
 extern crate alloc;
 
-/// Error returned by [`Receiver::try_recv`].
-///
-/// Mirrors [`std::sync::mpsc::TryRecvError`]: distinguishes a channel
-/// that is *momentarily* empty (an item may still arrive) from one that
-/// is empty *and* permanently closed (every [`Sender`] has been dropped,
-/// so no item ever will).
+/// Failure to send an item with [`Sender::send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendError<T> {
+    /// All receivers have been dropped.
+    Disconnected(T),
+    /// The queue operation failed.
+    Backend(T, Error),
+}
+
+impl<T> SendError<T> {
+    /// Recover the unsent item.
+    pub fn into_inner(self) -> T {
+        match self {
+            Self::Disconnected(item) | Self::Backend(item, _) => item,
+        }
+    }
+}
+
+impl<T> core::fmt::Display for SendError<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Disconnected(_) => f.write_str("sending on a disconnected channel"),
+            Self::Backend(_, error) => write!(f, "channel send failed: {error}"),
+        }
+    }
+}
+
+impl<T: core::fmt::Debug> core::error::Error for SendError<T> {}
+
+/// Failure to send an item with [`Sender::try_send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrySendError<T> {
+    /// The queue is currently full.
+    Full(T),
+    /// All receivers have been dropped.
+    Disconnected(T),
+    /// The queue operation failed.
+    Backend(T, Error),
+}
+
+impl<T> TrySendError<T> {
+    /// Recover the unsent item.
+    pub fn into_inner(self) -> T {
+        match self {
+            Self::Full(item) | Self::Disconnected(item) | Self::Backend(item, _) => item,
+        }
+    }
+}
+
+impl<T> core::fmt::Display for TrySendError<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Full(_) => f.write_str("sending on a full channel"),
+            Self::Disconnected(_) => f.write_str("sending on a disconnected channel"),
+            Self::Backend(_, error) => write!(f, "channel send failed: {error}"),
+        }
+    }
+}
+
+impl<T: core::fmt::Debug> core::error::Error for TrySendError<T> {}
+
+/// Failure to receive an item with [`Receiver::recv`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecvError {
+    /// All senders have been dropped and the queue is drained.
+    Disconnected,
+    /// The queue operation failed.
+    Backend(Error),
+}
+
+impl core::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Disconnected => f.write_str("receiving on a disconnected channel"),
+            Self::Backend(error) => write!(f, "channel receive failed: {error}"),
+        }
+    }
+}
+
+impl core::error::Error for RecvError {}
+
+/// Failure to receive an item with [`Receiver::try_recv`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryRecvError {
-    /// The channel is currently empty, but senders are still alive — an
-    /// item may become available later.
+    /// The queue is currently empty and senders remain.
     Empty,
-    /// The channel is empty *and* every [`Sender`] has been dropped, so
-    /// no further item can ever arrive.
+    /// All senders have been dropped and the queue is drained.
     Disconnected,
+    /// The queue operation failed.
+    Backend(Error),
 }
 
 impl core::fmt::Display for TryRecvError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            TryRecvError::Empty => write!(f, "receiving on an empty channel"),
-            TryRecvError::Disconnected => {
-                write!(f, "receiving on an empty and disconnected channel")
-            }
+            Self::Empty => f.write_str("receiving on an empty channel"),
+            Self::Disconnected => f.write_str("receiving on a disconnected channel"),
+            Self::Backend(error) => write!(f, "channel receive failed: {error}"),
         }
     }
 }
 
-// `std::error::Error` re-exports `core::error::Error`, so this single impl
-// covers both `no_std` and `std` consumers.
 impl core::error::Error for TryRecvError {}
 
 /// Shared refcount + queue handle for the heap-mode allocation.
@@ -124,7 +184,8 @@ enum ReceiverState<T: Copy + 'static, const N: usize> {
 /// `CONFIG_OVE_ZERO_HEAP=y`). Zero-heap callers must use
 /// [`Sender::from_static`] + [`Receiver::from_static`] instead.
 #[cfg(all(feature = "alloc", not(zero_heap)))]
-pub fn channel<T: Copy + 'static, const N: usize>() -> Result<(Sender<T, N>, Receiver<T, N>)> {
+pub fn channel<T: Copy + 'static, const N: usize>() -> crate::Result<(Sender<T, N>, Receiver<T, N>)>
+{
     let inner = alloc::sync::Arc::new(ChannelInner {
         queue: Queue::<T, N>::new()?,
         tx_count: AtomicUsize::new(1),
@@ -223,22 +284,27 @@ impl<T: Copy + 'static, const N: usize> Sender<T, N> {
         }
     }
 
-    /// Send an item. Blocks until the queue accepts it, or returns
-    /// [`Error::NetClosed`] if every [`Receiver`] has been dropped.
-    pub fn send(&self, item: T) -> Result<()> {
-        if rx_count_of(&self.state).load(Ordering::Acquire) == 0 {
-            return Err(Error::NetClosed);
+    /// Send an item, waiting for space if necessary.
+    pub fn send(&self, item: T) -> Result<(), SendError<T>> {
+        if self.receiver_count() == 0 {
+            return Err(SendError::Disconnected(item));
         }
-        queue_of(&self.state).send(&item)
+        queue_of(&self.state)
+            .send(&item)
+            .map_err(|error| SendError::Backend(item, error))
     }
 
-    /// Non-blocking send. Returns [`Error::QueueFull`] when full,
-    /// [`Error::NetClosed`] when all receivers are gone.
-    pub fn try_send(&self, item: T) -> Result<()> {
-        if rx_count_of(&self.state).load(Ordering::Acquire) == 0 {
-            return Err(Error::NetClosed);
+    /// Send without waiting for space.
+    pub fn try_send(&self, item: T) -> Result<(), TrySendError<T>> {
+        if self.receiver_count() == 0 {
+            return Err(TrySendError::Disconnected(item));
         }
-        queue_of(&self.state).try_send(&item)
+        queue_of(&self.state)
+            .try_send(&item)
+            .map_err(|error| match error {
+                Error::QueueFull => TrySendError::Full(item),
+                other => TrySendError::Backend(item, other),
+            })
     }
 
     /// Number of currently-live [`Sender`] handles. Snapshot only —
@@ -303,39 +369,31 @@ impl<T: Copy + 'static, const N: usize> Receiver<T, N> {
         }
     }
 
-    /// Receive an item. Blocks until a sender posts, or returns
-    /// [`Error::NetClosed`] when every [`Sender`] has been dropped *and*
-    /// the queue is empty.
-    pub fn recv(&self) -> Result<T> {
-        // Fast path: try non-blocking first; if it returns an item we
-        // don't care whether senders are still alive.
-        if let Ok(v) = queue_of_rx(&self.state).try_recv() {
-            return Ok(v);
+    /// Receive an item, waiting for a sender if necessary.
+    pub fn recv(&self) -> Result<T, RecvError> {
+        match self.try_recv() {
+            Ok(item) => Ok(item),
+            Err(TryRecvError::Empty) => queue_of_rx(&self.state).recv().map_err(RecvError::Backend),
+            Err(TryRecvError::Disconnected) => Err(RecvError::Disconnected),
+            Err(TryRecvError::Backend(error)) => Err(RecvError::Backend(error)),
         }
-        if tx_count_of_rx(&self.state).load(Ordering::Acquire) == 0 {
-            return Err(Error::NetClosed);
-        }
-        queue_of_rx(&self.state).recv()
     }
 
-    /// Non-blocking receive. Returns the item if one is ready, otherwise
-    /// [`TryRecvError::Empty`] when senders are still alive, or
-    /// [`TryRecvError::Disconnected`] when the channel is empty *and*
-    /// every [`Sender`] has been dropped.  Mirrors
-    /// [`std::sync::mpsc::Receiver::try_recv`].
-    pub fn try_recv(&self) -> core::result::Result<T, TryRecvError> {
-        // Fast path: a successful non-blocking read wins regardless of
-        // sender liveness (mirrors `recv`).
-        if let Ok(v) = queue_of_rx(&self.state).try_recv() {
-            return Ok(v);
-        }
-        // Empty now (QueueEmpty / Timeout / WouldBlock all mean "nothing
-        // ready"): disambiguate momentarily-empty from disconnected by the
-        // live-sender count.
-        if tx_count_of_rx(&self.state).load(Ordering::Acquire) == 0 {
-            Err(TryRecvError::Disconnected)
-        } else {
-            Err(TryRecvError::Empty)
+    /// Receive without waiting. Drain buffered items before reporting disconnection.
+    pub fn try_recv(&self) -> Result<T, TryRecvError> {
+        let queue = queue_of_rx(&self.state);
+        match queue.try_recv() {
+            Ok(item) => Ok(item),
+            Err(Error::QueueEmpty) if self.sender_count() == 0 => {
+                // A sender may have queued its last item between the empty
+                // read and our acquire of the final drop.
+                queue.try_recv().map_err(|error| match error {
+                    Error::QueueEmpty => TryRecvError::Disconnected,
+                    other => TryRecvError::Backend(other),
+                })
+            }
+            Err(Error::QueueEmpty) => Err(TryRecvError::Empty),
+            Err(error) => Err(TryRecvError::Backend(error)),
         }
     }
 

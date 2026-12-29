@@ -92,8 +92,9 @@
 //! warrant first-class support:
 //!
 //! - [`channel`] — crossbeam-style MPMC `Sender` / `Receiver` over the
-//!   existing [`Queue`] FFI. Cloneable halves, refcounted, with
-//!   half-closed detection ([`Error::NetClosed`]). Heap mode uses an
+//!   existing [`Queue`] FFI. Both halves are cloneable. Each operation
+//!   reports peer closure through its own error type's `Disconnected`
+//!   variant. Receivers drain buffered items first. Heap mode uses an
 //!   internal `Arc`; zero-heap uses [`channel::Sender::from_static`] /
 //!   [`channel::Receiver::from_static`] against caller-supplied counters.
 //! - [`config`] — every `CONFIG_OVE_*` symbol from `ove_config.h`

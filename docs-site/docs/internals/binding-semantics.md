@@ -276,13 +276,13 @@ directly.
 
 | Contract | C++ | Rust `Queue` | Zig | Rust `channel` |
 |---|---|---|---|---|
-| Blocking receive | `receive(T&)` (abort on fail) | `recv() -> Result<T>` | `recv() -> T` (infallible, forever) | `Receiver::recv() -> Result<T>` (`NetClosed` when senders gone) |
+| Blocking receive | `receive(T&)` (abort on fail) | `recv() -> Result<T>` | `recv() -> T` (infallible, forever) | `Receiver::recv() -> Result<T, RecvError>` |
 | Bounded-wait receive | `try_receive_for(T&, dur) -> Result<void>` | `try_recv_for(dur) -> Result<T>` | `recvFor(dur) -> …!T` | — |
 | **Non-blocking receive** | `try_receive() -> Result<T>` (value); legacy `try_receive(T&) -> bool` | `try_recv() -> Result<T>` (`QueueEmpty`) | `tryRecv() -> ?T` | `try_recv() -> Result<T, TryRecvError>` |
-| Send (bounded-wait) | `try_send_for(const T&, dur) -> Result<void>` | `try_send_for(dur) -> Result<()>` | `sendFor(dur) -> …!void` | `Sender::try_send(T) -> Result<()>` |
+| Send (bounded-wait) | `try_send_for(const T&, dur) -> Result<void>` | `try_send_for(dur) -> Result<()>` | `sendFor(dur) -> …!void` | — |
 | Queue empty (non-blocking) | `Error::QueueEmpty` | `Error::QueueEmpty` | `null` | `TryRecvError::Empty` |
-| Queue full | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` | `Error::Timeout` / `Error::NetClosed` |
-| Peer closed | n/a (no peers) | n/a (no peers) | n/a (no peers) | `NetClosed` (recv) / `TryRecvError::Disconnected` (try_recv) |
+| Queue full | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` | `TrySendError::Full(item)` |
+| Peer closed | n/a (no peers) | n/a (no peers) | n/a (no peers) | `Disconnected` on each channel error type |
 | Occupancy (snapshot) | `size()` / `size_from_isr()` / `capacity()` / `empty()` / `full()` | `len()` / `len_from_isr()` / `capacity()` / `is_empty()` / `is_full()` | `len()` / `lenFromIsr()` / `capacity()` / `isEmpty()` / `isFull()` | — |
 
 **Contract notes**
@@ -295,6 +295,13 @@ directly.
   channel. `Receiver::try_recv` returns `TryRecvError::Empty` while a sender is
   alive and `TryRecvError::Disconnected` once the queue is drained *and* every
   `Sender` is gone (as `std::sync::mpsc`). A bare `Queue` is never disconnected.
+- Rust channel callers should match `Disconnected` in place of
+  `Error::NetClosed`. The `send` and `try_send` methods return
+  `Result<(), SendError<T>>` and `Result<(), TrySendError<T>>` respectively.
+  Both errors retain the unsent item for `into_inner()`. Match
+  `TrySendError::Full(item)` for backpressure. All four operations preserve
+  native failures in `Backend`. Calls already blocked on a queue can remain
+  blocked after the last peer drops.
 - Zig's forever-blocking `recv()` is infallible (`T`, not `!T`): a forever wait
   either returns an item or the program is mis-built.
 - Native initialization validates nonzero dimensions, size overflow and provider
