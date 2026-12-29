@@ -9,9 +9,9 @@
 #include "../framework/ove_test.h"
 #include "../framework/ove_test_isr.h"
 #include <stdatomic.h>
+#include <string.h>
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 #include "FreeRTOS.h"
-#include <string.h>
 #endif
 
 OVE_TEST_STORAGE(ove_workqueue_storage_t, s_wq_storage);
@@ -79,6 +79,22 @@ static void test_wq_create_destroy(void **state)
 	assert_non_null(wq);
 	ove_test_workqueue_destroy(wq);
 }
+
+#ifdef CONFIG_OVE_RTOS_ZEPHYR
+static void test_wq_restart_static(void **state)
+{
+	(void)state;
+	/* Zephyr checks the queue's started flag even on the first start. */
+	memset(&s_wq_storage, 0xff, sizeof(s_wq_storage));
+	for (int i = 0; i < 2; i++) {
+		ove_workqueue_t wq = NULL;
+		OVE_TEST_ASSERT_OK(ove_workqueue_init(&wq, &s_wq_storage, "restart",
+						      OVE_PRIO_NORMAL, 4096, s_wq_stack));
+		assert_non_null(wq);
+		ove_workqueue_deinit(wq);
+	}
+}
+#endif
 
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 #define HALF_MIN_STACK_SIZE (configMINIMAL_STACK_SIZE * sizeof(StackType_t) / 2)
@@ -634,6 +650,9 @@ int test_workqueue_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test_setup(test_wq_create_destroy, wq_setup),
+#ifdef CONFIG_OVE_RTOS_ZEPHYR
+		cmocka_unit_test_setup(test_wq_restart_static, wq_setup),
+#endif
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 		cmocka_unit_test_setup(test_wq_uses_supplied_stack_bounds, wq_setup),
 #endif

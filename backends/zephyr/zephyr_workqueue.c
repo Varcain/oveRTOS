@@ -7,6 +7,7 @@
  */
 
 #include "ove/workqueue.h"
+#include "ove/irq.h"
 #include "ove_stack_validate.h"
 #include "ove/storage.h"
 #include "ove_zephyr_priority.h"
@@ -63,11 +64,12 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 	}
 	storage->stack_size = stack_size;
 
+	k_work_queue_init(&storage->work_q);
 	k_work_queue_start(&storage->work_q, storage->stack, stack_size,
 			   ove_zephyr_map_priority(priority), NULL);
 
 	if (name != NULL) {
-		k_thread_name_set(&storage->work_q.thread, name);
+		k_thread_name_set(k_work_queue_thread_get(&storage->work_q), name);
 	}
 
 	*wq = storage;
@@ -76,14 +78,22 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 
 void ove_workqueue_deinit(ove_workqueue_t wq)
 {
-	if (wq != NULL) {
-		k_work_queue_drain(&wq->work_q, false);
-		k_thread_abort(&wq->work_q.thread);
-		if (wq->heap_stack && wq->stack != NULL) {
-			k_thread_stack_free(wq->stack);
-			wq->stack = NULL;
-			wq->heap_stack = 0;
-		}
+	if (wq == NULL)
+		return;
+	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING) ||
+	    k_current_get() == k_work_queue_thread_get(&wq->work_q))
+		__builtin_trap();
+
+	/* Stop requires a plugged queue and joins the worker before the
+	 * caller can reuse either the queue or its stack. */
+	int drained = k_work_queue_drain(&wq->work_q, true);
+	if ((drained != 0 && drained != 1) || k_work_queue_stop(&wq->work_q, K_FOREVER) != 0)
+		__builtin_trap();
+	if (wq->heap_stack) {
+		if (k_thread_stack_free(wq->stack) != 0)
+			__builtin_trap();
+		wq->stack = NULL;
+		wq->heap_stack = 0;
 	}
 }
 
