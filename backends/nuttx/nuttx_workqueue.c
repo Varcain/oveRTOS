@@ -243,13 +243,13 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 	return OVE_OK;
 }
 
-int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)
+int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage, ove_workqueue_t wq,
+			 ove_work_fn handler)
 {
-	if (work == NULL || storage == NULL || handler == NULL) {
+	if (work == NULL || storage == NULL || wq == NULL || handler == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 
-	storage->owner = NULL;
 	storage->handler = handler;
 	storage->delay_ms = 0;
 	storage->state = WORK_IDLE;
@@ -258,6 +258,7 @@ int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 		return OVE_ERR_NO_MEMORY;
 	storage->completion_sem_inited = 1;
 
+	ove_work_retain_owner(storage, wq);
 	*work = storage;
 	return OVE_OK;
 }
@@ -277,12 +278,12 @@ int ove_work_deinit_checked(ove_work_t work)
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
 
-static int submit_with_delay(ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms)
+static int submit_with_delay(ove_work_t work, uint32_t delay_ms)
 {
-	struct ove_workqueue *nwq = wq;
+	struct ove_workqueue *nwq = ove_work_owner(work);
 	struct ove_work *nw = work;
 	irqstate_t flags;
-	if (!ove_work_target_valid(nwq, nw))
+	if (!nwq)
 		return OVE_ERR_INVALID_PARAM;
 	if (!nwq->running)
 		return OVE_ERR_BUSY;
@@ -318,19 +319,19 @@ static int submit_with_delay(ove_workqueue_t wq, ove_work_t work, uint32_t delay
 	return OVE_OK;
 }
 
-int ove_work_submit(ove_workqueue_t wq, ove_work_t work)
+int ove_work_schedule(ove_work_t work)
 {
-	return submit_with_delay(wq, work, 0);
+	return submit_with_delay(work, 0);
 }
 
 /* The thread path above without its one wait: a free slot is taken with a
  * try-wait, and the ring is guarded by a critical section, which an
  * interrupt can enter, not a mutex. */
-int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work)
+int ove_work_schedule_from_isr(ove_work_t work)
 {
-	struct ove_workqueue *nwq = wq;
+	struct ove_workqueue *nwq = ove_work_owner(work);
 	struct ove_work *nw = work;
-	if (!ove_work_target_valid(nwq, nw))
+	if (!nwq)
 		return OVE_ERR_INVALID_PARAM;
 	if (!nwq->running)
 		return OVE_ERR_BUSY;
@@ -364,9 +365,9 @@ int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work)
 	return OVE_OK;
 }
 
-int ove_work_submit_delayed(ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms)
+int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
 {
-	return submit_with_delay(wq, work, delay_ms);
+	return submit_with_delay(work, delay_ms);
 }
 
 int ove_work_cancel(ove_work_t work)

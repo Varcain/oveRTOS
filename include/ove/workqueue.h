@@ -28,9 +28,7 @@
  * @ref ove_work_deinit (both modes) and a heap-only pair @ref ove_work_bind /
  * @ref ove_work_free. Deinitialising or freeing an item synchronously drains
  * any queued, delayed, or running use of its storage. To change queues,
- * close the item and create it again. Legacy ove_work_init variants create
- * unbound items. Legacy ove_work_submit variants reject a bound item on a
- * different queue with OVE_ERR_INVALID_PARAM.
+ * close the item and create it again.
  *
  * @note Requires @c CONFIG_OVE_WORKQUEUE.
  * @{
@@ -54,7 +52,7 @@ extern "C" {
  *
  * Called on the work queue's own thread, one item at a time.  The @p work
  * handle is the item's storage, so a handler recovers per-item context from
- * it (see @ref ove_work_init_static).  Submitting the same item from its
+ * it (see @ref ove_work_bind_static).  Submitting the same item from its
  * handler is rejected as busy; recurring work needs another item, a timer,
  * or an external submitter.
  *
@@ -91,9 +89,8 @@ OVE_NODISCARD int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_
  * @brief Stop a caller-backed queue and release its RTOS resources.
  *
  * Exclude concurrent binding and other queue operations. Close every bound
- * item and any legacy item submitted to this queue first. The caller must
- * enforce this order for legacy unbound items. Call from another
- * thread that can block. Native shutdown failures trap.
+ * item first. Call from another thread that can block. Native shutdown
+ * failures trap.
  *
  * @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.
  * @return OVE_OK when the queue storage and stack may be reused,
@@ -110,32 +107,10 @@ OVE_NODISCARD int ove_workqueue_deinit_checked(ove_workqueue_t wq);
 void ove_workqueue_deinit(ove_workqueue_t wq);
 
 /**
- * @brief Initialise caller storage like @ref ove_work_init_static and bind
- *        the item to a live queue. Exclude queue shutdown during binding.
+ * @brief Bind a work item in caller-provided storage to a live queue.
  *
- * On success the handle equals @p storage. Even idle and cancelled items
+ * Exclude queue shutdown during binding. Even idle and cancelled items
  * retain @p wq until successful cleanup. Failure retains no queue.
- * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for NULL or another
- *         negative error code on failure.
- */
-OVE_NODISCARD int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage,
-				       ove_workqueue_t wq, ove_work_fn handler);
-
-/** Schedule a bound item like @ref ove_work_submit. All schedule variants
- * return OVE_ERR_INVALID_PARAM for NULL or unbound items. */
-OVE_NODISCARD int ove_work_schedule(ove_work_t work);
-
-/** Schedule a bound item from an interrupt like @ref ove_work_submit_from_isr. */
-OVE_NODISCARD int ove_work_schedule_from_isr(ove_work_t work);
-
-/** Schedule a bound item after a delay like @ref ove_work_submit_delayed. */
-OVE_NODISCARD int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms);
-
-/**
- * @brief Initialise a work item using caller-provided static storage.
- *
- * Associates the @p handler function with the work item. The item must be
- * initialised before it can be submitted to a work queue.
  *
  * The handle written to @p work is @p storage itself, and that same handle is
  * passed to @p handler.  A caller that embeds @p storage in its own structure
@@ -144,12 +119,14 @@ OVE_NODISCARD int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms);
  *
  * @param[out] work     Receives the initialised work handle.
  * @param[in]  storage  Pointer to statically-allocated work item storage.
+ * @param[in]  wq       Queue that will execute this work item.
  * @param[in]  handler  Function to call when the work item is executed.
- * @return OVE_OK on success, negative error code on failure.
+ * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for NULL or another
+ *         negative error code on failure.
  * @note Requires @c CONFIG_OVE_WORKQUEUE.
  */
-OVE_NODISCARD int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage,
-				       ove_work_fn handler);
+OVE_NODISCARD int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage,
+				       ove_workqueue_t wq, ove_work_fn handler);
 
 /**
  * @brief Drain a caller-backed work item and release its RTOS resources.
@@ -159,7 +136,7 @@ OVE_NODISCARD int ove_work_init_static(ove_work_t *work, ove_work_storage_t *sto
  * cancels pending work and waits for a running handler and native completion.
  * Native cleanup failures trap.
  *
- * @param[in] work  Work handle from @ref ove_work_bind_static or @ref ove_work_init_static.
+ * @param[in] work  Work handle from @ref ove_work_bind_static.
  * @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,
  *         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry
  *         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE
@@ -178,25 +155,12 @@ void ove_work_deinit(ove_work_t work);
 OVE_NODISCARD int ove_work_bind(ove_work_t *work, ove_workqueue_t wq, ove_work_fn handler);
 
 /**
- * @brief Allocate and initialise a heap-backed work item.
- *
- * Allocates the work item control structure from the heap and associates
- * @p handler with it.
- *
- * @param[out] work     Receives the created work handle.
- * @param[in]  handler  Function to call when the work item is executed.
- * @return OVE_OK on success, negative error code on failure.
- * @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE.
- */
-OVE_NODISCARD int ove_work_init(ove_work_t *work, ove_work_fn handler);
-
-/**
  * @brief Drain and free a heap-allocated work item.
  *
  * Follow the same exclusive access and queue lifetime requirements as
  * @ref ove_work_deinit_checked. Native cleanup failures trap.
  *
- * @param[in] work  Work handle from @ref ove_work_bind or @ref ove_work_init.
+ * @param[in] work  Work handle from @ref ove_work_bind.
  * @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,
  *         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry
  *         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE
@@ -253,49 +217,49 @@ void ove_workqueue_destroy(ove_workqueue_t wq);
 /**
  * @brief Submit a work item for immediate execution on the work queue.
  *
- * Enqueues @p work for execution on @p wq.
+ * Enqueues @p work on its bound queue. All scheduling functions return
+ * OVE_ERR_INVALID_PARAM for NULL.
  *
  * Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a
  * task-level critical section here, or on NuttX, which may wait for room in
  * the queue (Zephyr's is ISR-safe); from an
- * interrupt, use ove_work_submit_from_isr().
+ * interrupt, use ove_work_schedule_from_isr().
  *
  * On a full queue FreeRTOS fails at once, while NuttX waits, with no
  * timeout, for room.
  *
- * @param[in] wq    Target work queue handle.
  * @param[in] work  Work item handle to submit.
  * @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,
  *         delayed or running, @c OVE_ERR_TIMEOUT when the engine cannot
  *         enqueue it (FreeRTOS: the queue is full; Zephyr: the queue is
- *         draining or not started), or another negative error code.
+ *         draining or not started), @c OVE_ERR_NO_MEMORY for a full host
+ *         test queue, or another negative error code.
  */
-OVE_NODISCARD int ove_work_submit(ove_workqueue_t wq, ove_work_t work);
+OVE_NODISCARD int ove_work_schedule(ove_work_t work);
 
 /**
  * @brief Submit a work item for immediate execution from an interrupt.
  *
- * Non-blocking ISR-safe variant of ove_work_submit(): it never waits, and a
+ * Non-blocking ISR-safe variant of ove_work_schedule(): it never waits, and a
  * queue with no room fails at once.  The handler still runs on the work
  * queue's thread.  On FreeRTOS, call it only from interrupts at or below
  * @c configMAX_SYSCALL_INTERRUPT_PRIORITY, like every @c _from_isr call.
  * There is no interrupt-safe delayed submit or cancel.
  *
- * @param[in] wq    Target work queue handle.
  * @param[in] work  Work item handle to submit.
  * @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,
  *         delayed or running or the queue is stopping, @c OVE_ERR_QUEUE_FULL
  *         if the queue has no room (FreeRTOS, NuttX and the host test
  *         backend; Zephyr's queue cannot fill), or @c OVE_ERR_INVALID_PARAM.
  *
- * @see ove_work_submit
+ * @see ove_work_schedule
  */
-OVE_NODISCARD int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work);
+OVE_NODISCARD int ove_work_schedule_from_isr(ove_work_t work);
 
 /**
  * @brief Submit a work item for execution after a delay.
  *
- * Schedules @p work to run on @p wq after at least @p delay_ms milliseconds
+ * Schedules @p work to run on its bound queue after at least @p delay_ms milliseconds
  * have elapsed. The item may be cancelled before the delay expires using
  * @ref ove_work_cancel.
  *
@@ -308,12 +272,11 @@ OVE_NODISCARD int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work);
  * expires, the item is dropped without running and without an error; on
  * NuttX the delay is slept on the queue's single worker once the item is
  * dequeued, so it starts then rather than at submission and holds up every
- * item behind it.  Like ove_work_submit(), it waits with no timeout on a
+ * item behind it.  Like ove_work_schedule(), it waits with no timeout on a
  * full queue on NuttX, and on FreeRTOS it waits with no timeout for room in
  * the timer command queue once the scheduler runs (before that it can fail
  * with @c OVE_ERR_TIMEOUT).
  *
- * @param[in] wq        Target work queue handle.
  * @param[in] work      Work item handle to schedule.
  * @param[in] delay_ms  Minimum delay before execution in milliseconds.
  * @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,
@@ -321,7 +284,7 @@ OVE_NODISCARD int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work);
  *         draining or not started (on FreeRTOS only before the scheduler
  *         runs), or another negative error code.
  */
-OVE_NODISCARD int ove_work_submit_delayed(ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms);
+OVE_NODISCARD int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms);
 
 /**
  * @brief Cancel a pending work item before it executes.
@@ -341,7 +304,7 @@ int ove_work_cancel(ove_work_t work);
 /**
  * @brief Whether a work item is waiting to run.
  *
- * True while the item is queued or its submit_delayed delay is running —
+ * True while the item is queued or its delay is running —
  * the state ove_work_cancel() removes it from — and false once its handler
  * has started, so @c false does not mean a submit would succeed: an item
  * whose handler is running still gets @c OVE_ERR_BUSY.  A snapshot; callable
@@ -350,7 +313,7 @@ int ove_work_cancel(ove_work_t work);
  * @param[in] work  Work item handle.
  * @return @c true while queued or delayed; @c false otherwise or for NULL.
  *
- * @see ove_work_cancel, ove_work_submit
+ * @see ove_work_cancel, ove_work_schedule
  */
 bool ove_work_is_pending(ove_work_t work);
 
@@ -434,20 +397,6 @@ OVE_NODISCARD static inline int ove_work_schedule_delayed(ove_work_t w, uint32_t
 	(void)d;
 	return OVE_ERR_NOT_SUPPORTED;
 }
-OVE_NODISCARD static inline int ove_work_init(ove_work_t *w, ove_work_fn h)
-{
-	(void)w;
-	(void)h;
-	return OVE_ERR_NOT_SUPPORTED;
-}
-OVE_NODISCARD static inline int ove_work_init_static(ove_work_t *w, ove_work_storage_t *s,
-						     ove_work_fn h)
-{
-	(void)w;
-	(void)s;
-	(void)h;
-	return OVE_ERR_NOT_SUPPORTED;
-}
 OVE_NODISCARD static inline int ove_work_deinit_checked(ove_work_t w)
 {
 	(void)w;
@@ -467,26 +416,6 @@ static inline void ove_work_deinit(ove_work_t w)
 static inline void ove_work_free(ove_work_t w)
 {
 	(void)w;
-}
-OVE_NODISCARD static inline int ove_work_submit(ove_workqueue_t wq, ove_work_t w)
-{
-	(void)wq;
-	(void)w;
-	return OVE_ERR_NOT_SUPPORTED;
-}
-OVE_NODISCARD static inline int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t w)
-{
-	(void)wq;
-	(void)w;
-	return OVE_ERR_NOT_SUPPORTED;
-}
-OVE_NODISCARD static inline int ove_work_submit_delayed(ove_workqueue_t wq, ove_work_t w,
-							uint32_t d)
-{
-	(void)wq;
-	(void)w;
-	(void)d;
-	return OVE_ERR_NOT_SUPPORTED;
 }
 static inline int ove_work_cancel(ove_work_t w)
 {

@@ -2875,7 +2875,7 @@ unsafe extern "C" {
         user_data: *mut core::ffi::c_void,
     ) -> core::ffi::c_int;
 }
-#[doc = " @brief Prototype for a work item handler function.\n\n Called on the work queue's own thread, one item at a time.  The @p work\n handle is the item's storage, so a handler recovers per-item context from\n it (see @ref ove_work_init_static).  Submitting the same item from its\n handler is rejected as busy; recurring work needs another item, a timer,\n or an external submitter.\n\n @param[in] work  Handle of the work item being executed."]
+#[doc = " @brief Prototype for a work item handler function.\n\n Called on the work queue's own thread, one item at a time.  The @p work\n handle is the item's storage, so a handler recovers per-item context from\n it (see @ref ove_work_bind_static).  Submitting the same item from its\n handler is rejected as busy; recurring work needs another item, a timer,\n or an external submitter.\n\n @param[in] work  Handle of the work item being executed."]
 pub type ove_work_fn = Option<unsafe extern "C" fn(work: ove_work_t)>;
 unsafe extern "C" {
     #[doc = " @brief Initialise a work queue using caller-provided static storage.\n\n Creates the underlying RTOS thread with the given @p name, @p priority,\n @p stack_size, and pre-allocated @p stack buffer. The queue begins\n dispatching items as soon as the first work item is submitted.\n\n @param[out] wq          Receives the initialised work queue handle.\n @param[in]  storage     Pointer to statically-allocated work queue storage.\n @param[in]  name        Human-readable name for the underlying thread.\n @param[in]  priority    Thread priority for the work queue thread, at most\n                         @ref OVE_PRIO_MAX (larger values return OVE_ERR_INVALID_PARAM).\n @param[in]  stack_size  At least 512 bytes. Size for the actual workload.\n @param[in]  stack       Caller-provided stack, aligned to at least 8 bytes.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WORKQUEUE."]
@@ -2889,7 +2889,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Stop a caller-backed queue and release its RTOS resources.\n\n Exclude concurrent binding and other queue operations. Close every bound\n item and any legacy item submitted to this queue first. The caller must\n enforce this order for legacy unbound items. Call from another\n thread that can block. Native shutdown failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.\n @return OVE_OK when the queue storage and stack may be reused,\n         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY with bound items, on the worker\n         or in a context that cannot wait (queue unchanged, retry later),\n         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled."]
+    #[doc = " @brief Stop a caller-backed queue and release its RTOS resources.\n\n Exclude concurrent binding and other queue operations. Close every bound\n item first. Call from another thread that can block. Native shutdown\n failures trap.\n\n @param[in] wq  Work queue handle returned by @ref ove_workqueue_init.\n @return OVE_OK when the queue storage and stack may be reused,\n         OVE_ERR_INVALID_PARAM for NULL, OVE_ERR_BUSY with bound items, on the worker\n         or in a context that cannot wait (queue unchanged, retry later),\n         or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE is disabled."]
     pub fn ove_workqueue_deinit_checked(wq: ove_workqueue_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -2897,7 +2897,7 @@ unsafe extern "C" {
     pub fn ove_workqueue_deinit(wq: ove_workqueue_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Initialise caller storage like @ref ove_work_init_static and bind\n        the item to a live queue. Exclude queue shutdown during binding.\n\n On success the handle equals @p storage. Even idle and cancelled items\n retain @p wq until successful cleanup. Failure retains no queue.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for NULL or another\n         negative error code on failure."]
+    #[doc = " @brief Bind a work item in caller-provided storage to a live queue.\n\n Exclude queue shutdown during binding. Even idle and cancelled items\n retain @p wq until successful cleanup. Failure retains no queue.\n\n The handle written to @p work is @p storage itself, and that same handle is\n passed to @p handler.  A caller that embeds @p storage in its own structure\n can therefore recover that structure from the handler argument\n (container_of), which is how per-item context is attached.\n\n @param[out] work     Receives the initialised work handle.\n @param[in]  storage  Pointer to statically-allocated work item storage.\n @param[in]  wq       Queue that will execute this work item.\n @param[in]  handler  Function to call when the work item is executed.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for NULL or another\n         negative error code on failure.\n @note Requires @c CONFIG_OVE_WORKQUEUE."]
     pub fn ove_work_bind_static(
         work: *mut ove_work_t,
         storage: *mut ove_work_storage_t,
@@ -2906,27 +2906,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " Schedule a bound item like @ref ove_work_submit. All schedule variants\n return OVE_ERR_INVALID_PARAM for NULL or unbound items."]
-    pub fn ove_work_schedule(work: ove_work_t) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " Schedule a bound item from an interrupt like @ref ove_work_submit_from_isr."]
-    pub fn ove_work_schedule_from_isr(work: ove_work_t) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " Schedule a bound item after a delay like @ref ove_work_submit_delayed."]
-    pub fn ove_work_schedule_delayed(work: ove_work_t, delay_ms: u32) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " @brief Initialise a work item using caller-provided static storage.\n\n Associates the @p handler function with the work item. The item must be\n initialised before it can be submitted to a work queue.\n\n The handle written to @p work is @p storage itself, and that same handle is\n passed to @p handler.  A caller that embeds @p storage in its own structure\n can therefore recover that structure from the handler argument\n (container_of), which is how per-item context is attached.\n\n @param[out] work     Receives the initialised work handle.\n @param[in]  storage  Pointer to statically-allocated work item storage.\n @param[in]  handler  Function to call when the work item is executed.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WORKQUEUE."]
-    pub fn ove_work_init_static(
-        work: *mut ove_work_t,
-        storage: *mut ove_work_storage_t,
-        handler: ove_work_fn,
-    ) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " @brief Drain a caller-backed work item and release its RTOS resources.\n\n Stop submissions, exclude concurrent callers and keep the queue alive\n until cleanup succeeds. Call from another thread that can block. Cleanup\n cancels pending work and waits for a running handler and native completion.\n Native cleanup failures trap.\n\n @param[in] work  Work handle from @ref ove_work_bind_static or @ref ove_work_init_static.\n @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
+    #[doc = " @brief Drain a caller-backed work item and release its RTOS resources.\n\n Stop submissions, exclude concurrent callers and keep the queue alive\n until cleanup succeeds. Call from another thread that can block. Cleanup\n cancels pending work and waits for a running handler and native completion.\n Native cleanup failures trap.\n\n @param[in] work  Work handle from @ref ove_work_bind_static.\n @return OVE_OK when storage may be reused, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
     pub fn ove_work_deinit_checked(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -2942,11 +2922,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Allocate and initialise a heap-backed work item.\n\n Allocates the work item control structure from the heap and associates\n @p handler with it.\n\n @param[out] work     Receives the created work handle.\n @param[in]  handler  Function to call when the work item is executed.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WORKQUEUE and @c OVE_HEAP_WORKQUEUE."]
-    pub fn ove_work_init(work: *mut ove_work_t, handler: ove_work_fn) -> core::ffi::c_int;
-}
-unsafe extern "C" {
-    #[doc = " @brief Drain and free a heap-allocated work item.\n\n Follow the same exclusive access and queue lifetime requirements as\n @ref ove_work_deinit_checked. Native cleanup failures trap.\n\n @param[in] work  Work handle from @ref ove_work_bind or @ref ove_work_init.\n @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
+    #[doc = " @brief Drain and free a heap-allocated work item.\n\n Follow the same exclusive access and queue lifetime requirements as\n @ref ove_work_deinit_checked. Native cleanup failures trap.\n\n @param[in] work  Work handle from @ref ove_work_bind.\n @return OVE_OK after freeing the item, OVE_ERR_INVALID_PARAM for NULL,\n         OVE_ERR_BUSY if cancellation cannot wait (item retained, retry\n         later), or OVE_ERR_NOT_SUPPORTED when @c CONFIG_OVE_WORKQUEUE\n         is disabled."]
     pub fn ove_work_free_checked(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -2970,27 +2946,23 @@ unsafe extern "C" {
     pub fn ove_workqueue_destroy(wq: ove_workqueue_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Submit a work item for immediate execution on the work queue.\n\n Enqueues @p work for execution on @p wq.\n\n Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a\n task-level critical section here, or on NuttX, which may wait for room in\n the queue (Zephyr's is ISR-safe); from an\n interrupt, use ove_work_submit_from_isr().\n\n On a full queue FreeRTOS fails at once, while NuttX waits, with no\n timeout, for room.\n\n @param[in] wq    Target work queue handle.\n @param[in] work  Work item handle to submit.\n @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,\n         delayed or running, @c OVE_ERR_TIMEOUT when the engine cannot\n         enqueue it (FreeRTOS: the queue is full; Zephyr: the queue is\n         draining or not started), or another negative error code."]
-    pub fn ove_work_submit(wq: ove_workqueue_t, work: ove_work_t) -> core::ffi::c_int;
+    #[doc = " @brief Submit a work item for immediate execution on the work queue.\n\n Enqueues @p work on its bound queue. All scheduling functions return\n OVE_ERR_INVALID_PARAM for NULL.\n\n Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a\n task-level critical section here, or on NuttX, which may wait for room in\n the queue (Zephyr's is ISR-safe); from an\n interrupt, use ove_work_schedule_from_isr().\n\n On a full queue FreeRTOS fails at once, while NuttX waits, with no\n timeout, for room.\n\n @param[in] work  Work item handle to submit.\n @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,\n         delayed or running, @c OVE_ERR_TIMEOUT when the engine cannot\n         enqueue it (FreeRTOS: the queue is full; Zephyr: the queue is\n         draining or not started), @c OVE_ERR_NO_MEMORY for a full host\n         test queue, or another negative error code."]
+    pub fn ove_work_schedule(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Submit a work item for immediate execution from an interrupt.\n\n Non-blocking ISR-safe variant of ove_work_submit(): it never waits, and a\n queue with no room fails at once.  The handler still runs on the work\n queue's thread.  On FreeRTOS, call it only from interrupts at or below\n @c configMAX_SYSCALL_INTERRUPT_PRIORITY, like every @c _from_isr call.\n There is no interrupt-safe delayed submit or cancel.\n\n @param[in] wq    Target work queue handle.\n @param[in] work  Work item handle to submit.\n @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,\n         delayed or running or the queue is stopping, @c OVE_ERR_QUEUE_FULL\n         if the queue has no room (FreeRTOS, NuttX and the host test\n         backend; Zephyr's queue cannot fill), or @c OVE_ERR_INVALID_PARAM.\n\n @see ove_work_submit"]
-    pub fn ove_work_submit_from_isr(wq: ove_workqueue_t, work: ove_work_t) -> core::ffi::c_int;
+    #[doc = " @brief Submit a work item for immediate execution from an interrupt.\n\n Non-blocking ISR-safe variant of ove_work_schedule(): it never waits, and a\n queue with no room fails at once.  The handler still runs on the work\n queue's thread.  On FreeRTOS, call it only from interrupts at or below\n @c configMAX_SYSCALL_INTERRUPT_PRIORITY, like every @c _from_isr call.\n There is no interrupt-safe delayed submit or cancel.\n\n @param[in] work  Work item handle to submit.\n @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,\n         delayed or running or the queue is stopping, @c OVE_ERR_QUEUE_FULL\n         if the queue has no room (FreeRTOS, NuttX and the host test\n         backend; Zephyr's queue cannot fill), or @c OVE_ERR_INVALID_PARAM.\n\n @see ove_work_schedule"]
+    pub fn ove_work_schedule_from_isr(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Submit a work item for execution after a delay.\n\n Schedules @p work to run on @p wq after at least @p delay_ms milliseconds\n have elapsed. The item may be cancelled before the delay expires using\n @ref ove_work_cancel.\n\n Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a\n task-level critical section here, or on NuttX, which may wait for room in\n the queue (Zephyr's is ISR-safe); from an\n interrupt, wake a thread with a @c _from_isr call and submit from it.\n\n Not guaranteed today: on FreeRTOS, if the queue is full when the delay\n expires, the item is dropped without running and without an error; on\n NuttX the delay is slept on the queue's single worker once the item is\n dequeued, so it starts then rather than at submission and holds up every\n item behind it.  Like ove_work_submit(), it waits with no timeout on a\n full queue on NuttX, and on FreeRTOS it waits with no timeout for room in\n the timer command queue once the scheduler runs (before that it can fail\n with @c OVE_ERR_TIMEOUT).\n\n @param[in] wq        Target work queue handle.\n @param[in] work      Work item handle to schedule.\n @param[in] delay_ms  Minimum delay before execution in milliseconds.\n @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,\n         delayed or running, @c OVE_ERR_TIMEOUT on Zephyr when the queue is\n         draining or not started (on FreeRTOS only before the scheduler\n         runs), or another negative error code."]
-    pub fn ove_work_submit_delayed(
-        wq: ove_workqueue_t,
-        work: ove_work_t,
-        delay_ms: u32,
-    ) -> core::ffi::c_int;
+    #[doc = " @brief Submit a work item for execution after a delay.\n\n Schedules @p work to run on its bound queue after at least @p delay_ms milliseconds\n have elapsed. The item may be cancelled before the delay expires using\n @ref ove_work_cancel.\n\n Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a\n task-level critical section here, or on NuttX, which may wait for room in\n the queue (Zephyr's is ISR-safe); from an\n interrupt, wake a thread with a @c _from_isr call and submit from it.\n\n Not guaranteed today: on FreeRTOS, if the queue is full when the delay\n expires, the item is dropped without running and without an error; on\n NuttX the delay is slept on the queue's single worker once the item is\n dequeued, so it starts then rather than at submission and holds up every\n item behind it.  Like ove_work_schedule(), it waits with no timeout on a\n full queue on NuttX, and on FreeRTOS it waits with no timeout for room in\n the timer command queue once the scheduler runs (before that it can fail\n with @c OVE_ERR_TIMEOUT).\n\n @param[in] work      Work item handle to schedule.\n @param[in] delay_ms  Minimum delay before execution in milliseconds.\n @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,\n         delayed or running, @c OVE_ERR_TIMEOUT on Zephyr when the queue is\n         draining or not started (on FreeRTOS only before the scheduler\n         runs), or another negative error code."]
+    pub fn ove_work_schedule_delayed(work: ove_work_t, delay_ms: u32) -> core::ffi::c_int;
 }
 unsafe extern "C" {
     #[doc = " @brief Cancel a pending work item before it executes.\n\n Serialize cancellation with submissions and cleanup. Call from another\n thread that can block. Both OVE_OK and OVE_ERR_INVAL mean all native\n access has finished, including any running handler.\n\n @param[in] work  Work item handle to cancel.\n @return OVE_OK if cancelled, OVE_ERR_INVAL if no longer pending,\n         OVE_ERR_INVALID_PARAM for NULL or OVE_ERR_BUSY without cancelling\n         in a nonblocking context or the item's own handler. A worker\n         may also refuse cancellation of another item on the same queue."]
     pub fn ove_work_cancel(work: ove_work_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Whether a work item is waiting to run.\n\n True while the item is queued or its submit_delayed delay is running —\n the state ove_work_cancel() removes it from — and false once its handler\n has started, so @c false does not mean a submit would succeed: an item\n whose handler is running still gets @c OVE_ERR_BUSY.  A snapshot; callable\n from any context.\n\n @param[in] work  Work item handle.\n @return @c true while queued or delayed; @c false otherwise or for NULL.\n\n @see ove_work_cancel, ove_work_submit"]
+    #[doc = " @brief Whether a work item is waiting to run.\n\n True while the item is queued or its delay is running —\n the state ove_work_cancel() removes it from — and false once its handler\n has started, so @c false does not mean a submit would succeed: an item\n whose handler is running still gets @c OVE_ERR_BUSY.  A snapshot; callable\n from any context.\n\n @param[in] work  Work item handle.\n @return @c true while queued or delayed; @c false otherwise or for NULL.\n\n @see ove_work_cancel, ove_work_schedule"]
     pub fn ove_work_is_pending(work: ove_work_t) -> bool;
 }
 unsafe extern "C" {

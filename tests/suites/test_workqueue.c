@@ -15,6 +15,8 @@
 #endif
 
 OVE_TEST_STORAGE(ove_workqueue_storage_t, s_wq_storage);
+OVE_TEST_STORAGE(ove_workqueue_storage_t, s_other_storage);
+OVE_TEST_STACK(s_other_stack, 2048);
 #ifdef CONFIG_OVE_RTOS_ZEPHYR
 /* Fit the backend default if the zero-size rejection regresses. */
 OVE_TEST_STACK(s_wq_stack, 4096);
@@ -168,32 +170,31 @@ static void test_wq_bound_lifetime(void **state)
 		OVE_TEST_ASSERT_OK(ove_work_deinit_checked(second));
 		OVE_TEST_ASSERT_OK(close_queue_checked());
 	}
-	OVE_TEST_ASSERT_OK(ove_work_init_static(&first, &s_work_storage, work_handler));
-	assert_int_equal(ove_work_schedule(first), OVE_ERR_INVALID_PARAM);
-	assert_int_equal(ove_work_schedule_from_isr(first), OVE_ERR_INVALID_PARAM);
-	assert_int_equal(ove_work_schedule_delayed(first, 1), OVE_ERR_INVALID_PARAM);
-	ove_work_deinit(first);
+	assert_int_equal(ove_work_schedule(NULL), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_work_schedule_from_isr(NULL), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_work_schedule_delayed(NULL, 1), OVE_ERR_INVALID_PARAM);
 }
 
-#ifndef CONFIG_OVE_ZERO_HEAP
-static void test_wq_wrong_queue(void **state)
+static void test_wq_recreate_on_other_queue(void **state)
 {
 	(void)state;
 	ove_workqueue_t owner = NULL, other = NULL;
 	ove_work_t work = NULL;
-	OVE_TEST_ASSERT_OK(ove_workqueue_create(&owner, "owner", OVE_PRIO_NORMAL, 2048));
-	OVE_TEST_ASSERT_OK(ove_workqueue_create(&other, "other", OVE_PRIO_NORMAL, 2048));
-	OVE_TEST_ASSERT_OK(ove_work_bind(&work, owner, work_handler));
-	assert_int_equal(ove_work_submit(other, work), OVE_ERR_INVALID_PARAM);
-	assert_int_equal(ove_work_submit_from_isr(other, work), OVE_ERR_INVALID_PARAM);
-	assert_int_equal(ove_work_submit_delayed(other, work, 1), OVE_ERR_INVALID_PARAM);
-	ove_workqueue_destroy(other);
+	OVE_TEST_ASSERT_OK(ove_workqueue_init(&owner, &s_wq_storage, "owner", OVE_PRIO_NORMAL, 2048,
+					      s_wq_stack));
+	OVE_TEST_ASSERT_OK(ove_workqueue_init(&other, &s_other_storage, "other", OVE_PRIO_NORMAL,
+					      2048, s_other_stack));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&work, &s_work_storage, owner, work_handler));
+	assert_int_equal(ove_workqueue_deinit_checked(owner), OVE_ERR_BUSY);
+	OVE_TEST_ASSERT_OK(ove_work_deinit_checked(work));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&work, &s_work_storage, other, work_handler));
+	OVE_TEST_ASSERT_OK(ove_workqueue_deinit_checked(owner));
+	assert_int_equal(ove_workqueue_deinit_checked(other), OVE_ERR_BUSY);
 	OVE_TEST_ASSERT_OK(ove_work_schedule(work));
 	assert_true(wait_for_flag(&s_work_called, 1, 500));
-	ove_work_free(work);
-	ove_workqueue_destroy(owner);
+	OVE_TEST_ASSERT_OK(ove_work_deinit_checked(work));
+	OVE_TEST_ASSERT_OK(ove_workqueue_deinit_checked(other));
 }
-#endif
 
 static void test_wq_create_destroy(void **state)
 {
@@ -801,9 +802,7 @@ int test_workqueue_run(void)
 		cmocka_unit_test_setup(test_wq_refuses_worker_close, wq_setup),
 		cmocka_unit_test_setup(test_wq_refuses_worker_item_close, wq_setup),
 		cmocka_unit_test_setup(test_wq_bound_lifetime, wq_setup),
-#ifndef CONFIG_OVE_ZERO_HEAP
-		cmocka_unit_test_setup(test_wq_wrong_queue, wq_setup),
-#endif
+		cmocka_unit_test_setup(test_wq_recreate_on_other_queue, wq_setup),
 #ifdef CONFIG_OVE_RTOS_ZEPHYR
 		cmocka_unit_test_setup(test_wq_restart_static, wq_setup),
 #endif

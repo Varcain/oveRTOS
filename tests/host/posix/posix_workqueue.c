@@ -117,13 +117,15 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wqh)
 	return OVE_OK;
 }
 
-int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)
+int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage, ove_workqueue_t wq,
+			 ove_work_fn handler)
 {
-	if (!work || !storage || !handler)
+	if (!work || !storage || !wq || !handler)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_work *w = (struct ove_work *)storage;
 	memset(w, 0, sizeof(*w));
 	w->handler = handler;
+	ove_work_retain_owner(w, wq);
 	*work = w;
 	return OVE_OK;
 }
@@ -138,11 +140,11 @@ int ove_work_deinit_checked(ove_work_t work)
 	return OVE_OK;
 }
 
-int ove_work_submit(ove_workqueue_t wqh, ove_work_t work)
+int ove_work_schedule(ove_work_t work)
 {
-	struct ove_workqueue *wq = wqh;
+	struct ove_workqueue *wq = ove_work_owner(work);
 	struct ove_work *w = work;
-	if (!ove_work_target_valid(wq, w)) {
+	if (!wq) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	pthread_mutex_lock(&wq->lock);
@@ -165,11 +167,11 @@ int ove_work_submit(ove_workqueue_t wqh, ove_work_t work)
 
 /* The host has no interrupts; this keeps the API's contract (never waits,
  * OVE_ERR_QUEUE_FULL when there is no room) for the tests. */
-int ove_work_submit_from_isr(ove_workqueue_t wqh, ove_work_t work)
+int ove_work_schedule_from_isr(ove_work_t work)
 {
-	struct ove_workqueue *wq = wqh;
+	struct ove_workqueue *wq = ove_work_owner(work);
 	struct ove_work *w = work;
-	if (!ove_work_target_valid(wq, w)) {
+	if (!wq) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	pthread_mutex_lock(&wq->lock);
@@ -190,11 +192,11 @@ int ove_work_submit_from_isr(ove_workqueue_t wqh, ove_work_t work)
 	return OVE_OK;
 }
 
-int ove_work_submit_delayed(ove_workqueue_t wqh, ove_work_t work, uint32_t delay_ms)
+int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
 {
-	struct ove_workqueue *wq = wqh;
+	struct ove_workqueue *wq = ove_work_owner(work);
 	struct ove_work *w = work;
-	if (!ove_work_target_valid(wq, w)) {
+	if (!wq) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 	pthread_mutex_lock(&wq->lock);

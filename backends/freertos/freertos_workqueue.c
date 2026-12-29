@@ -169,19 +169,20 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 	return OVE_OK;
 }
 
-int ove_work_init_static(ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)
+int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage, ove_workqueue_t wq,
+			 ove_work_fn handler)
 {
-	if (work == NULL || storage == NULL || handler == NULL) {
+	if (work == NULL || storage == NULL || wq == NULL || handler == NULL) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 
-	storage->owner = NULL;
 	storage->handler = handler;
 	storage->delay_timer = NULL;
 	storage->target_wq = NULL;
 	storage->state = WORK_IDLE;
 	storage->completion_sem = xSemaphoreCreateBinaryStatic(&storage->static_completion_sem);
 
+	ove_work_retain_owner(storage, wq);
 	*work = storage;
 	return OVE_OK;
 }
@@ -204,9 +205,10 @@ int ove_work_deinit_checked(ove_work_t work)
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
 
-int ove_work_submit(ove_workqueue_t wq, ove_work_t work)
+int ove_work_schedule(ove_work_t work)
 {
-	if (!ove_work_target_valid(wq, work))
+	ove_workqueue_t wq = ove_work_owner(work);
+	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
 	if (!wq->running)
 		return OVE_ERR_BUSY;
@@ -223,9 +225,10 @@ int ove_work_submit(ove_workqueue_t wq, ove_work_t work)
 	return OVE_OK;
 }
 
-int ove_work_submit_from_isr(ove_workqueue_t wq, ove_work_t work)
+int ove_work_schedule_from_isr(ove_work_t work)
 {
-	if (!ove_work_target_valid(wq, work))
+	ove_workqueue_t wq = ove_work_owner(work);
+	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
 	if (!wq->running)
 		return OVE_ERR_BUSY;
@@ -256,9 +259,10 @@ static void delay_timer_cb(TimerHandle_t xTimer)
 		work_complete(fw);
 }
 
-int ove_work_submit_delayed(ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms)
+int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
 {
-	if (!ove_work_target_valid(wq, work))
+	ove_workqueue_t wq = ove_work_owner(work);
+	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
 	if (!wq->running)
 		return OVE_ERR_BUSY;

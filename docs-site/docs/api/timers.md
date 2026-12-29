@@ -250,18 +250,13 @@ stateDiagram-v2
 | `ove_workqueue_destroy` | `void (ove_workqueue_t wq)` | Same heap cleanup, but ignores NULL and traps on refusal. |
 | `ove_work_bind_static` | `int (ove_work_t *work, ove_work_storage_t *storage, ove_workqueue_t wq, ove_work_fn handler)` | Bind caller storage to a queue. The handle equals the storage address. |
 | `ove_work_bind` | `int (ove_work_t *work, ove_workqueue_t wq, ove_work_fn handler)` | Allocate and bind a heap item. Requires `OVE_HEAP_WORKQUEUE`. |
-| `ove_work_schedule` | `int (ove_work_t work)` | Like `ove_work_submit` on the bound queue. |
-| `ove_work_schedule_from_isr` | `int (ove_work_t work)` | Like `ove_work_submit_from_isr` on the bound queue. |
-| `ove_work_schedule_delayed` | `int (ove_work_t work, uint32_t delay_ms)` | Like `ove_work_submit_delayed` on the bound queue. |
-| `ove_work_init_static` | `int (ove_work_t *work, ove_work_storage_t *storage, ove_work_fn handler)` | Initialise a work item from caller-supplied storage. |
 | `ove_work_deinit_checked` | `int (ove_work_t work)` | Drain a static work item and release its RTOS resources. On success the storage may be reused. |
 | `ove_work_deinit` | `void (ove_work_t work)` | Same cleanup, but ignores NULL and traps on refusal. |
-| `ove_work_init` | `int (ove_work_t *work, ove_work_fn handler)` | Heap-allocate a work item. Requires `OVE_HEAP_WORKQUEUE`. |
 | `ove_work_free_checked` | `int (ove_work_t work)` | Drain and free a heap-allocated work item. Requires `OVE_HEAP_WORKQUEUE`. |
 | `ove_work_free` | `void (ove_work_t work)` | Same heap cleanup, but ignores NULL and traps on refusal. |
-| `ove_work_submit` | `int (ove_workqueue_t wq, ove_work_t work)` | Enqueue for immediate execution. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. On a full queue FreeRTOS returns `OVE_ERR_TIMEOUT`; NuttX waits for room. |
-| `ove_work_submit_from_isr` | `int (ove_workqueue_t wq, ove_work_t work)` | Enqueue for immediate execution from an interrupt. Never waits: `OVE_ERR_BUSY` if already active or the queue is stopping, `OVE_ERR_QUEUE_FULL` if the queue has no room (Zephyr's cannot fill). |
-| `ove_work_submit_delayed` | `int (ove_workqueue_t wq, ove_work_t work, uint32_t delay_ms)` | Enqueue for execution after `delay_ms`. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. Not guaranteed today: FreeRTOS drops the item if the queue is full when the delay expires; NuttX sleeps the delay on the worker after dequeue, holding up the items behind it. |
+| `ove_work_schedule` | `int (ove_work_t work)` | Enqueue for immediate execution. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. On a full queue FreeRTOS returns `OVE_ERR_TIMEOUT`, NuttX waits for room and the host test backend returns `OVE_ERR_NO_MEMORY`. |
+| `ove_work_schedule_from_isr` | `int (ove_work_t work)` | Enqueue for immediate execution from an interrupt. Never waits: `OVE_ERR_BUSY` if already active or the queue is stopping, `OVE_ERR_QUEUE_FULL` if the queue has no room (Zephyr's cannot fill). |
+| `ove_work_schedule_delayed` | `int (ove_work_t work, uint32_t delay_ms)` | Enqueue for execution after `delay_ms`. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. Not guaranteed today: FreeRTOS drops the item if the queue is full when the delay expires; NuttX sleeps the delay on the worker after dequeue, holding up the items behind it. |
 | `ove_work_cancel` | `int (ove_work_t work)` | Synchronously remove a pending item, or wait for a running handler. Returns `OVE_ERR_INVAL` if the handler already began or the item was idle. |
 | `ove_work_is_pending` | `bool (ove_work_t work)` | `true` while the item is queued or its delay runs (the PENDING state above), `false` once the handler starts — when a submit still returns `OVE_ERR_BUSY` — or for NULL. A snapshot; any context. |
 
@@ -282,11 +277,9 @@ returns `OVE_ERR_BUSY` while any item remains bound, even if it was never
 scheduled or was cancelled. A false pending snapshot gives no guarantee
 that the handler or native worker has finished.
 
-During migration, `ove_work_init` and `ove_work_init_static` still create
-unbound items. For these legacy items
-the caller must enforce item-first cleanup. Scheduling an unbound item or
-passing a different queue to a legacy submit call for a bound item returns
-`OVE_ERR_INVALID_PARAM`.
+Schedule each item on its bound queue. To change queues, close the item
+and create it again on the new queue. All three scheduling functions return
+`OVE_ERR_INVALID_PARAM` for NULL.
 
 Cancel and close from another thread that can block. Cancellation and
 checked cleanup return `OVE_ERR_INVALID_PARAM` for NULL and `OVE_ERR_BUSY`
@@ -378,5 +371,5 @@ When the corresponding `CONFIG_OVE_*` is unset, every function in that subsystem
 | Header | Contents |
 |--------|----------|
 | `ove/timer.h` | Timer handle, `ove_timer_fn` callback typedef, init/deinit, create/destroy, start/stop/reset, set/get period. |
-| `ove/workqueue.h` | WorkQueue and work item handles, `ove_work_fn` typedef, queue and item init/deinit/create/destroy/submit/cancel APIs, is_pending. |
+| `ove/workqueue.h` | WorkQueue and work item handles, `ove_work_fn` typedef, queue lifecycle, item binding, scheduling, cancellation and pending status. |
 | `ove/storage.h` | `OVE_TIMER_DEFINE_STATIC`, `OVE_WORKQUEUE_DEFINE_STATIC`, `OVE_WORK_DEFINE_STATIC`. |

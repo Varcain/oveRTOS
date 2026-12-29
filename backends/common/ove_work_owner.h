@@ -11,9 +11,16 @@
 
 #include "ove/workqueue.h"
 
-static inline bool ove_work_target_valid(ove_workqueue_t wq, ove_work_t work)
+static inline void ove_work_retain_owner(ove_work_t work, ove_workqueue_t wq)
 {
-	return wq && work && (!work->owner || work->owner == wq);
+	/* Callers exclude shutdown during binding. Other items may close. */
+	__atomic_fetch_add(&wq->bound_items, 1, __ATOMIC_RELAXED);
+	work->owner = wq;
+}
+
+static inline ove_workqueue_t ove_work_owner(ove_work_t work)
+{
+	return work ? work->owner : NULL;
 }
 
 static inline bool ove_workqueue_has_items(ove_workqueue_t wq)
