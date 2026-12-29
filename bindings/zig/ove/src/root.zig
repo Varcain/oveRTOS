@@ -90,9 +90,10 @@
 //! ```
 //!
 //! With these constructors, substrate storage lives in allocator-managed
-//! memory and the wrapper can move by value. For threads, `spawnIn` also
-//! accepts a caller-owned `Thread(N).Storage` slot in either heap mode.
-//! Keep that slot exclusive and stationary through successful cleanup.
+//! memory and the wrapper can move by value. Threads, queues, timers,
+//! workqueues and work items also accept typed caller-owned `Storage`
+//! slots in either heap mode. The wrapper can still move. Keep each
+//! slot exclusive and stationary through successful cleanup.
 //! Cleanup is single-owner. `deinit` takes `*Self`,
 //! clears the wrapper, and is idempotent — call it on the owning variable
 //! (not a by-value copy), and a redundant `defer x.deinit()` after an
@@ -182,14 +183,13 @@ pub const StopToken = thread.StopToken;
 pub const SpawnConfig = thread.SpawnConfig;
 
 /// Type-safe, capacity-bounded message queue.  Parameterised by element
-/// type `T` and depth `N`; construct via `try Queue(T, N).create(allocator)`.
+/// type `T` and depth `N`. Use `create(allocator)` or `init(&slot)`.
 pub const Queue = @import("queue.zig").Queue;
 
 /// Software timer management.
 pub const timer = @import("timer.zig");
-/// Software timer.  Create via
-/// `try ove.Timer.create(allocator, .{ .period_ms = 100 }, callback, .{})`;
-/// the substrate-storage lives in allocator-managed memory.
+/// Software timer. Use `create(allocator, cfg, callback, args)`
+/// or `init(&slot, cfg, callback, args)`.
 pub const Timer = timer.Timer;
 
 /// Low-level console I/O (raw byte write / read).
@@ -204,11 +204,11 @@ pub const EventGroup = eventgroup.EventGroup;
 
 /// Deferred work queue management.
 pub const workqueue = @import("workqueue.zig");
-/// Templated work queue. `Workqueue(stack_size)` returns the type;
-/// construct via `try Workqueue(N).create(allocator, name, priority)`.
+/// Templated work queue. Use `create(allocator, name, priority)`
+/// or `init(&slot, name, priority)` on `Workqueue(stack_size)`.
 pub const Workqueue = workqueue.Workqueue;
 /// A single deferred work item bound to a Zig callback.  Construct via
-/// `try queue.createWork(allocator, handler)`.
+/// `try queue.createWork(allocator, handler)` or `try queue.initWork(&slot, handler)`.
 pub const Work = workqueue.Work;
 
 /// Variable-length byte stream buffer for inter-task data transfer.

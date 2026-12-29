@@ -70,9 +70,8 @@ inline fn panicOnRc(comptime ctx: []const u8, rc: c_int) void {
 
 /// Type-safe message queue.
 ///
-/// Generic on element type `T` and capacity `N`.  Storage layout +
-/// substrate handle live in allocator-managed memory; the wrapper carries
-/// only an `Allocator` + two pointers.
+/// Generic on element type `T` and capacity `N`. Use `create` with an
+/// allocator or `init` with a caller-owned slot. Keep one live owner.
 ///
 /// ```zig
 /// var q = try ove.Queue(u32, 8).create(allocator);
@@ -108,7 +107,11 @@ pub fn Queue(comptime T: type, comptime N: comptime_int) type {
             storage: c.ove_queue_storage_t,
         };
 
-        allocator: std.mem.Allocator,
+        pub const Storage = struct {
+            bytes: [@sizeOf(Backing)]u8 align(@alignOf(Backing)),
+        };
+
+        allocator: ?std.mem.Allocator,
         handle: c.ove_queue_t,
         backing: ?*Backing,
 
@@ -120,6 +123,16 @@ pub fn Queue(comptime T: type, comptime N: comptime_int) type {
         pub fn create(allocator: std.mem.Allocator) Error!Self {
             const backing = try allocator.create(Backing);
             errdefer allocator.destroy(backing);
+            return initialize(backing, allocator);
+        }
+
+        /// Keep the slot exclusive and stationary through deinit.
+        /// The same native dimension limits apply as for `create`.
+        pub fn init(slot: *Storage) Error!Self {
+            return initialize(@ptrCast(&slot.bytes), null);
+        }
+
+        fn initialize(backing: *Backing, allocator: ?std.mem.Allocator) Error!Self {
             backing.buffer = std.mem.zeroes([N * @sizeOf(T)]u8);
             backing.storage = std.mem.zeroes(c.ove_queue_storage_t);
             var h: c.ove_queue_t = null;
@@ -133,8 +146,8 @@ pub fn Queue(comptime T: type, comptime N: comptime_int) type {
                 self.handle = null;
             }
             if (self.backing) |backing| {
-                self.allocator.destroy(backing);
                 self.backing = null;
+                if (self.allocator) |allocator| allocator.destroy(backing);
             }
         }
 

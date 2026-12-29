@@ -565,6 +565,20 @@ const Q5 = ove.Queue(i32, 5);
 const Q2 = ove.Queue(i32, 2);
 const Q8 = ove.Queue(u32, 8);
 
+fn testQueueStorage() !void {
+    var slots: [2]Q5.Storage = undefined;
+    var first = try Q5.init(&slots[0]);
+    defer first.deinit();
+    try first.trySend(&42);
+    for (0..2) |_| {
+        var second = try Q5.init(&slots[1]);
+        defer second.deinit();
+        try second.trySend(&17);
+        try expectEqual(i32, 17, second.tryRecv() orelse return error.AssertionFailed);
+    }
+    try expectEqual(i32, 42, first.tryRecv() orelse return error.AssertionFailed);
+}
+
 fn testQueueCreateDestroy() !void {
     var q = try Q5.create(test_allocator);
     q.deinit();
@@ -845,6 +859,15 @@ fn recordContext(ctx: ?*const usize) void {
 
 fn countTimer(ctx: *std.atomic.Value(usize)) void {
     _ = ctx.fetchAdd(1, .release);
+}
+
+fn testTimerStorage() !void {
+    var slot: ove.Timer.Storage = undefined;
+    var count = std.atomic.Value(usize).init(0);
+    var timer = try ove.Timer.init(&slot, .{ .period_ms = 10, .mode = .one_shot }, countTimer, .{&count});
+    defer timer.deinit();
+    try timer.start();
+    try expectEqual(usize, 1, waitNonZero(&count, 1000));
 }
 
 fn testTimerContextCallback() !void {
@@ -1998,6 +2021,37 @@ fn workHandler() void {
     _ = wq_count.fetchAdd(1, .release);
 }
 
+fn testWorkqueueStorage() !void {
+    const Wq = ove.Workqueue(4096);
+    var queues: [2]Wq.Storage = undefined;
+    var items: [2]ove.Work.Storage = undefined;
+    var first = try Wq.init(&queues[0], "first", .normal);
+    defer first.deinit() catch @panic("workqueue cleanup failed");
+    var allocated = try first.createWork(test_allocator, workHandler);
+    defer allocated.deinit() catch @panic("workqueue cleanup failed");
+    try expectErrorIs(first.deinit(), error.Busy);
+    for (0..2) |_| {
+        var second = try Wq.init(&queues[1], "second", .normal);
+        defer second.deinit() catch @panic("workqueue cleanup failed");
+        var count = WorkCount.init(0);
+        var a = try first.initWorkWithContext(&items[0], &count, wqSharedCtxHandler);
+        defer a.deinit() catch @panic("workqueue cleanup failed");
+        var b = try second.initWork(&items[1], workHandler);
+        defer b.deinit() catch @panic("workqueue cleanup failed");
+        try expectErrorIs(second.deinit(), error.Busy);
+        wq_count.store(0, .release);
+        try a.submit();
+        try b.submit();
+        try expectOneCall(&count);
+        try expectOneCall(&wq_count);
+    }
+    var third = try Wq.create(test_allocator, "third", .normal);
+    defer third.deinit() catch @panic("workqueue cleanup failed");
+    var rebound = try third.initWork(&items[0], workHandler);
+    defer rebound.deinit() catch @panic("workqueue cleanup failed");
+    try expectErrorIs(third.deinit(), error.Busy);
+}
+
 fn testWorkqueueCreateDestroy() !void {
     var wq = try ove.Workqueue(4096).create(test_allocator, "test\x00", .normal);
     try wq.deinit();
@@ -2327,6 +2381,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     runSuite("Queue", &.{
+        .{ .name = "storage", .func = testQueueStorage },
         .{ .name = "create_destroy", .func = testQueueCreateDestroy },
         .{ .name = "deinit_idempotent", .func = testQueueDeinitIdempotent },
         .{ .name = "send_receive_single", .func = testQueueSendReceiveSingle },
@@ -2344,6 +2399,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     runSuite("Timer", &.{
+        .{ .name = "storage", .func = testTimerStorage },
         .{ .name = "create_destroy_oneshot", .func = testTimerCreateDestroyOneshot },
         .{ .name = "create_destroy_periodic", .func = testTimerCreateDestroyPeriodic },
         .{ .name = "period", .func = testTimerPeriod },
@@ -2516,6 +2572,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     runSuite("Workqueue", &.{
+        .{ .name = "storage", .func = testWorkqueueStorage },
         .{ .name = "create_destroy", .func = testWorkqueueCreateDestroy },
         .{ .name = "deinit_idempotent", .func = testWorkqueueDeinitIdempotent },
         .{ .name = "work_create_destroy", .func = testWorkCreateDestroy },

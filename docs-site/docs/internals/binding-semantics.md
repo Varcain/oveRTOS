@@ -87,9 +87,21 @@ fn runPair() !void {
 }
 ```
 
+Message queues, timers, workqueues and work items also accept typed slots
+in either heap mode. Declare each slot as `undefined` before first use.
+
+| Slot type | Constructor |
+|---|---|
+| `ove.Queue(T, N).Storage` | `try ove.Queue(T, N).init(&slot)` |
+| `ove.Timer.Storage` | `try ove.Timer.init(&slot, cfg, callback, args)` |
+| `ove.Workqueue(N).Storage` | `try ove.Workqueue(N).init(&slot, name, priority)` |
+| `ove.Work.Storage` | `try queue.initWork(&slot, handler)` or `try queue.initWorkWithContext(&slot, &ctx, handler)` |
+
 The wrapper can move. Keep one owner and leave each slot untouched at its
-original address from the start of `spawnIn` until `deinit` returns successfully.
-The caller enforces exclusive use. A failed spawn releases the slot immediately.
+original address from the start of construction until cleanup succeeds.
+The caller enforces exclusive use. Reuse a slot after a failed constructor
+or successful cleanup. On `error.Busy`, retain the owner, slot and callback
+data for retry. Release each work item before its queue.
 
 ---
 
@@ -198,8 +210,9 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 - Zig `detach()` panics before modifying a live `spawnIn` owner even in release
   builds. It does nothing on an empty owner. For `spawn`, detaching leaks the
   allocation. Keep the allocator's backing memory reserved permanently.
-- Zig `Thread.spawn`, `Thread.spawnIn` and `Timer.create` take `.{}` or `.{&ctx}`.
-  The thread wrapper supplies a leading `StopToken` when declared. All three check the
+- Zig `Thread.spawn`, `Thread.spawnIn`, `Timer.create` and `Timer.init` take
+  `.{}` or `.{&ctx}`. The thread wrapper supplies a leading `StopToken`
+  when declared. All four constructors check the
   argument against the declared callback type before passing it to C.
   Use a single or many-item Zig pointer, including const or optional forms.
   For example, `?*const Context` accepts `&ctx` or `null`. For a required
@@ -547,7 +560,7 @@ native contracts.
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Create | `Timer(cb, user, period_ms, one_shot)` | `Timer::create(&STORAGE, cb, period_ms, one_shot)`, heap `Timer::new` or unsafe zero-heap `Timer::from_static` | `Timer.create(alloc, cfg, cb, args)` |
+| Create | `Timer(cb, user, period_ms, one_shot)` | `Timer::create(&STORAGE, cb, period_ms, one_shot)`, heap `Timer::new` or unsafe zero-heap `Timer::from_static` | `Timer.create(alloc, cfg, cb, args)` or `Timer.init(&slot, cfg, cb, args)` |
 | Mode | `one_shot` bool | `one_shot` bool | `cfg.mode = .periodic / .one_shot` |
 | Callback shape | `ove_timer_fn` | `fn()` | `fn()` / `fn(*Ctx)` |
 | start / stop / reset | `Result<void>` | `Result<()>` | `Error!void` |
@@ -583,11 +596,11 @@ native contracts.
   their context alive and synchronized until cleanup succeeds, including
   while retrying a refused `close()`. Stopping alone does not drain callbacks.
 - Zig `Timer.close()` calls checked deinit in both heap and zero-heap modes
-  (storage is always allocator-managed) and reports refusal (`error.Busy`)
+  for allocated and caller-owned storage and reports refusal (`error.Busy`)
   without mutating `handle`, `storage`, or `allocator`: the timer stays live
   and callbacks may continue to fire until a later retry or `deinit()`
   succeeds. On success, `handle` and `storage` are cleared before freeing
-  storage, repeated `close()` and subsequent `deinit()` are inert no-ops,
+  any allocated storage. Repeated `close()` and subsequent `deinit()` are inert no-ops,
   `start`/`stop`/`reset` return `error.BadHandle`, and `period()` returns zero.
   `Timer` has single ownership — do not copy a live `Timer` to close, `deinit`,
   or mutate a retiring handle.
@@ -745,7 +758,8 @@ thread that can block. Retry on `Error::Busy`. Only successful shutdown
 allows reuse. Forgetting a live owner or a refused close during `Drop` retains
 the allocation or static slot permanently.
 
-In Zig each queue and item can use a separate allocator in either heap mode.
+In Zig each queue and item can independently use an allocator or a
+[typed slot](#zig-static-storage) in either heap mode.
 Never copy live owners. Keep each allocator alive until its owner is released.
 
 ```zig

@@ -9,8 +9,9 @@
 //! interrupt use `submitFromIsr`.
 //!
 //! Wraps `ove/workqueue.h`. Create one queue per priority class with
-//! `Workqueue.create(allocator, …)`, bind each item with
-//! `wq.createWork(allocator, handler)`, then call `work.submit()` to defer
+//! `Workqueue.create(allocator, …)` or `Workqueue.init(&slot, …)`. Bind each
+//! item with `wq.createWork(allocator, handler)` or `wq.initWork(&item, handler)`,
+//! then call `work.submit()` to defer
 //! execution off the producer's stack. `submitDelayedFor` schedules the work to
 //! run after a `Duration`. Available when `CONFIG_OVE_WORKQUEUE` is enabled.
 
@@ -23,11 +24,8 @@ const Duration = @import("time.zig").Duration;
 
 /// Deferred work queue backed by a dedicated RTOS thread.
 ///
-/// Never copy a live owner. Keep its allocator alive until cleanup succeeds.
-/// `stack_size` is a comptime type parameter so the worker stack can be
-/// laid out inline in the allocator-managed backing struct.  Both heap
-/// and zero-heap modes use the substrate's `_init` path against a stack
-/// + storage block drawn from the user's `std.mem.Allocator`.
+/// Never copy a live owner. Keep the allocator or caller-owned slot alive
+/// until cleanup succeeds. Both forms include the worker stack.
 /// `stack_size` must be at least 512 bytes. Size it for the actual workload.
 ///
 /// ```zig
@@ -44,7 +42,11 @@ pub fn Workqueue(comptime stack_size: usize) type {
             storage: c.ove_workqueue_storage_t,
         };
 
-        allocator: std.mem.Allocator,
+        pub const Storage = struct {
+            bytes: [@sizeOf(Backing)]u8 align(@alignOf(Backing)),
+        };
+
+        allocator: ?std.mem.Allocator,
         handle: c.ove_workqueue_t,
         backing: ?*Backing,
 
@@ -58,6 +60,20 @@ pub fn Workqueue(comptime stack_size: usize) type {
         ) Error!Self {
             const backing = try allocator.create(Backing);
             errdefer allocator.destroy(backing);
+            return initialize(backing, allocator, name, priority);
+        }
+
+        /// Keep the slot exclusive and stationary until deinit succeeds.
+        pub fn init(slot: *Storage, name: [*:0]const u8, priority: thread_mod.Priority) Error!Self {
+            return initialize(@ptrCast(&slot.bytes), null, name, priority);
+        }
+
+        fn initialize(
+            backing: *Backing,
+            allocator: ?std.mem.Allocator,
+            name: [*:0]const u8,
+            priority: thread_mod.Priority,
+        ) Error!Self {
             // Don't zero `backing.stack` — same rationale as ove.Thread.spawn:
             // it's the workqueue worker thread's stack, substrate-initialised
             // and RTOS-fill-pattern for usage accounting, so pre-zeroing the
@@ -83,17 +99,26 @@ pub fn Workqueue(comptime stack_size: usize) type {
             try err.fromCode(c.ove_workqueue_deinit_checked(self.handle));
             self.handle = null;
             self.backing = null;
-            self.allocator.destroy(backing);
+            if (self.allocator) |allocator| allocator.destroy(backing);
         }
 
         /// Bind a new item to this queue until successful item cleanup.
         pub fn createWork(self: *const Self, allocator: std.mem.Allocator, comptime handler: fn () void) Error!Work {
+            return Work.init(self.handle, .{ .allocator = allocator }, null, trampoline(handler));
+        }
+
+        /// Keep the slot exclusive and stationary until item cleanup succeeds.
+        pub fn initWork(self: *const Self, slot: *Work.Storage, comptime handler: fn () void) Error!Work {
+            return Work.init(self.handle, .{ .slot = slot }, null, trampoline(handler));
+        }
+
+        fn trampoline(comptime handler: fn () void) c.ove_work_fn {
             const Tramp = struct {
                 fn invoke(_: c.ove_work_t) callconv(.c) void {
                     handler();
                 }
             };
-            return Work.init(self.handle, allocator, null, &Tramp.invoke);
+            return &Tramp.invoke;
         }
 
         /// Keep the pointed-to value at a stable address until item cleanup
@@ -104,7 +129,21 @@ pub fn Workqueue(comptime stack_size: usize) type {
             ctx: anytype,
             comptime handler: fn (@TypeOf(ctx)) void,
         ) Error!Work {
-            const Ptr = @TypeOf(ctx);
+            return Work.init(self.handle, .{ .allocator = allocator }, ctx, contextTrampoline(@TypeOf(ctx), handler));
+        }
+
+        /// Same context rules as `createWorkWithContext`. Keep the slot
+        /// exclusive and stationary until item cleanup succeeds.
+        pub fn initWorkWithContext(
+            self: *const Self,
+            slot: *Work.Storage,
+            ctx: anytype,
+            comptime handler: fn (@TypeOf(ctx)) void,
+        ) Error!Work {
+            return Work.init(self.handle, .{ .slot = slot }, ctx, contextTrampoline(@TypeOf(ctx), handler));
+        }
+
+        fn contextTrampoline(comptime Ptr: type, comptime handler: fn (Ptr) void) c.ove_work_fn {
             const info = @typeInfo(Ptr);
             if (info != .pointer or info.pointer.size != .one or info.pointer.is_allowzero or info.pointer.child == anyopaque)
                 @compileError("work context must be a non-null pointer to one typed value");
@@ -114,13 +153,13 @@ pub fn Workqueue(comptime stack_size: usize) type {
                     handler(@ptrCast(@alignCast(@constCast(ptr))));
                 }
             };
-            return Work.init(self.handle, allocator, ctx, &Tramp.invoke);
+            return &Tramp.invoke;
         }
     };
 }
 
-/// A single deferred work item. Never copy a live owner. Keep its allocator
-/// and queue alive until cleanup succeeds.
+/// A single deferred work item. Never copy a live owner. Keep its queue
+/// and backing (allocator or slot) alive until cleanup succeeds.
 ///
 /// ```zig
 /// var work = try wq.createWork(allocator, myHandler);
@@ -128,7 +167,11 @@ pub fn Workqueue(comptime stack_size: usize) type {
 /// try work.submit();
 /// ```
 pub const Work = struct {
-    allocator: std.mem.Allocator,
+    pub const Storage = struct {
+        bytes: [@sizeOf(Box)]u8 align(@alignOf(Box)),
+    };
+
+    allocator: ?std.mem.Allocator,
     handle: c.ove_work_t,
     box: ?*Box,
 
@@ -145,10 +188,13 @@ pub const Work = struct {
         return @fieldParentPtr("storage", storage);
     }
 
-    fn init(queue: c.ove_workqueue_t, allocator: std.mem.Allocator, ctx: ?*const anyopaque, invoke: c.ove_work_fn) Error!Work {
+    const Source = union(enum) { allocator: std.mem.Allocator, slot: *Storage };
+
+    fn init(queue: c.ove_workqueue_t, source: Source, ctx: ?*const anyopaque, invoke: c.ove_work_fn) Error!Work {
         const q = queue orelse return error.BadHandle;
-        const box = try allocator.create(Box);
-        errdefer allocator.destroy(box);
+        const allocator = if (source == .allocator) source.allocator else null;
+        const box: *Box = if (allocator) |a| try a.create(Box) else @ptrCast(&source.slot.bytes);
+        errdefer if (allocator) |a| a.destroy(box);
         box.* = .{ .storage = std.mem.zeroes(c.ove_work_storage_t), .ctx = ctx };
         var h: c.ove_work_t = null;
         try err.fromCode(c.ove_work_bind_static(&h, &box.storage, q, invoke));
@@ -162,7 +208,7 @@ pub const Work = struct {
         try err.fromCode(c.ove_work_deinit_checked(self.handle));
         self.handle = null;
         self.box = null;
-        self.allocator.destroy(box);
+        if (self.allocator) |allocator| allocator.destroy(box);
     }
 
     /// Enqueue from a thread. On a full queue FreeRTOS fails immediately

@@ -214,5 +214,22 @@ pub fn main() !void {
     try t2.close();
     try expect(deinit_calls == 1 and checked_calls == 2 and tr.frees == 2);
     try checkClosedOps(t2);
+
+    var storage: [2]ove.Timer.Storage = undefined;
+    var first = try ove.Timer.init(&storage[0], .{ .period_ms = 10 }, noopCb, .{});
+    defer first.deinit();
+    const original = first.storage;
+    refuse_checked = true;
+    try expectErrorIs(first.close(), error.Busy);
+    refuse_checked = false;
+    try expect(original != null and first.storage == original);
+    for (0..2) |_| {
+        var other = try ove.Timer.init(&storage[1], .{ .period_ms = 20 }, noopCb, .{});
+        defer other.deinit();
+        try expect(other.period().ns == 20_000_000 and first.period().ns == 10_000_000);
+    }
+    try first.close();
+    try checkClosedOps(first);
+    try expect(deinit_calls == 3 and checked_calls == 4 and first.storage == null);
     try expect(bad_calls == 0);
 }

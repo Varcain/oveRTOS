@@ -4,8 +4,8 @@
 //
 // This file is part of oveRTOS.
 
-//! Software timer — `Timer.create(allocator, cfg, callback, args)` with
-//! `.periodic` or `.one_shot` mode.
+//! Software timer — `Timer.create(allocator, cfg, callback, args)` or
+//! `Timer.init(&slot, cfg, callback, args)` in `.periodic` or `.one_shot` mode.
 //!
 //! Wraps `ove/timer.h`. Callbacks run on the substrate's timer service thread
 //! (FreeRTOS timer task, Zephyr system workqueue, NuttX HPWORK, a dispatcher
@@ -28,11 +28,11 @@ const err = @import("error.zig");
 const Error = err.Error;
 const Duration = @import("time.zig").Duration;
 
-/// Mode for `create()`'s `mode` arg.  `.periodic` re-fires every period;
+/// Timer mode.  `.periodic` re-fires every period;
 /// `.one_shot` fires once and stops.
 pub const Mode = enum { periodic, one_shot };
 
-/// Spawn-time configuration for `Timer.create`.  Pass as `.{ ... }` —
+/// Configuration for `Timer.create` and `Timer.init`.  Pass as `.{ ... }` —
 /// `mode` defaults to `.periodic`.
 ///
 /// ```zig
@@ -47,20 +47,20 @@ pub const Config = struct {
 fn callbackContext(comptime Cb: type, comptime ArgsT: type) type {
     const cb_info = @typeInfo(Cb);
     if (cb_info != .@"fn") {
-        @compileError("ove.Timer.create: callback must be a function, got " ++ @typeName(Cb));
+        @compileError("ove.Timer: callback must be a function, got " ++ @typeName(Cb));
     }
     const fn_info = cb_info.@"fn";
     if (fn_info.return_type != null and fn_info.return_type.? != void) {
-        @compileError("ove.Timer.create: callback must return void");
+        @compileError("ove.Timer: callback must return void");
     }
 
     const args_info = @typeInfo(ArgsT);
     if (args_info != .@"struct" or !args_info.@"struct".is_tuple)
-        @compileError("ove.Timer.create: args must be a tuple, got " ++ @typeName(ArgsT));
+        @compileError("ove.Timer: args must be a tuple, got " ++ @typeName(ArgsT));
     const args_field_count = args_info.@"struct".fields.len;
     if (fn_info.params.len != args_field_count) {
         @compileError(std.fmt.comptimePrint(
-            "ove.Timer.create: callback takes {d} params but args has {d} elements",
+            "ove.Timer: callback takes {d} params but args has {d} elements",
             .{ fn_info.params.len, args_field_count },
         ));
     }
@@ -68,7 +68,7 @@ fn callbackContext(comptime Cb: type, comptime ArgsT: type) type {
     // support 0 or 1 user params.  Multi-arg captures would need a
     // separately-allocated context tuple — not implemented today.
     if (fn_info.params.len > 1) {
-        @compileError("ove.Timer.create: callback may take at most 1 user param (Thread-style)");
+        @compileError("ove.Timer: callback may take at most 1 user param (Thread-style)");
     }
     if (args_field_count == 0) return void;
     return context.parameter(fn_info.params[0].type, args_info.@"struct".fields[0].type);
@@ -76,8 +76,8 @@ fn callbackContext(comptime Cb: type, comptime ArgsT: type) type {
 
 /// Software timer with single ownership.
 ///
-/// Storage lives in allocator-managed memory; the substrate's `_init`
-/// path runs against it in both heap and zero-heap modes.  Callback is
+/// Use `create` with an allocator or `init` with a caller-owned slot.
+/// Both use native static initialization in either heap mode. Callback is
 /// `anytype`+`args` — mirrors `std.Thread.spawn` and `ove.Thread.spawn`.
 /// Do not copy a live `Timer` to close, `deinit`, or mutate a retiring
 /// handle.  Use `close()` to observe cleanup refusal (`Error.Busy`) and
@@ -97,7 +97,11 @@ fn callbackContext(comptime Cb: type, comptime ArgsT: type) type {
 /// );
 /// ```
 pub const Timer = struct {
-    allocator: std.mem.Allocator,
+    pub const Storage = struct {
+        bytes: [@sizeOf(c.ove_timer_storage_t)]u8 align(@alignOf(c.ove_timer_storage_t)),
+    };
+
+    allocator: ?std.mem.Allocator,
     handle: c.ove_timer_t,
     storage: ?*c.ove_timer_storage_t,
 
@@ -109,6 +113,24 @@ pub const Timer = struct {
     /// cleanup, including retries after a refused close.
     pub fn create(
         allocator: std.mem.Allocator,
+        comptime cfg: Config,
+        comptime callback: anytype,
+        args: anytype,
+    ) Error!Timer {
+        const storage = try allocator.create(c.ove_timer_storage_t);
+        errdefer allocator.destroy(storage);
+        return initialize(storage, allocator, cfg, callback, args);
+    }
+
+    /// Same callback rules as `create`. Keep the slot exclusive and
+    /// stationary until `close` or `deinit` succeeds.
+    pub fn init(slot: *Storage, comptime cfg: Config, comptime callback: anytype, args: anytype) Error!Timer {
+        return initialize(@ptrCast(&slot.bytes), null, cfg, callback, args);
+    }
+
+    fn initialize(
+        storage: *c.ove_timer_storage_t,
+        allocator: ?std.mem.Allocator,
         comptime cfg: Config,
         comptime callback: anytype,
         args: anytype,
@@ -131,8 +153,6 @@ pub const Timer = struct {
         else
             context.erase(Context, args[0]);
 
-        const storage = try allocator.create(c.ove_timer_storage_t);
-        errdefer allocator.destroy(storage);
         storage.* = std.mem.zeroes(c.ove_timer_storage_t);
         var h: c.ove_timer_t = null;
         const one_shot_int: c_int = if (cfg.mode == .one_shot) 1 else 0;
@@ -152,7 +172,7 @@ pub const Timer = struct {
         self.handle = null;
         self.storage = null;
         if (storage) |s| {
-            self.allocator.destroy(s);
+            if (self.allocator) |allocator| allocator.destroy(s);
         }
     }
 
@@ -165,7 +185,7 @@ pub const Timer = struct {
     /// `storage`, and `allocator` remain untouched: the timer stays live and
     /// callbacks may continue to fire, so the owner and callback data must
     /// stay valid until a later retry or `deinit()` succeeds. On success,
-    /// `handle` and `storage` are cleared before freeing storage, repeated
+    /// `handle` and `storage` are cleared before freeing any allocation, repeated
     /// `close()` and subsequent `deinit()` calls are inert no-ops,
     /// `start()`/`stop()`/`reset()` return `Error.BadHandle`, and `period()`
     /// returns `Duration.zero`.
