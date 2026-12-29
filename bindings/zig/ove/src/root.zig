@@ -80,7 +80,7 @@
 //!
 //! Both allocation modes are supported transparently — the same API works
 //! in either configuration.  Most wrappers (sync, queue, eventgroup, timer,
-//! workqueue, stream, thread) follow an allocator-aware constructor pattern:
+//! workqueue, stream, thread, TLS) follow an allocator-aware constructor pattern:
 //!
 //! ```zig
 //! var mtx = try ove.Mutex.create(allocator);
@@ -100,7 +100,7 @@
 //!
 //! A handful of subsystems whose handle type is forced by the C layer
 //! (`NetIf`, `TcpStream`, `UdpSocket`, `Model`, `net_http.Client`,
-//! `net_mqtt.Client`, `net_tls.Session`) still ship a per-mode shape:
+//! `net_mqtt.Client`) still ship a per-mode shape:
 //! heap mode is value-returning (`create()`); zero-heap mode uses
 //! two-phase init (`var iface: NetIf = undefined; try iface.init()`).
 //!

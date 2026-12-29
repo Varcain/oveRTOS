@@ -8,7 +8,7 @@
 //!
 //! A handful of subsystems whose handle types are forced by the C layer
 //! (`NetIf`, `TcpStream`/`UdpSocket`, `Model`, `net_http.Client`,
-//! `net_mqtt.Client`, `net_tls.Session`) embed kernel-object
+//! `net_mqtt.Client`) embed kernel-object
 //! storage as a struct field under `CONFIG_OVE_ZERO_HEAP=y`.  In heap
 //! mode those wrappers carry a bare handle; the storage field is absent.
 //! `audio.Graph` embeds its C graph in both modes.

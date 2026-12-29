@@ -4,71 +4,110 @@
 //
 // This file is part of oveRTOS.
 
-//! TLS session wrapper over mbedTLS — handshake, send, recv, and close on top
-//! of a connected `ove_socket_t`.
-//!
-//! Wraps `ove/net_tls.h`. The public `Session` type is gated on
-//! `pin.zero_heap` (`HeapSession` vs `ZeroHeapSession`). Available when
-//! `CONFIG_OVE_NET_TLS` is enabled.
+//! Verified TLS over a connected TCP stream. Wraps `ove/net_tls.h`
+//! when `CONFIG_OVE_NET_TLS` is enabled.
 
 const std = @import("std");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
+const net = @import("net.zig");
 const pin = @import("pin.zig");
 
-/// TLS session.
-///
-/// Heap mode (value-returning):
-///
-/// ```zig
-/// var tls = try ove.net_tls.Session.create();
-/// defer tls.deinit();
-/// ```
-///
-/// Zero-heap mode (two-phase init):
-///
-/// ```zig
-/// var tls: ove.net_tls.Session = undefined;
-/// try tls.init();
-/// defer tls.deinit();
-/// ```
-pub const Session = if (pin.zero_heap) ZeroHeapSession else HeapSession;
+/// Supply certificates and keys as DER or PEM. Include the terminating
+/// NUL in each PEM slice's length. For mutual TLS, supply both a client
+/// certificate (PEM chain leaf first, or one DER certificate) and its
+/// matching unencrypted private key.
+pub const Config = struct {
+    ca_cert: []const u8,
+    hostname: [:0]const u8,
+    client_cert: ?[]const u8 = null,
+    client_key: ?[]const u8 = null,
 
-const HeapSession = struct {
-    handle: c.ove_tls_t,
+    fn toNative(self: Config) Error!c.ove_tls_config_t {
+        if (self.ca_cert.len == 0 or self.hostname.len == 0) return error.InvalidParam;
+        for (self.hostname) |byte| {
+            if (byte == 0) return error.InvalidParam;
+        }
 
-    pub fn create() Error!Session {
-        var h: c.ove_tls_t = null;
-        try err.fromCode(c.ove_tls_create(&h));
-        return .{ .handle = h };
-    }
-
-    pub fn deinit(self: *Session) void {
-        if (self.handle == null) return;
-        c.ove_tls_destroy(self.handle);
-        self.handle = null;
+        var cfg = std.mem.zeroes(c.ove_tls_config_t);
+        cfg.ca_cert = self.ca_cert.ptr;
+        cfg.ca_cert_len = self.ca_cert.len;
+        cfg.hostname = self.hostname.ptr;
+        if (self.client_cert) |cert| {
+            const key = self.client_key orelse return error.InvalidParam;
+            if (cert.len == 0 or key.len == 0) return error.InvalidParam;
+            cfg.client_cert = cert.ptr;
+            cfg.client_cert_len = cert.len;
+            cfg.client_key = key.ptr;
+            cfg.client_key_len = key.len;
+        } else if (self.client_key != null) return error.InvalidParam;
+        return cfg;
     }
 };
 
-const ZeroHeapSession = struct {
-    storage: c.ove_tls_storage_t,
+/// Movable TLS owner. After moving, use only the new owner. Serialize all
+/// operations and keep the allocator alive through cleanup.
+///
+/// ```zig
+/// var tls = try ove.TlsSession.connect(allocator, &stream, config);
+/// defer tls.deinit();
+/// ```
+pub const Session = struct {
+    allocator: std.mem.Allocator,
+    storage: *c.ove_tls_storage_t,
     handle: c.ove_tls_t,
-    tracker: pin.Tracker,
 
-    pub fn init(self: *Session) Error!void {
-        self.storage = std.mem.zeroes(c.ove_tls_storage_t);
-        self.handle = null;
-        self.tracker = .{};
-        try err.fromCode(c.ove_tls_init(&self.handle, &self.storage));
-        self.tracker.record(self);
+    /// Handshake and verify the peer. Keep the connected stream alive,
+    /// open, unmoved and exclusively available to TLS during this call
+    /// and on success until close or deinit completes.
+    ///
+    /// The allocator backs the session in both modes. mbedTLS also uses
+    /// its internal heap or configured pool.
+    pub fn connect(allocator: std.mem.Allocator, stream: *net.TcpStream, config: Config) Error!Session {
+        if (stream.handle == null) return error.NetClosed;
+        if (pin.zero_heap) stream.tracker.assertSame(stream, "ove.TcpStream");
+        const cfg = try config.toNative();
+
+        const storage = try allocator.create(c.ove_tls_storage_t);
+        errdefer allocator.destroy(storage);
+        var handle: c.ove_tls_t = null;
+        try err.fromCode(c.ove_tls_init(&handle, storage));
+        if (handle == null) return error.BadHandle;
+        errdefer c.ove_tls_deinit(handle);
+
+        try err.fromCode(c.ove_tls_handshake(handle, stream.handle, &cfg));
+        return .{ .allocator = allocator, .storage = storage, .handle = handle };
     }
 
+    /// Send at most one TLS record. Retry with any remaining bytes.
+    pub fn send(self: *Session, data: []const u8) Error!usize {
+        if (self.handle == null) return error.NetClosed;
+        var sent: usize = 0;
+        try err.fromCode(c.ove_tls_send(self.handle, data.ptr, data.len, &sent));
+        return sent;
+    }
+
+    /// Receive decrypted bytes. Peer shutdown returns error.NetClosed.
+    pub fn recv(self: *Session, buf: []u8) Error!usize {
+        if (self.handle == null) return error.NetClosed;
+        var received: usize = 0;
+        try err.fromCode(c.ove_tls_recv(self.handle, buf.ptr, buf.len, &received));
+        return received;
+    }
+
+    /// Attempt close_notify and release TLS resources. Leave TCP open.
+    pub fn close(self: *Session) void {
+        if (self.handle == null) return;
+        c.ove_tls_close(self.handle);
+        self.deinit();
+    }
+
+    /// Silently release TLS resources. Safe to repeat after close or deinit.
     pub fn deinit(self: *Session) void {
-        self.tracker.assertSame(self, "ove.TlsSession");
         if (self.handle == null) return;
         c.ove_tls_deinit(self.handle);
         self.handle = null;
-        self.tracker.clear();
+        self.allocator.destroy(self.storage);
     }
 };
