@@ -23,16 +23,6 @@ namespace ove
 {
 
 /**
- * @brief Concept satisfied by any callable convertible to `ove_work_fn`.
- *
- * Used to constrain the handler template parameter of `Work`.
- *
- * @tparam F The callable type to check.
- */
-template <typename F>
-concept WorkHandler = std::convertible_to<F, ove_work_fn>;
-
-/**
  * @class Workqueue
  * @brief RAII wrapper around an oveRTOS workqueue (dedicated worker thread).
  *
@@ -48,7 +38,7 @@ concept WorkHandler = std::convertible_to<F, ove_work_fn>;
 template <size_t StackSize = 0> class Workqueue
 {
       public:
-	/** @brief Construct an empty owner. Call start() before submitting work. */
+	/** @brief Construct an empty owner. Call start() before binding work. */
 	Workqueue() noexcept
 		requires(StackSize > 0)
 	= default;
@@ -78,8 +68,8 @@ template <size_t StackSize = 0> class Workqueue
 	/**
 	 * @brief Stop the worker and release the queue. An empty owner succeeds.
 	 *
-	 * Stop submissions, exclude other queue operations and destroy every
-	 * bound or submitted item first. Legacy unbound items cannot be checked.
+	 * Exclude new bindings and other queue operations during shutdown.
+	 * Each bound Work keeps the queue busy until the item closes.
 	 * Call from a different thread that can block.
 	 *
 	 * @return Success permits restart. On Error::Busy the queue stays live.
@@ -161,37 +151,67 @@ template <size_t StackSize = 0> class Workqueue
  * @class Work
  * @brief RAII wrapper representing a single deferred work item.
  *
- * A `Work` item encapsulates a handler function and can be submitted to a
- * `Workqueue` for asynchronous or delayed execution.  The same `Work` object
- * must not be submitted while it is already pending or running.
- *
- * @note Not copyable.  Move-only when heap allocation is enabled.
+ * Bind an empty item to one started queue. Close it before switching queues.
+ * Serialize lifecycle operations and keep the queue alive through cleanup.
+ * Only heap-backed items support move construction.
  */
 class Work
 {
       public:
+	Work() noexcept = default;
+
 	/**
-	 * @brief Constructs a work item with the given handler function.
-	 * @tparam F Handler type satisfying `WorkHandler`.
-	 * @param[in] handler Function pointer called when the work item is executed.
-	 *
-	 * Asserts at startup if initialisation fails.
+	 * @brief Bind a void() function or captureless lambda to a queue.
+	 * @tparam Handler Runs on the worker thread and must not throw.
+	 * @param[in] queue Started queue to retain until close().
+	 * @return Error::Busy if already bound, Error::BadHandle for an empty
+	 *         queue, Error::InvalidParam for a null handler, or a native
+	 *         initialization result. Failure leaves the owner unchanged.
 	 */
-	template <typename F>
-	explicit Work(F handler)
-		requires WorkHandler<F>
+	template <auto Handler, size_t S>
+		requires std::convertible_to<decltype(Handler), void (*)()>
+	[[nodiscard]] Result<> bind(Workqueue<S> &queue) noexcept
 	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
+		if (!queue.valid())
+			return std::unexpected(Error::BadHandle);
+		constexpr void (*handler)() = Handler;
+		if (auto fn = handler; !fn)
+			return std::unexpected(Error::InvalidParam);
+		auto invoke = [](ove_work_t) noexcept { handler(); };
+		ove_work_t work = nullptr;
 #ifdef CONFIG_OVE_ZERO_HEAP
-		int err = ove_work_init_static(&handle_, &storage_, handler);
+		int rc = ove_work_bind_static(&work, &storage_, queue.handle(), invoke);
 #else
-		int err = ove_work_init(&handle_, handler);
+		int rc = ove_work_bind(&work, queue.handle(), invoke);
 #endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (rc == OVE_OK)
+			handle_ = work;
+		return from_rc(rc);
 	}
 
 	/**
-	 * @brief Destroys the work item after synchronously draining it.
+	 * @brief Cancel pending work and wait for native completion.
+	 * Stop submissions and exclude other callers. Use another thread that
+	 * can block. An empty owner succeeds. On Error::Busy keep both owners
+	 * alive and retry. Success permits rebinding.
 	 */
+	[[nodiscard]] Result<> close() noexcept
+	{
+		if (!handle_)
+			return {};
+#ifdef CONFIG_OVE_ZERO_HEAP
+		int rc = ove_work_deinit_checked(handle_);
+#else
+		int rc = ove_work_free_checked(handle_);
+#endif
+		if (rc == OVE_OK)
+			handle_ = nullptr;
+		return from_rc(rc);
+	}
+
+	/** @brief Like close(), trapping on refusal even in release builds. */
 	~Work() noexcept
 	{
 		if (!handle_)
@@ -205,10 +225,10 @@ class Work
 
 	Work(const Work &) = delete;
 	Work &operator=(const Work &) = delete;
+	Work &operator=(Work &&) = delete;
 
 #ifdef CONFIG_OVE_ZERO_HEAP
 	Work(Work &&) = delete;
-	Work &operator=(Work &&) = delete;
 #else
 	/**
 	 * @brief Move constructor — transfers ownership of the kernel handle.
@@ -218,88 +238,57 @@ class Work
 	{
 		other.handle_ = nullptr;
 	}
-
-	/**
-	 * @brief Move-assignment operator — transfers ownership of the kernel handle.
-	 * @param other The source; its handle is set to null after the move.
-	 * @return Reference to this object.
-	 */
-	Work &operator=(Work &&other) noexcept
-	{
-		if (this != &other) {
-			if (handle_)
-				ove_work_free(handle_);
-			handle_ = other.handle_;
-			other.handle_ = nullptr;
-		}
-		return *this;
-	}
 #endif
 
 	/**
-	 * @brief Submits the work item to a workqueue for immediate execution.
-	 *
-	 * Call from thread context: it is not ISR-safe on FreeRTOS or NuttX (from an
-	 * interrupt use submit_from_isr()).  On a full queue FreeRTOS fails at once
-	 * and NuttX waits; see @ref ove_work_submit.
-	 *
-	 * @tparam S Stack size of the target workqueue.
-	 * @param[in] wq The workqueue to submit this work item to.
-	 * @return Empty `Result<void>` on success; `unexpected`
-	 *         @ref Error on failure.
+	 * @brief Submit for immediate execution from thread context.
+	 * On a full queue FreeRTOS fails at once and NuttX waits.
+	 * @see ove_work_schedule
 	 */
-	template <size_t S> [[nodiscard]] Result<void> submit(Workqueue<S> &wq) noexcept
+	[[nodiscard]] Result<> submit() noexcept
 	{
-		return from_rc(ove_work_submit(wq.handle(), handle_));
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		return from_rc(ove_work_schedule(handle_));
 	}
 
 	/**
-	 * @brief Submits the work item for immediate execution from an interrupt.
-	 *
-	 * Never waits: an item already pending or running fails with
-	 * Error::Busy, a queue with no room with Error::QueueFull (Zephyr's cannot
-	 * fill); see @ref ove_work_submit_from_isr.
-	 *
-	 * @tparam S Stack size of the target workqueue.
-	 * @param[in] wq The workqueue to submit this work item to.
-	 * @return Empty `Result<void>` on success; `unexpected`
-	 *         @ref Error on failure.
+	 * @brief Submit from an interrupt without waiting.
+	 * @return Error::Busy if pending or running, Error::QueueFull if full,
+	 *         or Error::BadHandle if unbound.
 	 */
-	template <size_t S> [[nodiscard]] Result<void> submit_from_isr(Workqueue<S> &wq) noexcept
+	[[nodiscard]] Result<> submit_from_isr() noexcept
 	{
-		return from_rc(ove_work_submit_from_isr(wq.handle(), handle_));
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		return from_rc(ove_work_schedule_from_isr(handle_));
 	}
 
 	/**
-	 * @brief Submits the work item to a workqueue with a delay.
-	 *
-	 * Call from thread context: it is not ISR-safe on FreeRTOS or NuttX.  Not
-	 * guaranteed today: FreeRTOS drops the item if the queue is full when
-	 * the delay expires, and NuttX sleeps the delay on the worker after
-	 * dequeue; see @ref ove_work_submit_delayed.
-	 *
-	 * @tparam S Stack size of the target workqueue.
-	 * @param[in] wq       The workqueue to submit this work item to.
-	 * @param[in] delay_ms Delay in milliseconds before the item is executed.
-	 * @return Empty `Result<void>` on success; `unexpected`
-	 *         @ref Error on failure.
+	 * @brief Submit from thread context with a delay in [0, UINT32_MAX] ms.
+	 * FreeRTOS drops the item if the queue is full when the delay expires.
+	 * NuttX sleeps on the worker after dequeue.
+	 * @see ove_work_schedule_delayed
 	 */
-	template <size_t S>
-	[[nodiscard]] Result<void> submit_delayed(Workqueue<S> &wq, uint32_t delay_ms) noexcept
+	[[nodiscard]] Result<> submit_delayed(std::chrono::milliseconds delay) noexcept
 	{
-		return from_rc(ove_work_submit_delayed(wq.handle(), handle_, delay_ms));
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
+		if (delay.count() < 0 || delay.count() > UINT32_MAX)
+			return std::unexpected(Error::InvalidParam);
+		return from_rc(
+			ove_work_schedule_delayed(handle_, static_cast<uint32_t>(delay.count())));
 	}
 
 	/**
-	 * @brief Attempts to cancel a pending work item.
-	 *
-	 * If the item is already running, cancellation may not be possible.
-	 *
-	 * @return Empty `Result<void>` if cancelled; `unexpected`
-	 *         @ref Error on failure.
+	 * @brief Cancel pending work without releasing the binding.
+	 * Serialize with submissions and cleanup from another thread that can
+	 * block. Both success and Error::Inval indicate native completion.
 	 */
-	[[nodiscard]] Result<void> cancel() noexcept
+	[[nodiscard]] Result<> cancel() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_work_cancel(handle_));
 	}
 
@@ -312,7 +301,7 @@ class Work
 	 */
 	bool is_pending() const
 	{
-		return ove_work_is_pending(handle_);
+		return handle_ && ove_work_is_pending(handle_);
 	}
 
 	/**

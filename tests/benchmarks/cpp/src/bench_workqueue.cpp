@@ -22,9 +22,8 @@ static std::optional<ove::Work> bench_work;
 static std::optional<ove::Semaphore> work_sem;
 static std::atomic<bool> work_executed{false};
 
-static void work_handler(ove_work_t work)
+static void work_handler()
 {
-	(void)work;
 	work_executed.store(true, std::memory_order_release);
 	work_sem->release();
 }
@@ -45,14 +44,14 @@ static void wq_submit_setup()
 {
 	if (!work_sem.emplace(0, 1).valid() ||
 	    !bench_wq.emplace().start("bench_wq", OVE_PRIO_NORMAL) ||
-	    !bench_work.emplace(work_handler).valid())
+	    !bench_work.emplace().bind<work_handler>(*bench_wq))
 		__builtin_trap();
 }
 
 static void wq_submit_run()
 {
 	work_executed.store(false, std::memory_order_release);
-	(void)bench_work->submit(*bench_wq);
+	(void)bench_work->submit();
 	(void)work_sem->try_acquire_for(1s);
 }
 

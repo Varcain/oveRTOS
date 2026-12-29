@@ -590,35 +590,46 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Submit (thread context) | `work.submit(wq)` | `work.submit()` | `wq.submit(&work)` |
-| Submit from an interrupt | `work.submit_from_isr(wq)` | `work.submit_from_isr()` | `wq.submitFromIsr(&work)` |
+| Submit (thread context) | `work.submit()` | `work.submit()` | `wq.submit(&work)` |
+| Submit from an interrupt | `work.submit_from_isr()` | `work.submit_from_isr()` | `wq.submitFromIsr(&work)` |
 | Already pending or running | `Error::Busy` | `Error::Busy` | `error.Busy` |
 | No room (interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
 
-In C++, replace the queue constructor that took a name and priority with
-an empty owner and a checked `start()` call. Both heap modes support arrays.
+In C++, default-construct the owners, then check `start()` and `bind()`.
+Replace the old C-style callback with a `void()` function or captureless
+lambda. Handlers run on the worker thread and must not throw. Declare
+items after their queues so destruction releases the items first.
 
 ```cpp
-// Inside a function returning ove::Result<>.
+// Inside a function returning ove::Result<>. on_work is a void() function.
 ove::Workqueue<4096> queues[2];
+ove::Work items[2];
 if (auto result = queues[0].start("first", OVE_PRIO_NORMAL); !result)
     return result;
 if (auto result = queues[1].start("second", OVE_PRIO_NORMAL); !result)
     return result;
-// Declare work items here so they are destroyed before the queues.
+if (auto result = items[0].bind<on_work>(queues[0]); !result)
+    return result;
+if (auto result = items[1].bind<[] {}>(queues[1]); !result)
+    return result;
+// Submit while these owners remain in scope.
 ```
 
-Each zero-heap owner embeds its own queue and stack. Choose storage with
-enough room for both and keep it at a stable address. Heap owners support
-move construction. Neither mode supports move assignment. A failed start
-leaves an empty owner available for retry. Starting a live queue returns
-`Error::Busy` and leaves the worker running.
+Both modes support arrays. Each zero-heap owner embeds its own storage,
+including the worker stack for a queue. Keep it at a stable address.
+Heap owners support move construction. Neither mode supports move assignment.
+Failed startup or binding leaves an empty owner ready for retry. Starting
+a live queue or binding a live item returns `Error::Busy`.
 
-Destroy submitted C++ `Work` items before closing the queue. These legacy
-items do not retain it. Call `close()` from another thread that can block.
-An empty queue closes successfully. On `Error::Busy` keep the owner alive
-and retry. Successful close permits restart. Destruction closes a live
-queue and traps on refusal even in release builds.
+Pass only the delay to `work.submit_delayed(std::chrono::milliseconds{50})`.
+Delays outside 0 through `UINT32_MAX` milliseconds return `Error::InvalidParam`.
+Submitting or cancelling an empty item returns `Error::BadHandle`.
+
+Even an idle or cancelled item retains its queue. To change queues, call
+`work.close()` and bind again after success. Close all items before closing
+their queue. Use another thread that can block. An empty owner closes
+successfully. On `Error::Busy`, keep the owners alive and retry. Destruction
+traps on refusal even in release builds.
 
 Rust's `ove::workqueue!(c"worker", Priority::Normal, 4096)` returns
 `Result<Workqueue>` in both modes. Use `?` to propagate errors. In heap mode

@@ -1,10 +1,11 @@
 #include "../framework/ove_test.hpp"
 
+using namespace std::chrono_literals;
+
 static std::atomic<int> s_wq_count;
 
-static void test_wq_handler(ove_work_t work)
+static void test_wq_handler()
 {
-	(void)work;
 	s_wq_count++;
 }
 
@@ -36,21 +37,39 @@ static void test_cpp_workqueue_bound_close(void **state)
 	auto handle = queues[0].handle();
 	assert_ptr_not_equal(handle, queues[1].handle());
 
-	ove_work_storage_t storage{};
-	ove_work_t item{};
-	assert_int_equal(ove_work_bind_static(&item, &storage, handle, test_wq_handler), OVE_OK);
+	ove::Work items[2];
+	assert_ok(items[0].bind<test_wq_handler>(queues[0]));
+	assert_ok(items[1].bind<[] {}>(queues[0]));
+	assert_ptr_not_equal(items[0].handle(), items[1].handle());
+	assert_true(items[0].bind<test_wq_handler>(queues[1]) == std::unexpected(ove::Error::Busy));
+	assert_ok(items[1].close());
 	assert_true(queues[0].close() == std::unexpected(ove::Error::Busy));
 	assert_ptr_equal(queues[0].handle(), handle);
-	assert_ok(queues[1].close());
-	assert_int_equal(ove_work_deinit_checked(item), OVE_OK);
+	assert_ok(items[0].close());
+	assert_false(items[0].valid());
+	assert_ok(items[0].bind<test_wq_handler>(queues[1]));
 	assert_ok(queues[0].close());
 	assert_false(queues[0].valid());
 }
 
-static void test_cpp_work_init_free(void **state)
+static void test_cpp_work_bind(void **state)
 {
 	(void)state;
-	ove::Work w(test_wq_handler);
+	ove::Workqueue<4096> wq;
+	ove::Work w;
+	assert_false(w.valid());
+	assert_ok(w.close());
+	assert_false(w.is_pending());
+	assert_true(w.submit() == std::unexpected(ove::Error::BadHandle));
+	assert_true(w.submit_from_isr() == std::unexpected(ove::Error::BadHandle));
+	assert_true(w.submit_delayed(1ms) == std::unexpected(ove::Error::BadHandle));
+	assert_true(w.cancel() == std::unexpected(ove::Error::BadHandle));
+	assert_true(w.bind<test_wq_handler>(wq) == std::unexpected(ove::Error::BadHandle));
+	assert_ok(wq.start("bind", OVE_PRIO_NORMAL));
+	constexpr void (*missing)() = nullptr;
+	assert_true(w.bind<missing>(wq) == std::unexpected(ove::Error::InvalidParam));
+	assert_false(w.valid());
+	assert_ok(w.bind<test_wq_handler>(wq));
 	assert_true(w.valid());
 }
 
@@ -62,9 +81,10 @@ static void test_cpp_work_submit(void **state)
 	ove::Workqueue<4096> wq;
 	assert_ok(wq.start("sub_wq", OVE_PRIO_NORMAL));
 
-	ove::Work w(test_wq_handler);
+	ove::Work w;
+	assert_ok(w.bind<test_wq_handler>(wq));
 
-	OVE_TEST_ASSERT_OK(w.submit(wq));
+	OVE_TEST_ASSERT_OK(w.submit());
 	test_msleep(100);
 	assert_int_equal(s_wq_count, 1);
 }
@@ -77,8 +97,9 @@ static void test_cpp_work_submit_from_isr(void **state)
 	s_wq_count = 0;
 	ove::Workqueue<4096> wq;
 	assert_ok(wq.start("isr_wq", OVE_PRIO_NORMAL));
-	ove::Work w(test_wq_handler);
-	OVE_TEST_ASSERT_OK(w.submit_from_isr(wq));
+	ove::Work w;
+	assert_ok(w.bind<test_wq_handler>(wq));
+	OVE_TEST_ASSERT_OK(w.submit_from_isr());
 	test_msleep(100);
 	assert_int_equal(s_wq_count, 1);
 }
@@ -91,9 +112,12 @@ static void test_cpp_work_submit_delayed(void **state)
 	ove::Workqueue<4096> wq;
 	assert_ok(wq.start("del_wq", OVE_PRIO_NORMAL));
 
-	ove::Work w(test_wq_handler);
+	ove::Work w;
+	assert_ok(w.bind<test_wq_handler>(wq));
 
-	OVE_TEST_ASSERT_OK(w.submit_delayed(wq, 50));
+	assert_true(w.submit_delayed(-1ms) == std::unexpected(ove::Error::InvalidParam));
+	assert_true(w.submit_delayed(4294967296ms) == std::unexpected(ove::Error::InvalidParam));
+	assert_ok(w.submit_delayed(50ms));
 
 	/* Should not have fired immediately */
 	test_msleep(10);
@@ -108,13 +132,15 @@ static void test_cpp_work_is_pending(void **state)
 	(void)state;
 	ove::Workqueue<4096> wq;
 	assert_ok(wq.start("pnd_wq", OVE_PRIO_NORMAL));
-	ove::Work w(test_wq_handler);
+	ove::Work w;
+	assert_ok(w.bind<test_wq_handler>(wq));
 
 	assert_false(w.is_pending());
-	OVE_TEST_ASSERT_OK(w.submit_delayed(wq, 200));
+	OVE_TEST_ASSERT_OK(w.submit_delayed(200ms));
 	assert_true(w.is_pending());
 	OVE_TEST_ASSERT_OK(w.cancel());
 	assert_false(w.is_pending());
+	assert_true(wq.close() == std::unexpected(ove::Error::Busy));
 }
 
 static void test_cpp_work_cancel(void **state)
@@ -123,9 +149,10 @@ static void test_cpp_work_cancel(void **state)
 	ove::Workqueue<4096> wq;
 	assert_ok(wq.start("can_wq", OVE_PRIO_NORMAL));
 
-	ove::Work w(test_wq_handler);
+	ove::Work w;
+	assert_ok(w.bind<test_wq_handler>(wq));
 
-	/* Cancel is best-effort */
+	/* Cancel an idle item. */
 	(void)w.cancel();
 }
 
@@ -150,16 +177,28 @@ static void test_cpp_workqueue_move_construct(void **state)
 	ove::Workqueue<4096> b(std::move(a));
 	assert_true(b.valid());
 	assert_false(a.valid());
+
+	ove::Work item;
+	assert_ok(item.bind<test_wq_handler>(b));
+	auto handle = item.handle();
+	ove::Work moved(std::move(item));
+	assert_false(item.valid());
+	assert_ptr_equal(moved.handle(), handle);
+	assert_ok(moved.close());
+	assert_ok(b.close());
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
 static void test_cpp_workqueue_not_copyable(void **state)
 {
 	(void)state;
+	static_assert(!std::is_move_assignable_v<ove::Work>);
 	static_assert(!std::is_move_assignable_v<ove::Workqueue<4096>>);
 #ifdef CONFIG_OVE_ZERO_HEAP
+	static_assert(!std::is_move_constructible_v<ove::Work>);
 	static_assert(!std::is_move_constructible_v<ove::Workqueue<4096>>);
 #else
+	static_assert(std::is_nothrow_move_constructible_v<ove::Work>);
 	static_assert(std::is_nothrow_move_constructible_v<ove::Workqueue<4096>>);
 #endif
 	static_assert(!std::is_copy_constructible<ove::Workqueue<4096>>::value,
@@ -177,7 +216,7 @@ int test_cpp_workqueue_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_cpp_workqueue_create_destroy),
 		cmocka_unit_test(test_cpp_workqueue_bound_close),
-		cmocka_unit_test(test_cpp_work_init_free),
+		cmocka_unit_test(test_cpp_work_bind),
 		cmocka_unit_test(test_cpp_work_submit),
 		cmocka_unit_test(test_cpp_work_submit_from_isr),
 		cmocka_unit_test(test_cpp_work_submit_delayed),
