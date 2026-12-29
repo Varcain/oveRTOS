@@ -28,8 +28,8 @@ mod bench_macros;
 
 use crate::bench::{BenchType, CBenchSuite};
 use ove::{
-    CondVar, Event, EventGroup, LvCell, Mutex, Priority, Queue, RecursiveMutex, Semaphore, Stream,
-    Thread, Timer, Work, Workqueue,
+    CondVar, Event, EventGroup, Mutex, Priority, Queue, RecursiveMutex, Semaphore, SharedCell,
+    Stream, Thread, Timer, Work, Workqueue,
 };
 
 // =========================================================================
@@ -1009,7 +1009,9 @@ ove::shared!(STREAM_BENCH: Stream<STREAM_BUF_SIZE>);
 ove::shared!(STREAM_PRODUCER_TH: ove::JoinHandle);
 #[cfg(not(zero_heap))]
 ove::shared!(STREAM_MEM: Stream<STREAM_BUF_SIZE>);
-ove::shared!(STREAM_BUFS: LvCell<([u8; STREAM_MSG_SIZE], [u8; STREAM_MSG_SIZE])>);
+static STREAM_ROUNDTRIP_TX: [u8; STREAM_MSG_SIZE] = [0xAA; STREAM_MSG_SIZE];
+static STREAM_THROUGHPUT_TX: [u8; STREAM_MSG_SIZE] = [0xBB; STREAM_MSG_SIZE];
+static STREAM_RX: SharedCell<[u8; STREAM_MSG_SIZE]> = SharedCell::new([0; STREAM_MSG_SIZE]);
 static STREAM_DONE: AtomicBool = AtomicBool::new(false);
 
 fn stream_is_enabled() -> bool {
@@ -1018,25 +1020,15 @@ fn stream_is_enabled() -> bool {
 
 fn stream_send_recv_setup() {
     STREAM_BENCH.init(ove::stream!(STREAM_BUF_SIZE, 1));
-    STREAM_BUFS
-        .get()
-        .set(([0xAA; STREAM_MSG_SIZE], [0u8; STREAM_MSG_SIZE]));
 }
 
 fn stream_send_recv_run() {
     if let Some(s) = STREAM_BENCH.try_get() {
-        // Borrow the buffers in-place via LvCell::as_ptr(); avoids the
-        // 2× __aeabi_memcpy(128) per iteration that the prior
-        // `get()` (Copy) + `set()` (Copy) round-trip emitted on
-        // Cortex-M (was +4.8 µs / iteration in the bench report).
-        // SAFETY: the bench runner is single-threaded between setup
-        // and teardown, satisfying the LvCell single-access invariant;
-        // no other thread holds a reference to this cell while we
-        // build a temporary &mut T from the raw pointer.
-        let bufs_ptr = STREAM_BUFS.get().as_ptr();
-        let bufs = unsafe { &mut *bufs_ptr };
-        let _ = s.send(&bufs.0);
-        let _ = s.recv(&mut bufs.1);
+        let _ = STREAM_RX.try_with_mut(|rx| {
+            if s.send(&STREAM_ROUNDTRIP_TX).is_ok_and(|n| n > 0) {
+                let _ = s.recv(rx);
+            }
+        });
     }
 }
 
@@ -1053,12 +1045,7 @@ fn stream_create_destroy_run() {
 fn stream_producer() {
     while !STREAM_DONE.load(Ordering::Relaxed) {
         if let Some(s) = STREAM_BENCH.try_get() {
-            // Send the tx half in place; the prior `get()` Copy memcpy'd the
-            // whole 128-byte cell out on every send.  SAFETY: the producer
-            // reads only `.0`; the consumer writes only the disjoint `.1`, so
-            // the two threads never touch the same bytes.
-            let tx = unsafe { &(*STREAM_BUFS.get().as_ptr()).0 };
-            let _ = s.send(tx);
+            let _ = s.send(&STREAM_THROUGHPUT_TX);
         } else {
             // See comment on contention_thread.
             Thread::yield_now();
@@ -1068,9 +1055,6 @@ fn stream_producer() {
 
 fn stream_throughput_setup() {
     STREAM_DONE.store(false, Ordering::Relaxed);
-    STREAM_BUFS
-        .get()
-        .set(([0xBB; STREAM_MSG_SIZE], [0u8; STREAM_MSG_SIZE]));
     STREAM_BENCH.init(ove::stream!(STREAM_BUF_SIZE, 1));
     STREAM_PRODUCER_TH.init(ove::thread!(
         "strm_prod",
@@ -1082,23 +1066,15 @@ fn stream_throughput_setup() {
 
 fn stream_throughput_run() {
     if let Some(s) = STREAM_BENCH.try_get() {
-        // Receive in place into the rx half.  The prior get()/set() Copy
-        // round-trip memcpy'd the full 128-byte cell twice per iteration
-        // (~+4.8 µs), inflating the Rust stream-throughput number against the
-        // C bench (which receives straight into a static rx_buf).  Same fix
-        // as stream_send_recv_run.  SAFETY: only this consumer writes `.1`;
-        // the producer reads only the disjoint `.0`, so they never alias.
-        let rx = unsafe { &mut (*STREAM_BUFS.get().as_ptr()).1 };
-        let _ = s.recv(rx);
+        let _ = STREAM_RX.try_with_mut(|rx| s.recv(rx));
     }
 }
 
 fn stream_throughput_teardown() {
     STREAM_DONE.store(true, Ordering::Relaxed);
     if let Some(s) = STREAM_BENCH.try_get() {
-        // Drain in place — see stream_throughput_run.
-        let rx = unsafe { &mut (*STREAM_BUFS.get().as_ptr()).1 };
-        let _ = s.try_recv_for(rx, core::time::Duration::from_millis(100));
+        let _ =
+            STREAM_RX.try_with_mut(|rx| s.try_recv_for(rx, core::time::Duration::from_millis(100)));
     }
     // SAFETY: Only the serial runner owns the handle. Join ends the
     // helper's borrows before the runner removes the shared state.
@@ -1209,12 +1185,6 @@ fn benchmark_runner() {
 #[ove::main]
 fn app_main() {
     ove::log(b"[I] Benchmark app: init\n");
-
-    // Stream I/O scratch buffers shared between test helpers.
-    STREAM_BUFS.init(LvCell::new((
-        [0u8; STREAM_MSG_SIZE],
-        [0u8; STREAM_MSG_SIZE],
-    )));
 
     let _runner = ove::thread!("bench_run", benchmark_runner, Priority::Normal, 8192);
 

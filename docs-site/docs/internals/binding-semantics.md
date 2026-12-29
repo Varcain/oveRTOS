@@ -26,6 +26,16 @@ async setup) are stated per subsystem below. They add no C++ or Zig API.
 
 ## Rust cell lifecycle
 
+Replace `LvCell<T>` and `LvRefCell<T>` with `ove::SharedCell<T>` in both heap
+modes. Use `SharedCell::new(value)` directly in static initializers. Access
+the value inside `try_with` or `try_with_mut`. Borrows cannot escape the
+closure. For `Copy` values, use `try_get`, `try_set` or `try_update`.
+
+Every access returns a `Result`. If another access to the same cell is in
+progress, even a nested read returns `Err(ove::Error::Busy)` immediately.
+Each cell is independent. Copy out any state needed by LVGL before calling
+functions that can invoke another callback.
+
 For both `InitCell` and `InitMut`, only one initializer can claim an empty
 cell, so a competing `try_init(value)` returns `Err(value)` and `init` panics.
 Shared reads remain safe throughout initialization, with `try_get` returning

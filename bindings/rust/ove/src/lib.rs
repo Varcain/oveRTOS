@@ -386,7 +386,7 @@ pub mod __test_support {
 }
 
 // Public re-exports for convenience
-pub use cell::{LvCell, LvRefCell, SharedCell};
+pub use cell::SharedCell;
 pub use error::{Error, Result};
 #[cfg(has_eventgroup)]
 #[allow(deprecated)] // EG_* shims kept for compatibility; new code uses WaitFlags

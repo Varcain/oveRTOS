@@ -16,11 +16,11 @@
 
 use ove::lvgl::{
     self, ANIM_REPEAT_INFINITE, Animation, Arc, Button, Calendar, Chart, Checkbox, Color, Dropdown,
-    FlexAlign, FlexFlow, Image, ImageSrc, Label, Layout, LayoutKind, LvCell, Obj, PART_INDICATOR,
+    FlexAlign, FlexFlow, Image, ImageSrc, Label, Layout, LayoutKind, Obj, PART_INDICATOR,
     PART_ITEMS, PART_KNOB, PART_MAIN, Palette, Roller, SCALE_MODE_ROUND_OUTER, Scale, Slider,
     Spinbox, Style, Styleable, Switch, Table, Tabview, Textarea,
 };
-use ove::{Priority, Thread};
+use ove::{Priority, SharedCell, Thread};
 
 // =========================================================================
 //  Perf FFI — thin `#[allow(unsafe_code)]` glue for app-private C helpers
@@ -98,7 +98,9 @@ mod perf_ffi {
         let label_ptr = OVERLAY_LABEL.load(Ordering::Acquire);
         if !label_ptr.is_null() {
             let label = unsafe { Label::from_raw(label_ptr) };
-            let scene_idx = SCENE.get().get().current as usize;
+            let Ok(scene_idx) = SCENE.try_get() else {
+                return;
+            };
             if scene_idx < 15 {
                 let name = SCENES[scene_idx].name;
                 label
@@ -230,10 +232,10 @@ const RND_MAP: [u32; 64] = [
     0x8f2c840a, 0x20356ba2, 0x7997a677, 0x9a7f1800, 0x35c7562b, 0xd901fe51, 0x8f4e053d, 0xa5b94923,
 ];
 
-ove::shared!(RNG: LvCell<usize>);
+static RNG: SharedCell<usize> = SharedCell::new(0);
 
 fn rnd_reset() {
-    RNG.get().set(0);
+    let _ = RNG.try_set(0);
 }
 
 fn rnd_next(min: i32, max: i32) -> i32 {
@@ -242,12 +244,12 @@ fn rnd_next(min: i32, max: i32) -> i32 {
     }
     let (lo, hi) = if min < max { (min, max) } else { (max, min) };
     let d = hi - lo;
-    let cell = RNG.get();
-    let i = cell.get();
-    let v = (RND_MAP[i] % d as u32) as i32 + lo;
-    let next = if i + 1 >= RND_MAP.len() { 0 } else { i + 1 };
-    cell.set(next);
-    v
+    RNG.try_with_mut(|i| {
+        let v = RND_MAP[*i];
+        *i = (*i + 1) % RND_MAP.len();
+        (v % d as u32) as i32 + lo
+    })
+    .unwrap_or(lo)
 }
 
 // =========================================================================
@@ -292,7 +294,7 @@ impl SceneDsc {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct SceneStats {
     cpu_avg_usage: u32,
     fps_avg: u32,
@@ -333,13 +335,16 @@ static SCENES: [SceneDsc; 17] = [
 //  Mutable app state
 // =========================================================================
 
-#[derive(Clone, Copy)]
-struct SceneState {
-    current: u32,
-}
-
-ove::shared!(SCENE: LvCell<SceneState>);
-ove::shared!(STATS: LvCell<[SceneStats; 17]>);
+static SCENE: SharedCell<usize> = SharedCell::new(0);
+static STATS: SharedCell<[SceneStats; 17]> = SharedCell::new(
+    [SceneStats {
+        cpu_avg_usage: 0,
+        fps_avg: 0,
+        render_avg_time: 0,
+        flush_avg_time: 0,
+        measurement_cnt: 0,
+    }; 17],
+);
 
 ove::shared!(STYLE_RED: Style);
 ove::shared!(STYLE_BLUE: Style);
@@ -874,7 +879,7 @@ fn widgets_demo_cb() {
 //  Scene management
 // =========================================================================
 
-fn load_scene(scene: u32) {
+fn load_scene(idx: usize) {
     let scr = lvgl::screen_active();
     scr.clean();
 
@@ -895,25 +900,27 @@ fn load_scene(scene: u32) {
 
     rnd_reset();
 
-    let idx = scene as usize;
     if idx < 15 {
         (SCENES[idx].create_cb)();
     }
 }
 
 fn next_scene_tick() {
-    let st = SCENE.get();
-    let cur = st.get();
-    let act = cur.current + 1;
-    st.set(SceneState { current: act });
-    load_scene(act);
+    let Ok(acti) = SCENE.try_with_mut(|scene| {
+        *scene += 1;
+        *scene
+    }) else {
+        return;
+    };
+    load_scene(acti);
 
-    let acti = act as usize;
     if acti >= 15 || SCENES[acti].scene_time == 0 {
         // SAFETY: LVGL serializes ticks under its lock. This plain function
         // callback holds no borrow of the timer wrapper on the final tick.
         #[allow(unsafe_code)]
-        unsafe { SCENE_TIMER.shutdown() };
+        unsafe {
+            SCENE_TIMER.shutdown()
+        };
         summary_create();
     } else if let Some(t) = SCENE_TIMER.try_get() {
         t.period(SCENES[acti].scene_time);
@@ -921,20 +928,20 @@ fn next_scene_tick() {
 }
 
 fn perf_tick(m: PerfMetrics) {
-    let cur = SCENE.get().get().current as usize;
+    let Ok(cur) = SCENE.try_get() else { return };
     if cur >= 15 {
         return;
     }
-    let stats_cell = STATS.get();
-    let mut arr = stats_cell.get();
-    if arr[cur].measurement_cnt != 0 {
-        arr[cur].cpu_avg_usage += m.cpu;
-        arr[cur].fps_avg += m.fps;
-        arr[cur].render_avg_time += m.render_avg_time;
-        arr[cur].flush_avg_time += m.flush_avg_time;
-    }
-    arr[cur].measurement_cnt += 1;
-    stats_cell.set(arr);
+    let _ = STATS.try_with_mut(|stats| {
+        let scene = &mut stats[cur];
+        if scene.measurement_cnt != 0 {
+            scene.cpu_avg_usage += m.cpu;
+            scene.fps_avg += m.fps;
+            scene.render_avg_time += m.render_avg_time;
+            scene.flush_avg_time += m.flush_avg_time;
+        }
+        scene.measurement_cnt += 1;
+    });
 }
 
 // =========================================================================
@@ -942,6 +949,7 @@ fn perf_tick(m: PerfMetrics) {
 // =========================================================================
 
 fn summary_create() {
+    let Ok(stats) = STATS.try_get() else { return };
     let scr = lvgl::screen_active();
     scr.clean();
     scr.pad_left(0).pad_right(0);
@@ -975,7 +983,6 @@ fn summary_create() {
         table.column_width(c, col_w);
     }
 
-    let stats = STATS.get().get();
     let mut total_fps: i32 = 0;
     let mut total_cpu: i32 = 0;
     let mut total_render: i32 = 0;
@@ -1113,10 +1120,6 @@ fn graphics_entry() {
 fn app_main() {
     ove::log::try_init();
     log::info!("LVGL benchmark (Rust): init");
-
-    RNG.init(LvCell::new(0));
-    SCENE.init(LvCell::new(SceneState { current: 0 }));
-    STATS.init(LvCell::new([SceneStats::default(); 17]));
 
     // 16 KB: LVGL's benchmark scenes (widgets demo, nested containers, image
     // transforms) recurse deep in the draw pipeline — 4 KB overflows on the

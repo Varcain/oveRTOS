@@ -479,11 +479,11 @@ macro_rules! shared_mut {
 /// # Example
 /// ```ignore
 /// struct NavState { page: i32 }
-/// ove::shared!(NAV: ove::lvgl::LvCell<NavState>);
-/// fn on_next(state: &ove::lvgl::LvCell<NavState>, _e: ove::lvgl::EventCtx<'_>) {
-///     state.update(|s| NavState { page: s.page + 1 });
+/// ove::shared!(NAV: ove::SharedCell<NavState>);
+/// fn on_next(state: &ove::SharedCell<NavState>, _e: ove::lvgl::EventCtx<'_>) {
+///     let _ = state.try_with_mut(|s| s.page += 1);
 /// }
-/// ove::event_handler!(NAV_NEXT: LvCell<NavState> = &NAV, on_next);
+/// ove::event_handler!(NAV_NEXT: ove::SharedCell<NavState> = &NAV, on_next);
 /// // ...later: button.on_clicked_with(&NAV_NEXT);
 /// ```
 #[cfg(has_lvgl)]

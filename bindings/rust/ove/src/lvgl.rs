@@ -4106,12 +4106,6 @@ pub fn stop_animations(obj: impl Widget) {
 }
 
 // =========================================================================
-//  LvCell / LvRefCell — re-exported from the top-level `cell` module
-// =========================================================================
-
-pub use crate::cell::{LvCell, LvRefCell};
-
-// =========================================================================
 //  ImageSrc — typed safe image source for Image::source
 // =========================================================================
 

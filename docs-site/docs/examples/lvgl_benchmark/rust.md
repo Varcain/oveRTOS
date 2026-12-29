@@ -50,7 +50,10 @@ static SCENES: [SceneDsc; 17] = [
 ];
 ```
 
-The scene table lives in flash in both modes, and `STATS` holds per-scene statistics in an `LvCell<[SceneStats; 17]>`.
+The scene table lives in flash in both modes, and `STATS` holds per-scene statistics in a `SharedCell<[SceneStats; 17]>`.
+The performance callback uses `try_with_mut` to update one entry in place.
+It skips the sample if the cell is busy. The summary takes a copy with
+`try_get` before calling LVGL.
 
 ## Locking
 

@@ -19,10 +19,10 @@ use core::sync::atomic::{AtomicI32, Ordering};
 use ove::lvgl::{
     self, Arc, Bar, Box, Button, Calendar, Canvas, Chart, Checkbox, Color, ColorFormat, Dropdown,
     EventCtx, EventTarget, FlexAlign, FlexFlow, Image, ImageSrc, Keyboard, Label, Layout, Led,
-    List, LvCell, Msgbox, Obj, PART_MAIN, Roller, Series, Slider, Spinbox, Spinner, State,
-    Styleable, Switch, TEXT_ALIGN_CENTER, Table, Tabview, Textarea,
+    List, Msgbox, Obj, PART_MAIN, Roller, Series, Slider, Spinbox, Spinner, State, Styleable,
+    Switch, TEXT_ALIGN_CENTER, Table, Tabview, Textarea,
 };
-use ove::{Priority, Thread, Timer};
+use ove::{Priority, SharedCell, Thread, Timer};
 
 // Auto-generated glue module — carries the lone `unsafe extern "C"` block
 // for linking against LVGL-formatted C image assets. Narrowly scoped.
@@ -57,7 +57,7 @@ struct NavState {
     title: Option<Label>,
 }
 
-ove::shared!(NAV: LvCell<NavState>);
+ove::shared!(NAV: SharedCell<NavState>);
 
 // ---------------------------------------------------------------------------
 // UI timer
@@ -91,20 +91,21 @@ fn ui_timer_cb() {
 // Event handlers
 // ---------------------------------------------------------------------------
 
-fn on_prev(nav: &LvCell<NavState>, _e: EventCtx<'_>) {
-    nav.update(|s| NavState {
-        page: (s.page + N_PAGES - 1) % N_PAGES,
-        ..s
-    });
-    rebuild_page();
+fn change_page(nav: &SharedCell<NavState>, offset: i32) {
+    if let Ok(snapshot) = nav.try_with_mut(|state| {
+        state.page = (state.page + offset) % N_PAGES;
+        *state
+    }) {
+        rebuild_page(snapshot);
+    }
 }
 
-fn on_next(nav: &LvCell<NavState>, _e: EventCtx<'_>) {
-    nav.update(|s| NavState {
-        page: (s.page + 1) % N_PAGES,
-        ..s
-    });
-    rebuild_page();
+fn on_prev(nav: &SharedCell<NavState>, _e: EventCtx<'_>) {
+    change_page(nav, N_PAGES - 1);
+}
+
+fn on_next(nav: &SharedCell<NavState>, _e: EventCtx<'_>) {
+    change_page(nav, 1);
 }
 
 fn on_alert_click(_e: EventCtx<'_>) {
@@ -116,8 +117,8 @@ fn on_alert_click(_e: EventCtx<'_>) {
         .add_close_button();
 }
 
-ove::event_handler!(NAV_PREV: LvCell<NavState> = &NAV, on_prev);
-ove::event_handler!(NAV_NEXT: LvCell<NavState> = &NAV, on_next);
+ove::event_handler!(NAV_PREV: SharedCell<NavState> = &NAV, on_prev);
+ove::event_handler!(NAV_NEXT: SharedCell<NavState> = &NAV, on_next);
 
 // ---------------------------------------------------------------------------
 // Page builders
@@ -408,8 +409,7 @@ fn clear_live_widgets() {
     };
 }
 
-fn rebuild_page() {
-    let nav = NAV.get().get();
+fn rebuild_page(nav: NavState) {
     clear_live_widgets();
     if let Some(c) = nav.content {
         c.clean();
@@ -474,16 +474,17 @@ fn create_ui() {
         .pad_all(8)
         .flex_grow(1);
 
-    NAV.init(LvCell::new(NavState {
+    let initial = NavState {
         page: 0,
         content: Some(*content),
         title: Some(title),
-    }));
+    };
+    NAV.init(SharedCell::new(initial));
 
     // State for reactive label
     COUNTER_STATE.init(State::<i32>::new(0));
 
-    rebuild_page();
+    rebuild_page(initial);
 }
 
 // ---------------------------------------------------------------------------

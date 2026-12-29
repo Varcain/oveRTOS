@@ -151,12 +151,15 @@ Rust wrappers add a fixed adapter layer per FFI call:
 
 - `Result<T, ove::Error>` wrapping (constructor + return-value layout)
 - `Error::from_code(rc)` decoder converting C `int` to `ove::Error`
-- `Option<T>` decoding via `LvCell::try_get()` for shared state
+- `Option<T>` decoding via `InitCell::try_get()` for shared state
 - Bounds/null checks the compiler can't elide through the FFI boundary
 
 The current synchronization and queue APIs also check execution context
 with `ove_sync_context()` and, on some paths, `ove_is_in_isr()`.
-The published Rust timings predate these checks.
+The Rust stream benchmarks now send from immutable buffers and use
+`SharedCell::try_with_mut` for in-place receives. The timed loop includes
+the atomic claim and release of the receive buffer. The published Rust
+timings predate these changes.
 
 The DWT-direct measurement floor (~50 ns) makes the absolute adder
 visible: **typically +100–500 ns per simple FFI call, scaling to
