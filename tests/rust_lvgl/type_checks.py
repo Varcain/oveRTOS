@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check public Canvas types without executing native layer operations."""
+"""Check public LVGL types without executing native operations."""
 import argparse
 import hashlib
 import json
@@ -25,7 +25,7 @@ for method in ["init_layer", "finish_layer"]:
     for safe in [True, False]:
         name = method + ("_safe" if safe else "_unsafe")
         source = "pub fn operation(canvas: ove::lvgl::Canvas) {" + (body if safe else "unsafe {" + body + "}") + "}\n"
-        cases.append((name, source, not safe))
+        cases.append((name, source, "E0133" if safe else None))
 cases += [("copied_initializer", """
 pub fn copied(parent: ove::lvgl::Obj) -> ove::Result<ove::lvgl::Canvas> {
     let source = [0u8; 64];
@@ -33,12 +33,14 @@ pub fn copied(parent: ove::lvgl::Obj) -> ove::Result<ove::lvgl::Canvas> {
         ove::lvgl::CanvasBuffer::new(&source, 4, 4, ove::lvgl::ColorFormat::XRGB8888)?
     )
 }
-""", True), ("copy_view", """
+""", None), ("copy_view", """
 fn copy<T: Copy>() {}
 pub fn check() { copy::<ove::lvgl::Canvas>(); }
-""", True)]
+""", None), ("fallible_state_get", """
+pub fn read(state: &ove::lvgl::State<u8>) -> u8 { state.get() }
+""", "E0277")]
 rows = []
-for name, source, expected in cases:
+for name, source, error in cases:
     path = args.output / (name + ".rs")
     path.write_text(source)
     command = ["rustc", "--edition", "2024", "--crate-type", "lib", "--emit", "metadata",
@@ -46,10 +48,10 @@ for name, source, expected in cases:
                "--extern", "ove=" + str(library), str(path), "-o", str(args.output / (name + ".rmeta"))]
     result = subprocess.run(command, capture_output=True, text=True, env=dict(os.environ), timeout=30, check=False)
     (args.output / (name + ".log")).write_text(result.stdout + result.stderr)
-    passed = result.returncode == 0 if expected else result.returncode == 1 and "E0133" in result.stderr
-    rows.append({"case": name, "must_compile": expected, "rc": result.returncode, "passed": passed})
+    passed = result.returncode == 0 if error is None else result.returncode == 1 and error in result.stderr
+    rows.append({"case": name, "must_compile": error is None, "rc": result.returncode, "passed": passed})
     if not passed:
-        raise SystemExit(f"Canvas type case failed: {name}")
+        raise SystemExit(f"LVGL type case failed: {name}")
 (args.output / "results.json").write_text(json.dumps({"library": str(library),
     "sha256": hashlib.sha256(library.read_bytes()).hexdigest(), "cases": rows}, indent=2) + "\n")
-print(f"Canvas type checks: {len(rows)} passed")
+print(f"LVGL type checks: {len(rows)} passed")

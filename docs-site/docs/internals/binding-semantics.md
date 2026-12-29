@@ -115,6 +115,10 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 - A `State` must keep its address while observers are attached (C++ `State`
   is non-copyable, Rust bind methods take `Pin<&State<T>>`, and Zig documents
   this requirement), and dropping or deinitialising it detaches the observers.
+- Rust `State<T>::get()` now requires `T: From<i32>`. Existing `State<i32>`
+  callers can keep using `get()`. For fallible conversions such as `State<u8>`,
+  switch to `try_get()` and handle the original `TryFrom<i32>` error.
+  A failed read leaves the LVGL subject unchanged.
 - All LVGL operations, including conversion and storage updates, require
   initialized LVGL and its lock. Callbacks already holding the lock must not
   reacquire it. Image strings are borrowed only until the widget copies them;

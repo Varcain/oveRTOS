@@ -37,6 +37,45 @@ fn value(label: Label) -> String {
 }
 
 #[test]
+fn native_state_conversions() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Percent(u8);
+    #[derive(Debug, PartialEq)]
+    struct OutOfRange(i32);
+
+    impl From<Percent> for i32 {
+        fn from(value: Percent) -> Self {
+            value.0.into()
+        }
+    }
+
+    impl TryFrom<i32> for Percent {
+        type Error = OutOfRange;
+
+        fn try_from(raw: i32) -> std::result::Result<Self, Self::Error> {
+            match raw {
+                0..=100 => Ok(Self(raw as u8)),
+                _ => Err(OutOfRange(raw)),
+            }
+        }
+    }
+
+    let _serial = SERIAL.lock().unwrap();
+    let _root = screen();
+    let _lvgl = ove::lvgl::lock();
+    let integer = State::new(-7_i32);
+    assert_eq!(integer.get(), -7);
+
+    let state = State::new(Percent(42));
+    assert_eq!(state.try_get(), Ok(Percent(42)));
+    // SAFETY: The subject is live and the LVGL lock is held.
+    unsafe { ove::ffi::lv_subject_set_int(state.subject_ptr(), 101) };
+    assert_eq!(state.try_get(), Err(OutOfRange(101)));
+    state.set(Percent(90));
+    assert_eq!(state.try_get(), Ok(Percent(90)));
+}
+
+#[test]
 fn native_text_and_lifetimes() -> Result<()> {
     let _serial = SERIAL.lock().unwrap();
     let root = screen();

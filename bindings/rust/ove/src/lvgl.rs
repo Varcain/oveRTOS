@@ -3261,15 +3261,21 @@ impl<T: Copy + Into<i32> + TryFrom<i32>> State<T> {
         }
     }
 
-    /// Read the current value. Falls back to a zeroed `T` if the stored
-    /// `i32` cannot be converted back to `T` (unreachable for well-typed
-    /// integer states).
-    pub fn get(&self) -> T {
+    /// Read the current value when `T` can represent every LVGL integer.
+    /// Use [`State::try_get`] for fallible conversions.
+    pub fn get(&self) -> T
+    where
+        T: From<i32>,
+    {
         let raw = unsafe { bindings::lv_subject_get_int(self.subject.get()) };
-        T::try_from(raw).unwrap_or_else(|_| {
-            // Unreachable for well-typed integers; zero is the safest fallback.
-            unsafe { core::mem::zeroed() }
-        })
+        T::from(raw)
+    }
+
+    /// Read the current value, returning the original `TryFrom<i32>` error
+    /// if conversion fails. The subject remains unchanged.
+    pub fn try_get(&self) -> core::result::Result<T, <T as TryFrom<i32>>::Error> {
+        let raw = unsafe { bindings::lv_subject_get_int(self.subject.get()) };
+        T::try_from(raw)
     }
 
     /// Returns the raw `*mut lv_subject_t` for widget binding.
