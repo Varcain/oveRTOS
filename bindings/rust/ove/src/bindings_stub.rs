@@ -3739,17 +3739,17 @@ const _: () = {
     ["Offset of field: ove_http_header_t::value"]
         [core::mem::offset_of!(ove_http_header_t, value) - 8usize];
 };
-#[doc = " @brief HTTP response (returned by request functions)."]
+#[doc = " @brief HTTP response (returned by request functions).\n\n In heap builds the response owns its body and headers independently of\n the client. With @c CONFIG_OVE_ZERO_HEAP both point into client storage.\n Read or copy those bytes before the next request on that client (even\n one that fails) or client deinitialisation, whichever comes first.\n Call ove_http_response_free() when done, before reusing this output."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_http_response_t {
     #[doc = "< HTTP status code (e.g. 200, 404)."]
     pub status: core::ffi::c_int,
-    #[doc = "< Response body (heap-allocated, NUL-terminated)."]
+    #[doc = "< NUL-terminated response body."]
     pub body: *mut core::ffi::c_char,
     #[doc = "< Body length in bytes (excluding NUL)."]
     pub body_len: usize,
-    #[doc = "< Raw response headers (heap-allocated)."]
+    #[doc = "< Raw response headers."]
     pub headers: *mut core::ffi::c_char,
     #[doc = "< Headers length in bytes."]
     pub headers_len: usize,
@@ -3770,7 +3770,7 @@ const _: () = {
         [core::mem::offset_of!(ove_http_response_t, headers_len) - 32usize];
 };
 unsafe extern "C" {
-    #[doc = " @brief Initialise an HTTP client from caller-supplied storage.\n\n @param[out] client  Handle written on success.\n @param[in]  storage Caller-allocated storage.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise an HTTP client from caller-supplied storage.\n\n Keep the storage at a fixed address and exclusive to this client until\n deinitialisation. Serialize requests and cleanup on each client.\n\n @param[out] client  Handle written on success.\n @param[in]  storage Caller-allocated storage.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_http_client_init(
         client: *mut ove_http_client_t,
         storage: *mut ove_http_client_storage_t,
@@ -3826,7 +3826,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Free resources in an HTTP response.\n\n @param[in] resp Response to free (body and headers are freed)."]
+    #[doc = " @brief Clear all response fields and free any heap-owned buffers.\n\n In zero-heap builds the client's buffer remains untouched.\n\n @param[in,out] resp Response to clear."]
     pub fn ove_http_response_free(resp: *mut ove_http_response_t);
 }
 unsafe extern "C" {

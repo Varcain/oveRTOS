@@ -953,9 +953,10 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 /**
  * @brief Declare and auto-initialise a static HTTP client.
  *
- * Response body and headers borrow into a buffer of
- * @c CONFIG_OVE_NET_HTTP_MAX_RESPONSE bytes embedded in the storage
- * (zero-heap mode); the borrow is valid until the next request.
+ * In zero-heap builds the body and headers borrow the client's embedded
+ * @c CONFIG_OVE_NET_HTTP_MAX_RESPONSE byte buffer until the next request
+ * attempt or client deinitialisation. Heap responses own their buffers
+ * even when the client uses static storage.
  *
  * @param name  Variable name for the resulting @c ove_http_client_t handle.
  */

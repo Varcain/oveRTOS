@@ -51,12 +51,18 @@ typedef struct {
 
 /**
  * @brief HTTP response (returned by request functions).
+ *
+ * In heap builds the response owns its body and headers independently of
+ * the client. With @c CONFIG_OVE_ZERO_HEAP both point into client storage.
+ * Read or copy those bytes before the next request on that client (even
+ * one that fails) or client deinitialisation, whichever comes first.
+ * Call ove_http_response_free() when done, before reusing this output.
  */
 typedef struct {
 	int status;	    /**< HTTP status code (e.g. 200, 404). */
-	char *body;	    /**< Response body (heap-allocated, NUL-terminated). */
+	char *body;	    /**< NUL-terminated response body. */
 	size_t body_len;    /**< Body length in bytes (excluding NUL). */
-	char *headers;	    /**< Raw response headers (heap-allocated). */
+	char *headers;	    /**< Raw response headers. */
 	size_t headers_len; /**< Headers length in bytes. */
 } ove_http_response_t;
 
@@ -66,6 +72,9 @@ typedef struct {
 
 /**
  * @brief Initialise an HTTP client from caller-supplied storage.
+ *
+ * Keep the storage at a fixed address and exclusive to this client until
+ * deinitialisation. Serialize requests and cleanup on each client.
  *
  * @param[out] client  Handle written on success.
  * @param[in]  storage Caller-allocated storage.
@@ -142,9 +151,11 @@ OVE_NODISCARD int ove_http_request_ex(ove_http_client_t client, ove_http_method_
 				      size_t header_count, ove_http_response_t *resp);
 
 /**
- * @brief Free resources in an HTTP response.
+ * @brief Clear all response fields and free any heap-owned buffers.
  *
- * @param[in] resp Response to free (body and headers are freed).
+ * In zero-heap builds the client's buffer remains untouched.
+ *
+ * @param[in,out] resp Response to clear.
  */
 void ove_http_response_free(ove_http_response_t *resp);
 

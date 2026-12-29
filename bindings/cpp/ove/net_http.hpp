@@ -28,15 +28,18 @@ namespace ove::http
  *
  * Available when `CONFIG_OVE_NET_HTTP` is enabled.  Provides a RAII `Client`
  * that manages the lifecycle of the underlying C client handle, and a
- * move-only `Response` that owns the response body and headers.
+ * move-only `Response` that manages response cleanup.
  */
 
 /**
  * @class Response
  * @brief RAII wrapper around an oveRTOS HTTP response.
  *
- * Owns the body and header buffers returned by an HTTP request.  Frees
- * them automatically on destruction.
+ * Heap responses own their body and headers and can outlive the client.
+ * With `CONFIG_OVE_ZERO_HEAP` both pointers borrow the client's buffer.
+ * Read or copy the bytes before the next request on that client (even
+ * one that fails) or client destruction. Moving a response preserves
+ * this limit.
  *
  * @note Non-copyable; movable.  The moved-from object is left in a
  *       zeroed (empty) state.
@@ -50,7 +53,7 @@ class Response
 	Response() = default;
 
 	/**
-	 * @brief Destroys the response, freeing body and header buffers.
+	 * @brief Clears the response and frees any heap-owned buffers.
 	 */
 	~Response() noexcept
 	{
@@ -61,7 +64,7 @@ class Response
 	Response &operator=(const Response &) = delete;
 
 	/**
-	 * @brief Move constructor -- transfers ownership of response buffers.
+	 * @brief Transfers the owned buffers or borrowed views.
 	 * @param other The source; its raw response is zeroed after the move.
 	 */
 	Response(Response &&other) noexcept : raw_(other.raw_)
@@ -70,7 +73,7 @@ class Response
 	}
 
 	/**
-	 * @brief Move-assignment operator -- frees current buffers and takes ownership.
+	 * @brief Releases the current response and takes the source's buffers or views.
 	 * @param other The source; its raw response is zeroed after the move.
 	 * @return Reference to this object.
 	 */
@@ -130,10 +133,9 @@ class Response
  * @class Client
  * @brief RAII wrapper around an oveRTOS HTTP client handle.
  *
- * Constructs the underlying HTTP client on creation and destroys it on
- * destruction.  With `CONFIG_OVE_ZERO_HEAP` the client storage is held
- * inline in the wrapper; move operations are therefore disabled in that
- * configuration because the kernel may hold a pointer to the internal buffer.
+ * Serialize requests on each client and finish them before destruction.
+ * With `CONFIG_OVE_ZERO_HEAP` the handle points into the wrapper's inline
+ * storage, so the client cannot move.
  *
  * @note Non-copyable.  Move-only when heap allocation is enabled.
  */
@@ -208,9 +210,8 @@ class Client
 	/**
 	 * @brief Performs an HTTP GET request.
 	 * @param[in] url Full URL (e.g. "http://example.com/path").
-	 * @return On success, the populated @ref Response (owns the body
-	 *         and header buffers).  On failure, an `unexpected`
-	 *         @ref Error.
+	 * @return On success, the populated @ref Response.  On failure,
+	 *         an `unexpected` @ref Error.
 	 */
 	[[nodiscard]] Result<Response> get(const char *url) noexcept
 	{

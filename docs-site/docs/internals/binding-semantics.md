@@ -820,6 +820,20 @@ close; a handle cannot be reused once its storage holds another session.
 
 ---
 
+## HTTP clients
+
+Rust client creation is fallible and all requests take `&mut self`. Use
+`let mut client = ove::http_client!()?;` or, for explicit storage,
+`let mut storage = ove::net_http::ClientStorage::new();` followed by
+`let mut client = ove::net_http::Client::create(&mut storage)?;`.
+
+In zero-heap builds each macro expansion has one static slot. Reusing
+that slot before the client drops returns `Error::Busy`, including after
+`mem::forget`. Use distinct storage for simultaneous clients. A response
+borrows its client exclusively until the last use of the response or its
+slices. Copy any bytes needed across requests before reusing the client.
+Heap clients allocate independently and their responses can outlive them.
+
 ## MQTT clients
 
 - C owns one reusable buffer pair per initialized client and each attempt's

@@ -4,11 +4,10 @@
 //
 // This file is part of oveRTOS.
 
-//! HTTP/1.1 client with RAII response management.
+//! HTTP/1.1 client with explicit cleanup.
 //!
-//! `Client` wraps the oveRTOS HTTP client handle.  `Response` owns the
-//! heap-allocated body and headers returned by `get`/`post` and frees
-//! them on `destroy()`.
+//! Serialize requests on each client and finish them before `deinit()`.
+//! Keep a zero-heap client at its original address from `init()` to `deinit()`.
 
 const std = @import("std");
 const c = @import("c.zig").raw;
@@ -45,8 +44,10 @@ pub const Header = struct {
 // Response
 // ---------------------------------------------------------------------------
 
-/// HTTP response.  Body and headers are heap-allocated by the C layer;
-/// call `destroy()` (typically via `defer`) to free them.
+/// Use `defer resp.destroy()` for each successful request. Heap responses
+/// own their body and headers and can outlive the client. In zero-heap
+/// builds both slices borrow the client's buffer. Read or copy the bytes
+/// before the next request on that client (even one that fails) or `deinit()`.
 pub const Response = struct {
     raw: c.ove_http_response_t,
 
@@ -69,7 +70,8 @@ pub const Response = struct {
         return ptr[0..self.raw.headers_len];
     }
 
-    /// Free body and header buffers.  Safe to call multiple times.
+    /// Clear the response and free any heap-owned buffers. Safe to repeat
+    /// on the same variable. Never destroy a second copy of an owning response.
     pub fn destroy(self: *Response) void {
         c.ove_http_response_free(&self.raw);
     }

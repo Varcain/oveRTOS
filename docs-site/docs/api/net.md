@@ -334,6 +334,16 @@ Sessions on different threads may run at the same time: mbedTLS's shared state (
 
 Requires `CONFIG_OVE_NET_HTTP`. Handles DNS, TCP connection, optional TLS, request formatting, and response parsing internally.
 
+Run one request at a time per client. Keep caller-supplied storage at a
+fixed address until deinitialisation. In zero-heap builds, the body and
+headers point into that storage. Read or copy them before starting another
+request on the same client or deinitialising it. Even a failed request can
+overwrite the previous bytes. In heap builds, each response owns its
+buffers and can outlive the client.
+
+Call `ove_http_response_free` after each successful request, before reusing
+the response variable.
+
 <!-- ove:body -->
 ```c
 ove_http_client_t client;
@@ -374,7 +384,7 @@ ove_http_client_deinit(client);
 | `ove_http_post` | Perform a POST request |
 | `ove_http_request` | Generic request with method, body, content type |
 | `ove_http_request_ex` | Extended request with custom headers |
-| `ove_http_response_free` | Free response body/header buffers |
+| `ove_http_response_free` | Clear the response fields and free any heap-owned buffers |
 | `ove_http_set_tls` | Set the process-wide CA and insecure opt-in for `https://` (fails closed without either) |
 | `ove_http_set_client_cert` | Set the process-wide client certificate and key presented for mutual TLS |
 
@@ -599,7 +609,9 @@ When `CONFIG_OVE_ZERO_HEAP` is enabled, the entire networking stack operates wit
 - **MQTT client**: Socket storage, and with `CONFIG_OVE_NET_TLS` the TLS session's mbedTLS contexts (~2.1 KB on a Cortex-M7), embedded in the client struct
 - **All sockets**: Use `_init()`/`_deinit()` with caller-supplied `ove_*_storage_t`
 
-The `_create()`/`_destroy()` convenience macros automatically expand to static storage in zero-heap mode (see [Allocation Strategies](index.md#allocation-strategies)).
+For a zero-heap HTTP client, use `ove_http_client_init` with your own storage
+or `OVE_HTTP_CLIENT_DEFINE_STATIC`. The C functions `ove_http_client_create`
+and `ove_http_client_destroy` are available only in heap builds.
 
 ## Language Bindings
 
@@ -616,14 +628,14 @@ The language bindings provide networking wrappers with these type mappings:
 | MQTT client | `ove_mqtt_client_t` | `ove::mqtt::Client` | `ove::net_mqtt::Client` | `ove.MqttClient` |
 | TLS session | `ove_tls_t` | `ove::tls::Session` | `ove::net_tls::Session` | `ove.TlsSession` |
 | HTTPD start | `ove_httpd_start()` | `ove::httpd::start()` | `ove::net_httpd::start()` | `ove.net_httpd.start()` |
-| Cleanup | `_deinit()` / `_destroy()` | Destructor | `Drop` trait | `defer obj.destroy()` |
+| HTTP client cleanup | `ove_http_client_deinit` / `ove_http_client_destroy` | Destructor | `Drop` | `defer client.deinit()` |
+| HTTP response cleanup | `ove_http_response_free` | Destructor | Heap buffers freed on drop | `defer resp.destroy()` |
 
-### RAII Patterns by Language
+### HTTP Response Lifetime
 
-- **C**: Manual `_init()`/`_deinit()` or `_create()`/`_destroy()`
-- **C++**: Automatic via destructor; move-only types (no copy)
-- **Rust**: Automatic via `Drop` trait; `Result<T>` error handling
-- **Zig**: Explicit `destroy()` with `defer`; `Error!T` return types; comptime zero-heap dispatch
+In zero-heap builds, moving a C++ response or copying a Zig slice leaves
+the bytes in the original client. Rust enforces the borrow through the last
+use of the response or its slices. See the [Rust migration example](../internals/binding-semantics.md#http-clients).
 
 ### MQTT Client Lifetime
 
