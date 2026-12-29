@@ -44,6 +44,8 @@
 
 #if HAVE_I2S_NODES
 
+#include "ove_audio_owner.h"
+
 /* The I2S stream is 16-bit mono, one board.yaml buffer_samples period per block. */
 BUILD_ASSERT(OVE_AUDIO_I2S_BIT_DEPTH == 16 && OVE_AUDIO_I2S_CHANNELS == 1,
 	     "board.yaml audio.i2s must be 16-bit mono on Zephyr");
@@ -81,6 +83,8 @@ struct zephyr_i2s_source_ctx {
 	uint32_t current_block_size;
 };
 
+static struct zephyr_i2s_source_ctx g_zephyr_source_ctx;
+
 static int zephyr_source_configure(void *ctx, const struct ove_audio_fmt *in,
 				   struct ove_audio_fmt *out)
 {
@@ -116,9 +120,16 @@ static int zephyr_source_process(void *ctx, const struct ove_audio_buf *in,
 	return OVE_OK;
 }
 
+static void zephyr_source_destroy(void *ctx)
+{
+	memset(ctx, 0, sizeof(g_zephyr_source_ctx));
+	ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, NULL);
+}
+
 static const struct ove_audio_node_ops zephyr_source_ops = {
 	.configure = zephyr_source_configure,
 	.process = zephyr_source_process,
+	.destroy = zephyr_source_destroy,
 };
 
 /* ── I2S Sink Node ──────────────────────────────────────────────── */
@@ -396,6 +407,7 @@ static void zephyr_sink_destroy(void *ctx)
 
 	(void)zephyr_sink_stop(ctx);
 	sc->graph = NULL;
+	ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 }
 
 static const struct ove_audio_node_ops zephyr_sink_ops = {
@@ -442,24 +454,31 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 	if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES)
 		return OVE_ERR_INVALID_PARAM;
 
-	/* The input and the thread priority are shared: leave a running graph's alone. */
-	if (g_zephyr_sink_ctx.graph != NULL && g_zephyr_sink_ctx.graph != g)
-		return OVE_ERR_BUSY;
+	int rc = ove_audio_owner_claim(g, OVE_AUDIO_NODE_SOURCE);
+	if (rc != OVE_OK)
+		return rc;
 
 	int ret = zephyr_i2s_init_once(cfg->fmt.sample_rate);
-	if (ret != OVE_OK)
+	if (ret != OVE_OK) {
+		ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, NULL);
 		return ret;
+	}
 
-	static struct zephyr_i2s_source_ctx source_ctx;
-	memset(&source_ctx, 0, sizeof(source_ctx));
-	source_ctx.fmt = cfg->fmt;
+	struct zephyr_i2s_source_ctx *ctx = &g_zephyr_source_ctx;
+	int idx = ove_audio_graph_add_node_n(g, &zephyr_source_ops, ctx, name, name_len,
+					     OVE_AUDIO_NODE_SOURCE);
+	if (idx < 0) {
+		ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, NULL);
+		return idx;
+	}
+
+	memset(ctx, 0, sizeof(*ctx));
+	ctx->fmt = cfg->fmt;
 	g_input_device = cfg->i2s.input_device;
 
 	k_thread_priority_set(zephyr_audio_thread,
 			      cfg->thread_priority ? cfg->thread_priority : DEFAULT_AUDIO_PRIORITY);
-
-	return ove_audio_graph_add_node_n(g, &zephyr_source_ops, &source_ctx, name, name_len,
-					  OVE_AUDIO_NODE_SOURCE);
+	return idx;
 }
 
 int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_device_cfg *cfg,
@@ -472,14 +491,24 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES)
 		return OVE_ERR_INVALID_PARAM;
 
-	int ret = zephyr_i2s_init_once(cfg->fmt.sample_rate);
-	if (ret != OVE_OK)
-		return ret;
+	int rc = ove_audio_owner_claim(g, OVE_AUDIO_NODE_SINK);
+	if (rc != OVE_OK)
+		return rc;
 
-	/* One audio thread and SAI: a second sink would take them from the first. */
-	if (g_zephyr_sink_ctx.graph != NULL)
-		return OVE_ERR_BUSY;
+	int ret = zephyr_i2s_init_once(cfg->fmt.sample_rate);
+	if (ret != OVE_OK) {
+		ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
+		return ret;
+	}
+
 	struct zephyr_i2s_sink_ctx *ctx = &g_zephyr_sink_ctx;
+	int idx = ove_audio_graph_add_node_n(g, &zephyr_sink_ops, ctx, name, name_len,
+					     OVE_AUDIO_NODE_SINK);
+	if (idx < 0) {
+		ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
+		return idx;
+	}
+
 	memset(ctx, 0, sizeof(*ctx));
 	ctx->fmt = cfg->fmt;
 	ctx->graph = g;
@@ -491,11 +520,6 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		ctx->initial_blocks = CONFIG_I2S_STM32_SAI_BLOCK_COUNT;
 #endif
 	ctx->thread_priority = cfg->thread_priority ? cfg->thread_priority : DEFAULT_AUDIO_PRIORITY;
-
-	int idx = ove_audio_graph_add_node_n(g, &zephyr_sink_ops, ctx, name, name_len,
-					     OVE_AUDIO_NODE_SINK);
-	if (idx < 0)
-		ctx->graph = NULL;
 	return idx;
 }
 

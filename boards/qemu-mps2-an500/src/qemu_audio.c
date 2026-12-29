@@ -29,7 +29,7 @@
 
 #ifdef CONFIG_OVE_AUDIO
 
-#include "ove_sim_audio_owner.h"
+#include "ove_audio_owner.h"
 
 /* ── Ring-buffer helpers (semihosting I/O) ─────────────────────────── */
 
@@ -151,7 +151,7 @@ static void qemu_shm_close(void)
 static void qemu_source_destroy(void *ctx)
 {
 	memset(ctx, 0, sizeof(g_qemu_source));
-	sim_audio_release(OVE_AUDIO_NODE_SOURCE, qemu_shm_close);
+	ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, qemu_shm_close);
 }
 
 static const struct ove_audio_node_ops qemu_source_ops = {
@@ -252,7 +252,7 @@ static void qemu_sink_destroy(void *ctx)
 {
 	qemu_sink_stop(ctx);
 	memset(ctx, 0, sizeof(g_qemu_sink));
-	sim_audio_release(OVE_AUDIO_NODE_SINK, qemu_shm_close);
+	ove_audio_owner_release(OVE_AUDIO_NODE_SINK, qemu_shm_close);
 }
 
 static const struct ove_audio_node_ops qemu_sink_ops = {
@@ -319,7 +319,8 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 		return OVE_ERR_NOT_SUPPORTED;
 
 	struct qemu_source_ctx *ctx = &g_qemu_source;
-	int idx = sim_audio_add(g, &qemu_source_ops, ctx, name, name_len, OVE_AUDIO_NODE_SOURCE);
+	int idx = ove_audio_owner_add(g, &qemu_source_ops, ctx, name, name_len,
+				      OVE_AUDIO_NODE_SOURCE);
 	if (idx < 0)
 		return idx;
 
@@ -338,7 +339,7 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		return OVE_ERR_NOT_SUPPORTED;
 
 	struct qemu_sink_ctx *ctx = &g_qemu_sink;
-	int idx = sim_audio_add(g, &qemu_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
+	int idx = ove_audio_owner_add(g, &qemu_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
 	if (idx < 0)
 		return idx;
 

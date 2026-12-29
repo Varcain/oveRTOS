@@ -212,12 +212,15 @@ class Graph
 		return from_rc(rc, stats);
 	}
 
-	/// Add an audio input device as a source node.  Fails with Error::Busy
-	/// while another graph holds the native I2S sink (see device_sink()).
-	/// Simulators allow one source and one sink on one graph. Duplicate
-	/// directions or requests from other graphs fail with Error::Busy.
-	/// Keep the graph address fixed and serialize control calls from
-	/// registration through deinit. Stopping retains ownership.
+	/// Add an audio input device as a source node.  The audio device
+	/// drivers allow up to one source and one sink on one graph.  For an
+	/// otherwise valid idle graph with room, duplicate directions or
+	/// requests from other graphs fail with Error::Busy.  Null arguments,
+	/// invalid names, unsupported transports where checked, applicable
+	/// period limits, non-idle state, and graph capacity take precedence;
+	/// hardware-specific configuration errors may be reported after
+	/// admission.  Keep the graph address fixed and serialize control calls
+	/// from registration through deinit.  Stopping retains ownership.
 	/// @return On success, the assigned node index.
 	[[nodiscard]] Result<int> device_source(const struct ove_audio_device_cfg *cfg,
 						const char *name) noexcept
@@ -230,13 +233,15 @@ class Graph
 		return std::unexpected{static_cast<Error>(rc)};
 	}
 
-	/// Add an audio output device as a sink node.  The native I2S drivers
-	/// drive one sink: until the graph holding it is deinitialised, another
-	/// fails with Error::Busy.
-	/// Simulators allow one source and one sink on one graph. Duplicate
-	/// directions or requests from other graphs fail with Error::Busy.
-	/// Keep the graph address fixed and serialize control calls from
-	/// registration through deinit. Stopping retains ownership.
+	/// Add an audio output device as a sink node.  The audio device
+	/// drivers allow up to one source and one sink on one graph.  For an
+	/// otherwise valid idle graph with room, duplicate directions or
+	/// requests from other graphs fail with Error::Busy.  Null arguments,
+	/// invalid names, unsupported transports where checked, applicable
+	/// period limits, non-idle state, and graph capacity take precedence;
+	/// hardware-specific configuration errors may be reported after
+	/// admission.  Keep the graph address fixed and serialize control calls
+	/// from registration through deinit.  Stopping retains ownership.
 	/// @return On success, the assigned node index.
 	[[nodiscard]] Result<int> device_sink(const struct ove_audio_device_cfg *cfg,
 					      const char *name) noexcept

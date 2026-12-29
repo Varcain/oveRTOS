@@ -18,7 +18,7 @@
 
 #ifdef CONFIG_OVE_AUDIO
 
-#include "ove_sim_audio_owner.h"
+#include "ove_audio_owner.h"
 
 #include "ove/sim/ove_sim_audio.h"
 #include "ove/sim/ove_sim_plugin.h"
@@ -133,7 +133,7 @@ static int sim_source_process(void *ctx, const struct ove_audio_buf *in, struct 
 static void sim_source_destroy(void *ctx)
 {
 	memset(ctx, 0, sizeof(g_source_storage));
-	sim_audio_release(OVE_AUDIO_NODE_SOURCE, NULL);
+	ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, NULL);
 }
 
 static const struct ove_audio_node_ops sim_source_ops = {
@@ -241,7 +241,7 @@ static void sim_sink_destroy(void *ctx)
 {
 	(void)sim_sink_stop(ctx);
 	memset(ctx, 0, sizeof(g_sink_storage));
-	sim_audio_release(OVE_AUDIO_NODE_SINK, NULL);
+	ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 }
 
 static const struct ove_audio_node_ops sim_sink_ops = {
@@ -272,7 +272,8 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 		return OVE_ERR_INVALID_PARAM;
 
 	struct sim_source_ctx *ctx = &g_source_storage;
-	int idx = sim_audio_add(g, &sim_source_ops, ctx, name, name_len, OVE_AUDIO_NODE_SOURCE);
+	int idx =
+		ove_audio_owner_add(g, &sim_source_ops, ctx, name, name_len, OVE_AUDIO_NODE_SOURCE);
 	if (idx < 0)
 		return idx;
 
@@ -288,7 +289,7 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		return OVE_ERR_INVALID_PARAM;
 
 	struct sim_sink_ctx *ctx = &g_sink_storage;
-	int idx = sim_audio_add(g, &sim_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
+	int idx = ove_audio_owner_add(g, &sim_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
 	if (idx < 0)
 		return idx;
 

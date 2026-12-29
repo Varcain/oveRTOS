@@ -29,6 +29,8 @@
 
 #ifdef CONFIG_OVE_AUDIO
 
+#include "ove_audio_owner.h"
+
 #define AUDIO_APB_RECORD (1 << 4)
 #define AUDIO_APB_PLAY (1 << 5)
 
@@ -432,9 +434,16 @@ static int nuttx_source_process(void *ctx, const struct ove_audio_buf *in,
 	return OVE_OK;
 }
 
+static void nuttx_source_destroy(void *ctx)
+{
+	memset(ctx, 0, sizeof(g_source_ctx));
+	ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, NULL);
+}
+
 static const struct ove_audio_node_ops nuttx_source_ops = {
 	.configure = nuttx_source_configure,
 	.process = nuttx_source_process,
+	.destroy = nuttx_source_destroy,
 };
 
 /* ========================================================================= */
@@ -636,6 +645,7 @@ static void nuttx_sink_destroy(void *ctx)
 	(void)nuttx_sink_stop(sc);
 	nuttx_sink_release(sc);
 	sc->graph = NULL;
+	ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 }
 
 static const struct ove_audio_node_ops nuttx_sink_ops = {
@@ -661,17 +671,15 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
-	/* The source context is shared too: leave a running graph's alone. */
-	if (g_sink_ctx.graph != NULL && g_sink_ctx.graph != g) {
-		return OVE_ERR_BUSY;
+	struct nuttx_source_ctx *ctx = &g_source_ctx;
+	int idx = ove_audio_owner_add(g, &nuttx_source_ops, ctx, name, name_len,
+				      OVE_AUDIO_NODE_SOURCE);
+	if (idx < 0) {
+		return idx;
 	}
 
-	struct nuttx_source_ctx *ctx = &g_source_ctx;
 	memset(ctx, 0, sizeof(*ctx));
 	ctx->fmt = cfg->fmt;
-
-	int idx = ove_audio_graph_add_node_n(g, &nuttx_source_ops, ctx, name, name_len,
-					     OVE_AUDIO_NODE_SOURCE);
 	return idx;
 }
 
@@ -686,13 +694,12 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
-	/* One audio pthread and device pair: a second sink would take them
-	 * from the first. */
-	if (g_sink_ctx.graph != NULL) {
-		return OVE_ERR_BUSY;
+	struct nuttx_sink_ctx *ctx = &g_sink_ctx;
+	int idx = ove_audio_owner_add(g, &nuttx_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
+	if (idx < 0) {
+		return idx;
 	}
 
-	struct nuttx_sink_ctx *ctx = &g_sink_ctx;
 	memset(ctx, 0, sizeof(*ctx));
 	ctx->fmt = cfg->fmt;
 	ctx->graph = g;
@@ -707,12 +714,6 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	ctx->record_fd = -1;
 	ctx->play_fd = -1;
 	ctx->audio_mq = (mqd_t)-1;
-
-	int idx = ove_audio_graph_add_node_n(g, &nuttx_sink_ops, ctx, name, name_len,
-					     OVE_AUDIO_NODE_SINK);
-	if (idx < 0) {
-		ctx->graph = NULL;
-	}
 	return idx;
 }
 

@@ -403,13 +403,14 @@ impl Graph {
 
     /// Add a hardware audio source node.  Returns the node index.
     ///
-    /// The graph keeps `name`, hence `'static`.  Fails with `Error::Busy`
-    /// while another graph holds the native I2S sink (see
-    /// [`Graph::device_sink`]).
-    ///
-    /// Simulators allow one source and one sink on one graph. Duplicate
-    /// directions or requests from other graphs fail with `Error::Busy`.
-    /// Stopping retains ownership until the graph is dropped.
+    /// The graph keeps `name`, hence `'static`.  The audio device drivers
+    /// allow up to one source and one sink on one graph.  For an otherwise
+    /// valid idle graph with room, duplicate directions or requests from other
+    /// graphs fail with `Error::Busy`.  Null arguments, invalid names,
+    /// unsupported transports where checked, applicable period limits,
+    /// non-idle state, and graph capacity take precedence; hardware-specific
+    /// configuration errors may be reported after admission.  Stopping retains
+    /// ownership until the graph is dropped.
     ///
     /// Registration requires a pinned graph.
     /// ```compile_fail
@@ -453,13 +454,14 @@ impl Graph {
 
     /// Add a hardware audio sink node.  Returns the node index.
     ///
-    /// The graph keeps `name`, hence `'static`.  The native I2S drivers
-    /// drive one sink: until the graph holding it is dropped, another fails
-    /// with `Error::Busy`.
-    ///
-    /// Simulators allow one source and one sink on one graph. Duplicate
-    /// directions or requests from other graphs fail with `Error::Busy`.
-    /// Stopping retains ownership until the graph is dropped.
+    /// The graph keeps `name`, hence `'static`.  The audio device drivers
+    /// allow up to one source and one sink on one graph.  For an otherwise
+    /// valid idle graph with room, duplicate directions or requests from other
+    /// graphs fail with `Error::Busy`.  Null arguments, invalid names,
+    /// unsupported transports where checked, applicable period limits,
+    /// non-idle state, and graph capacity take precedence; hardware-specific
+    /// configuration errors may be reported after admission.  Stopping retains
+    /// ownership until the graph is dropped.
     ///
     /// Registration requires a pinned graph.
     /// ```compile_fail

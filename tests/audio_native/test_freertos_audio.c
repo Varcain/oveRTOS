@@ -1,0 +1,233 @@
+/*
+ * Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * This file is part of oveRTOS.
+ */
+
+#include <stdio.h>
+
+#include "ove/audio.h"
+#include "ove/hal/hal_i2s.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
+static int failures;
+#define CHECK(cond)                                                                              \
+	do {                                                                                     \
+		if (!(cond)) {                                                                   \
+			fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+			failures++;                                                              \
+		}                                                                                \
+	} while (0)
+
+static int stub_i2s_open_rc = OVE_OK;
+static int stub_i2s_open_calls;
+static int stub_i2s_close_calls;
+
+int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
+{
+	(void)i2s;
+	(void)cfg;
+	stub_i2s_open_calls++;
+	return stub_i2s_open_rc;
+}
+
+void ove_hal_i2s_close(ove_i2s_t i2s)
+{
+	(void)i2s;
+	stub_i2s_close_calls++;
+}
+
+int ove_hal_i2s_start(ove_i2s_t i2s)
+{
+	(void)i2s;
+	return OVE_ERR_NOT_SUPPORTED;
+}
+
+int ove_hal_i2s_stop(ove_i2s_t i2s)
+{
+	(void)i2s;
+	return OVE_OK;
+}
+
+int ove_hal_i2s_pause(ove_i2s_t i2s)
+{
+	(void)i2s;
+	return OVE_OK;
+}
+
+int ove_hal_i2s_resume(ove_i2s_t i2s)
+{
+	(void)i2s;
+	return OVE_OK;
+}
+
+void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t *yield_required)
+{
+	(void)task;
+	(void)yield_required;
+}
+
+uint32_t ulTaskNotifyTake(BaseType_t clear_count, TickType_t wait)
+{
+	(void)clear_count;
+	(void)wait;
+	return 0;
+}
+
+void vTaskSuspend(TaskHandle_t task)
+{
+	(void)task;
+}
+
+/* Fail task creation so failed start() returns immediately without spinning. */
+BaseType_t xTaskCreate(void (*fn)(void *), const char *name, unsigned int depth, void *param,
+		       UBaseType_t prio, TaskHandle_t *handle)
+{
+	(void)fn;
+	(void)name;
+	(void)depth;
+	(void)param;
+	(void)prio;
+	if (handle)
+		*handle = NULL;
+	return pdFALSE;
+}
+
+TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, uint32_t depth, void *param,
+			       UBaseType_t prio, StackType_t *stack, StaticTask_t *tcb)
+{
+	(void)fn;
+	(void)name;
+	(void)depth;
+	(void)param;
+	(void)prio;
+	(void)stack;
+	(void)tcb;
+	return NULL;
+}
+
+BaseType_t xTaskNotifyGive(TaskHandle_t task)
+{
+	(void)task;
+	return pdPASS;
+}
+
+void vTaskDelay(TickType_t ticks)
+{
+	(void)ticks;
+}
+
+void vTaskDelete(TaskHandle_t task)
+{
+	(void)task;
+}
+
+static int inject_add_fail;
+
+static int test_add_node_n(struct ove_audio_graph *g, const struct ove_audio_node_ops *ops,
+			   void *ctx, const char *name, size_t len, enum ove_audio_node_type type)
+{
+	if (inject_add_fail) {
+		inject_add_fail = 0;
+		return OVE_ERR_IO;
+	}
+	return ove_audio_graph_add_node_n(g, ops, ctx, name, len, type);
+}
+
+#define ove_audio_graph_add_node_n test_add_node_n
+#include "freertos_audio.c"
+#undef ove_audio_graph_add_node_n
+
+static unsigned int driver_src_rate(void)
+{
+	return g_source_ctx.fmt.sample_rate;
+}
+
+static unsigned int driver_sink_rate(void)
+{
+	return g_sink_ctx.fmt.sample_rate;
+}
+
+static struct ove_audio_graph *driver_sink_graph(void)
+{
+	return g_sink_ctx.graph;
+}
+
+#include "admission_common.h"
+
+static void test_freertos_setup_failures(void)
+{
+	struct ove_audio_graph a;
+	struct ove_audio_graph b;
+	struct ove_audio_graph big;
+	int16_t out_samples[16] = {0};
+	struct ove_audio_buf out_buf = {
+		.data = out_samples,
+		.frames = 16,
+		.fmt = &base_cfg.fmt,
+	};
+
+	/* Board DMA limit fails before claiming or opening I2S. */
+	int opens_before = stub_i2s_open_calls;
+	CHECK(ove_audio_graph_init(&big, OVE_AUDIO_I2S_BUFFER_SAMPLES + 1u) == OVE_OK);
+	CHECK(ove_audio_device_sink(&big, &base_cfg, "big") == OVE_ERR_INVALID_PARAM);
+	CHECK(stub_i2s_open_calls == opens_before);
+	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
+	ove_audio_graph_deinit(&big);
+
+	/* Failed first sink claim clears ctx->i2s and releases ownership. */
+	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
+	CHECK(ove_audio_graph_init(&b, 128) == OVE_OK);
+	stub_i2s_open_rc = OVE_ERR_IO;
+	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == OVE_ERR_IO);
+	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
+	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
+
+	/* Retry after setup failure succeeds. */
+	stub_i2s_open_rc = OVE_OK;
+	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == 0);
+	CHECK(g_sink_ctx.i2s != NULL);
+	int closes_before = stub_i2s_close_calls;
+	ove_audio_graph_deinit(&a);
+	CHECK(stub_i2s_close_calls == closes_before + 1);
+	CHECK(g_sink_ctx.i2s == NULL);
+
+	/* Failed second claim (sink after source) clears ctx->i2s and keeps source. */
+	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
+	CHECK(ove_audio_device_source(&a, &base_cfg, "src") == 0);
+	stub_i2s_open_rc = OVE_ERR_IO;
+	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == OVE_ERR_IO);
+	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
+	CHECK(ove_audio_owner == &a);
+	CHECK(ove_audio_directions == (1u << (unsigned int)OVE_AUDIO_NODE_SOURCE));
+	CHECK(i2s_source_process(&g_source_ctx, NULL, &out_buf) == OVE_ERR_NOT_SUPPORTED);
+	CHECK(ove_audio_device_sink(&b, &base_cfg, "other") == OVE_ERR_BUSY);
+
+	/* Retrying sink after clearing failure succeeds. */
+	stub_i2s_open_rc = OVE_OK;
+	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == 1);
+	CHECK(g_sink_ctx.i2s != NULL);
+	ove_audio_graph_deinit(&a);
+
+	/* Insertion failure after I2S open closes I2S and clears ctx->i2s. */
+	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
+	closes_before = stub_i2s_close_calls;
+	inject_add_fail = 1;
+	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == OVE_ERR_IO);
+	CHECK(stub_i2s_close_calls == closes_before + 1);
+	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
+	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
+
+	ove_audio_graph_deinit(&a);
+	ove_audio_graph_deinit(&b);
+}
+
+int main(void)
+{
+	test_freertos_setup_failures();
+	run_common_admission_tests();
+	return failures != 0;
+}

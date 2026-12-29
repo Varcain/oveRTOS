@@ -81,13 +81,15 @@ struct ove_audio_device_cfg {
  * Creates a source node backed by the hardware device described in
  * @p cfg and registers it with the graph.  The node captures audio
  * from the selected transport and exposes it as graph output each cycle.
- * With the native I2S drivers, a source for another graph returns
- * @c OVE_ERR_BUSY while a graph holding the device sink exists (see
- * ove_audio_device_sink()).
- * Simulators allow one source and one sink on a single graph. Duplicate
+ * The audio device drivers allow up to one source and one sink on a
+ * single graph.  For an otherwise valid idle graph with room, duplicate
  * directions and requests from other graphs return @c OVE_ERR_BUSY.
- * Keep the graph at a fixed address and serialize its control calls
- * from registration through deinit. Stopping retains ownership.
+ * Null arguments, invalid names, unsupported transports where checked,
+ * applicable period limits, non-idle state, and graph capacity take
+ * precedence; hardware-specific configuration errors may be reported
+ * after admission.  Keep the graph at a fixed address and serialize its
+ * control calls from registration through deinit.  Stopping retains
+ * ownership.
  *
  * @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] cfg   Device configuration describing the transport and format.
@@ -108,12 +110,15 @@ OVE_NODISCARD int ove_audio_device_source(struct ove_audio_graph *g,
  * Creates a sink node backed by the hardware device described in
  * @p cfg and registers it with the graph.  The node consumes audio
  * from its upstream connection and delivers it to the selected transport
- * each processing cycle.  The native I2S drivers drive one sink: until the
- * graph that holds it is deinitialised, another returns @c OVE_ERR_BUSY.
- * Simulators allow one source and one sink on a single graph. Duplicate
- * directions and requests from other graphs return @c OVE_ERR_BUSY.
- * Keep the graph at a fixed address and serialize its control calls
- * from registration through deinit. Stopping retains ownership.
+ * each processing cycle.  The audio device drivers allow up to one
+ * source and one sink on a single graph.  For an otherwise valid idle
+ * graph with room, duplicate directions and requests from other graphs
+ * return @c OVE_ERR_BUSY.  Null arguments, invalid names, unsupported
+ * transports where checked, applicable period limits, non-idle state,
+ * and graph capacity take precedence; hardware-specific configuration
+ * errors may be reported after admission.  Keep the graph at a fixed
+ * address and serialize its control calls from registration through
+ * deinit.  Stopping retains ownership.
  *
  * @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] cfg   Device configuration describing the transport and format.

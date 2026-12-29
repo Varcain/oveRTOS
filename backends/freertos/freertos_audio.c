@@ -49,6 +49,8 @@ __attribute__((weak)) void ove_board_audio_codec_init(uint32_t sample_rate, int 
 
 #ifdef CONFIG_OVE_I2S
 
+#include "ove_audio_owner.h"
+
 struct i2s_sink_ctx {
 	struct ove_audio_fmt fmt;
 	struct ove_audio_graph *graph;
@@ -127,9 +129,16 @@ static int i2s_source_process(void *ctx, const struct ove_audio_buf *in, struct 
 	return OVE_OK;
 }
 
+static void i2s_source_destroy(void *ctx)
+{
+	memset(ctx, 0, sizeof(g_source_ctx));
+	ove_audio_owner_release(OVE_AUDIO_NODE_SOURCE, NULL);
+}
+
 static const struct ove_audio_node_ops i2s_source_ops = {
 	.configure = i2s_source_configure,
 	.process = i2s_source_process,
+	.destroy = i2s_source_destroy,
 };
 
 /* ========================================================================= */
@@ -312,6 +321,7 @@ static void i2s_sink_destroy(void *ctx)
 	ove_i2s_deinit(sc->i2s);
 	sc->i2s = NULL;
 	sc->graph = NULL;
+	ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 }
 
 static const struct ove_audio_node_ops i2s_sink_ops = {
@@ -336,10 +346,12 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 
 #ifdef CONFIG_OVE_I2S
 	if (cfg->transport == OVE_AUDIO_TRANSPORT_I2S) {
-		/* The source's slots are shared too: leave a running graph's alone. */
-		if (g_sink_ctx.graph != NULL && g_sink_ctx.graph != g)
-			return OVE_ERR_BUSY;
 		struct i2s_source_ctx *ctx = &g_source_ctx;
+		int idx = ove_audio_owner_add(g, &i2s_source_ops, ctx, name, name_len,
+					      OVE_AUDIO_NODE_SOURCE);
+		if (idx < 0)
+			return idx;
+
 		memset(ctx, 0, sizeof(*ctx));
 		ctx->fmt = cfg->fmt;
 		ctx->input_device = cfg->i2s.input_device;
@@ -355,8 +367,7 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 			ctx->rx_slots[1] = 2; /* line-in R */
 		}
 
-		return ove_audio_graph_add_node_n(g, &i2s_source_ops, ctx, name, name_len,
-						  OVE_AUDIO_NODE_SOURCE);
+		return idx;
 	}
 #endif
 	return OVE_ERR_NOT_SUPPORTED;
@@ -373,9 +384,9 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		/* The DMA buffers below hold board.yaml's buffer_samples frames. */
 		if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES)
 			return OVE_ERR_INVALID_PARAM;
-		/* One SAI: a second sink would take it from the first. */
-		if (g_sink_ctx.graph != NULL)
-			return OVE_ERR_BUSY;
+		int rc = ove_audio_owner_claim(g, OVE_AUDIO_NODE_SINK);
+		if (rc != OVE_OK)
+			return rc;
 		struct i2s_sink_ctx *ctx = &g_sink_ctx;
 		memset(ctx, 0, sizeof(*ctx));
 		ctx->fmt = cfg->fmt;
@@ -427,7 +438,11 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		int ret = ove_i2s_init(&ctx->i2s, &ctx->i2s_storage, tx_dma, rx_dma, &i2s_cfg);
 #endif
 		if (ret != OVE_OK) {
+			/* Clear handle published before HAL open so a retained
+			 * source never dereferences an unopened I2S instance. */
+			ctx->i2s = NULL;
 			ctx->graph = NULL;
+			ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 			return ret;
 		}
 
@@ -444,6 +459,7 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 			ove_i2s_deinit(ctx->i2s);
 			ctx->i2s = NULL;
 			ctx->graph = NULL;
+			ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 		}
 		return idx;
 	}

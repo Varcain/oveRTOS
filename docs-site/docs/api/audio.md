@@ -214,14 +214,17 @@ int ove_audio_device_sink(struct ove_audio_graph *g,
 | `OVE_AUDIO_TRANSPORT_I2S` | Yes | Yes | FreeRTOS (STM32 SAI/DMA), Zephyr (device tree), NuttX (`/dev/audio`) |
 | `OVE_AUDIO_TRANSPORT_PDM` | Yes | No | FreeRTOS (STM32 DFSDM), Zephyr |
 
-The native I2S drivers drive one sink: until the graph holding it is deinitialised, another device sink, or a device source for another graph, returns `OVE_ERR_BUSY`.
-
-The simulator shares one audio transport between capture and playback.
-Register up to one device source and one device sink on the same graph, in
-either order. Duplicate directions and requests from other graphs return
-`OVE_ERR_BUSY`. Keep the graph at a fixed address and serialize its control
-calls from registration through deinit. Stopping retains ownership for restart.
-Deinitializing the graph releases the transport.
+The native I2S and simulator audio drivers share one device per build
+between capture and playback. Register up to one device source and one
+device sink on the same graph, in either order. For an otherwise valid idle
+graph with room, duplicate directions and requests from other graphs return
+`OVE_ERR_BUSY`. Null arguments, invalid names, unsupported transports where
+checked, applicable period limits, non-idle state, and graph capacity take
+precedence; hardware-specific configuration errors may be reported after
+admission. Keep the graph at a fixed address and serialize its control calls
+from registration through deinit. Stopping retains ownership for restart.
+Deinitializing the graph releases the device (on Zephyr, reuse keeps the
+initial hardware sample rate).
 
 ## Custom Nodes
 

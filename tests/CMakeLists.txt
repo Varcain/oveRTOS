@@ -588,6 +588,7 @@ if(OVE_TEST_BUILD_MQTT)
     add_subdirectory(net_mqtt)
 endif()
 
+add_subdirectory(audio_native)
 add_subdirectory(spi_native)
 add_subdirectory(i2c_native)
 add_subdirectory(i2c_async_native)
