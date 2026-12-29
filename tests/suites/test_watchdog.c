@@ -8,19 +8,34 @@
 
 #include "../framework/ove_test.h"
 
-/* ── helpers ─────────────────────────────────────────────────────────── */
+static void test_watchdog_invalid_args(void **state)
+{
+	(void)state;
+	ove_watchdog_t wd = (ove_watchdog_t)&wd;
+	assert_int_equal(ove_watchdog_take(NULL, OVE_WATCHDOG_0, 5000), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(ove_watchdog_take(&wd, OVE_WATCHDOG_ID_MAX_ENUM, 5000),
+			 OVE_ERR_INVALID_PARAM);
+	assert_ptr_equal(wd, &wd);
+	assert_int_equal(ove_watchdog_take(&wd, OVE_WATCHDOG_0, 0), OVE_ERR_INVALID_PARAM);
+	assert_ptr_equal(wd, &wd);
+}
 
-/* ── tests ───────────────────────────────────────────────────────────── */
-
-#ifndef CONFIG_OVE_ZERO_HEAP
-static void test_watchdog_create_destroy(void **state)
+static void test_watchdog_exclusive(void **state)
 {
 	(void)state;
 	ove_watchdog_t wd = NULL;
-	int rc = ove_watchdog_create(&wd, 5000);
-	assert_int_equal(rc, OVE_OK);
+	ove_watchdog_t other = (ove_watchdog_t)&other;
+	OVE_TEST_ASSERT_OK(ove_watchdog_take(&wd, OVE_WATCHDOG_0, 5000));
 	assert_non_null(wd);
-	ove_watchdog_destroy(wd);
+	ove_watchdog_release(NULL);
+	assert_int_equal(ove_watchdog_take(&other, OVE_WATCHDOG_0, 5000), OVE_ERR_BUSY);
+	assert_ptr_equal(other, &other);
+	ove_watchdog_release(wd);
+#ifndef OVE_HW
+	OVE_TEST_ASSERT_OK(ove_watchdog_take(&other, OVE_WATCHDOG_0, 5000));
+	assert_non_null(other);
+	ove_watchdog_release(other);
+#endif
 }
 
 /* On silicon the STM32 IWDG cannot be stopped once started, so a dog these
@@ -31,30 +46,30 @@ static void test_watchdog_start(void **state)
 {
 	(void)state;
 	ove_watchdog_t wd = NULL;
-	OVE_TEST_ASSERT_OK(ove_watchdog_create(&wd, 5000));
+	OVE_TEST_ASSERT_OK(ove_watchdog_take(&wd, OVE_WATCHDOG_0, 5000));
 	int rc = ove_watchdog_start(wd);
 	assert_int_equal(rc, OVE_OK);
 	ove_watchdog_stop(wd);
-	ove_watchdog_destroy(wd);
+	ove_watchdog_release(wd);
 }
 
 static void test_watchdog_feed(void **state)
 {
 	(void)state;
 	ove_watchdog_t wd = NULL;
-	OVE_TEST_ASSERT_OK(ove_watchdog_create(&wd, 5000));
+	OVE_TEST_ASSERT_OK(ove_watchdog_take(&wd, OVE_WATCHDOG_0, 5000));
 	OVE_TEST_ASSERT_OK(ove_watchdog_start(wd));
 	int rc = ove_watchdog_feed(wd);
 	assert_int_equal(rc, OVE_OK);
 	ove_watchdog_stop(wd);
-	ove_watchdog_destroy(wd);
+	ove_watchdog_release(wd);
 }
 
 static void test_watchdog_stop(void **state)
 {
 	(void)state;
 	ove_watchdog_t wd = NULL;
-	OVE_TEST_ASSERT_OK(ove_watchdog_create(&wd, 5000));
+	OVE_TEST_ASSERT_OK(ove_watchdog_take(&wd, OVE_WATCHDOG_0, 5000));
 	OVE_TEST_ASSERT_OK(ove_watchdog_start(wd));
 	int rc = ove_watchdog_stop(wd);
 	/* OVE_ERR_NOT_SUPPORTED is a valid return on backends whose watchdog
@@ -62,38 +77,21 @@ static void test_watchdog_stop(void **state)
      * — the register set is one-way).  The public API signature allows
      * this, the test just needs to tolerate it. */
 	assert_true(rc == OVE_OK || rc == OVE_ERR_NOT_SUPPORTED);
-	ove_watchdog_destroy(wd);
+	ove_watchdog_release(wd);
 }
 
 #endif /* !OVE_HW */
 
-static void test_watchdog_destroy_null(void **state)
-{
-	(void)state;
-	ove_watchdog_destroy(NULL);
-}
-#endif /* !CONFIG_OVE_ZERO_HEAP */
-
-/* ── runner ──────────────────────────────────────────────────────────── */
-
 int test_watchdog_run(void)
 {
-#ifdef CONFIG_OVE_ZERO_HEAP
-	/* Watchdog uses POSIX backend in sim — no static storage available */
-	const struct CMUnitTest tests[] = {};
-	(void)tests;
-	printf("  [SKIP] watchdog tests (no static storage in sim zeroheap)\n");
-	return 0;
-#else
 	const struct CMUnitTest tests[] = {
-		cmocka_unit_test(test_watchdog_create_destroy),
+		cmocka_unit_test(test_watchdog_invalid_args),
+		cmocka_unit_test(test_watchdog_exclusive),
 #ifndef OVE_HW
 		cmocka_unit_test(test_watchdog_start),
 		cmocka_unit_test(test_watchdog_feed),
 		cmocka_unit_test(test_watchdog_stop),
 #endif
-		cmocka_unit_test(test_watchdog_destroy_null),
 	};
-#endif
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -12,7 +12,7 @@ macro(_ove_append_modules prefix)
     endforeach()
 endmacro()
 
-_ove_append_modules("${OVE_DIR}/src/ove" SYNC EVENTGROUP QUEUE TIMER STREAM WORKQUEUE)
+_ove_append_modules("${OVE_DIR}/src/ove" SYNC EVENTGROUP QUEUE TIMER STREAM WORKQUEUE WATCHDOG)
 if(OVE_FS OR OVE_BLOCK)
     list(APPEND OVE_BACKEND_SOURCES "${OVE_DIR}/src/ove_media.c")
 endif()

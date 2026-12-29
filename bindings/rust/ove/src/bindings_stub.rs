@@ -3049,6 +3049,26 @@ unsafe extern "C" {
         user_data: *mut core::ffi::c_void,
     ) -> core::ffi::c_int;
 }
+#[doc = "< Board watchdog0."]
+pub const OVE_WATCHDOG_0: ove_watchdog_id = 0;
+#[doc = "< ABI sentinel, not a device."]
+pub const OVE_WATCHDOG_ID_MAX_ENUM: ove_watchdog_id = 2147483647;
+#[doc = " Watchdog device selector."]
+pub type ove_watchdog_id = core::ffi::c_uint;
+#[doc = " Watchdog device selector."]
+pub use self::ove_watchdog_id as ove_watchdog_id_t;
+unsafe extern "C" {
+    #[doc = " @brief Claim and configure a watchdog using internal static storage.\n\n Call @ref ove_watchdog_start separately to arm the device.\n\n @param[out] wdt Receives the exclusive handle on success only.\n @param[in] id Watchdog device to claim.\n @param[in] timeout_ms Nonzero watchdog period in milliseconds.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for a null output,\n invalid selector or zero timeout, OVE_ERR_BUSY while claimed, or a\n backend error. Failed setup relinquishes the claim."]
+    pub fn ove_watchdog_take(
+        wdt: *mut ove_watchdog_t,
+        id: ove_watchdog_id_t,
+        timeout_ms: u32,
+    ) -> core::ffi::c_int;
+}
+unsafe extern "C" {
+    #[doc = " @brief Release a live handle from @ref ove_watchdog_take exactly once.\n\n All copies become invalid. Release does not guarantee disarming the\n device or that the hardware can be configured again. To disarm, call\n @ref ove_watchdog_stop and check for success before releasing.\n\n @param[in] wdt Exclusive handle or NULL for no action."]
+    pub fn ove_watchdog_release(wdt: ove_watchdog_t);
+}
 unsafe extern "C" {
     #[doc = " @brief Initialise a watchdog timer using caller-provided static storage.\n\n Configures the watchdog with a timeout of @p timeout_ms milliseconds.\n Use @ref ove_watchdog_start to arm the watchdog. Reserve @p storage\n exclusively for this handle until @ref ove_watchdog_deinit returns.\n\n @param[out] wdt         Receives the initialised watchdog handle.\n @param[in]  storage     Pointer to statically-allocated watchdog storage.\n @param[in]  timeout_ms  Watchdog timeout period in milliseconds.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_init(
@@ -3069,7 +3089,7 @@ unsafe extern "C" {
     pub fn ove_watchdog_destroy(wdt: ove_watchdog_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Start (arm) the watchdog timer.\n\n Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed\n at intervals shorter than the configured timeout, or the system will reset.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Start (arm) the watchdog timer.\n\n Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed\n at intervals shorter than the configured timeout, or the system will reset.\n A failed start can leave the watchdog armed.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_start(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -3077,7 +3097,7 @@ unsafe extern "C" {
     pub fn ove_watchdog_stop(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Feed (pet) the watchdog to prevent a system reset.\n\n Resets the watchdog countdown to the configured timeout. Must be called\n periodically while the watchdog is running, with an interval shorter than\n the @p timeout_ms value passed to @ref ove_watchdog_init or\n @ref ove_watchdog_create.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Feed (pet) the watchdog to prevent a system reset.\n\n Resets the watchdog countdown to the configured timeout. Must be called\n periodically while the watchdog is running, with an interval shorter than\n the timeout configured when acquiring the handle.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_feed(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

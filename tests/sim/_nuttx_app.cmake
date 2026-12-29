@@ -68,6 +68,7 @@ set(_srcs
   ${OVE_DIR}/src/ove_queue.c
   ${OVE_DIR}/src/ove_timer.c
   ${OVE_DIR}/src/ove_eventgroup.c
+  ${OVE_DIR}/src/ove_watchdog.c
   ${OVE_DIR}/src/ove_workqueue.c
   ${OVE_DIR}/src/ove_stream.c
   ${OVE_DIR}/src/ove_media.c

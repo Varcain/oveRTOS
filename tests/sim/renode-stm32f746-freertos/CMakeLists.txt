@@ -144,6 +144,7 @@ set(FREERTOS_BACKEND_SOURCES
     ${FREERTOS_BACKEND}/freertos_stream.c
     ${OVE_SRC}/ove_stream.c
     ${FREERTOS_BACKEND}/freertos_workqueue.c
+    ${OVE_SRC}/ove_watchdog.c
     ${OVE_SRC}/ove_workqueue.c
     # Match struct ove_watchdog's IWDG_HandleTypeDef in ove_storage_freertos.h.
     # Renode only warns on IWDG writes.

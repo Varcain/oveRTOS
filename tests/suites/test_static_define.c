@@ -46,7 +46,6 @@ OVE_EVENTGROUP_DEFINE_STATIC(s_sd_eg);
 OVE_QUEUE_DEFINE_STATIC(s_sd_queue, sizeof(int), 4);
 OVE_STREAM_DEFINE_STATIC(s_sd_stream, 64, 1);
 OVE_TIMER_DEFINE_STATIC(s_sd_timer, dummy_timer_cb, NULL, 1000, 1);
-OVE_WATCHDOG_DEFINE_STATIC(s_sd_watchdog, 5000);
 OVE_WORK_DEFINE_STATIC(s_sd_work, dummy_work_handler);
 OVE_THREAD_DEFINE(s_manual_thread_storage, 1024);
 static ove_thread_t s_manual_thread;
@@ -120,12 +119,6 @@ static void test_static_define_timer(void **state)
 	assert_non_null(s_sd_timer);
 }
 
-static void test_static_define_watchdog(void **state)
-{
-	(void)state;
-	assert_non_null(s_sd_watchdog);
-}
-
 static void test_static_define_work(void **state)
 {
 	(void)state;
@@ -157,7 +150,6 @@ int test_static_define_run(void)
 		cmocka_unit_test(test_static_define_queue),
 		cmocka_unit_test(test_static_define_stream),
 		cmocka_unit_test(test_static_define_timer),
-		cmocka_unit_test(test_static_define_watchdog),
 		cmocka_unit_test(test_static_define_work),
 		cmocka_unit_test(test_manual_thread_init_companion),
 	};

@@ -302,15 +302,14 @@ static void test_thread_init_no_alloc(void **state)
 
 /* ── Watchdog ───────────────────────────────────────────────────────── */
 
-static void test_watchdog_init_no_alloc(void **state)
+static void test_watchdog_take_no_alloc(void **state)
 {
 	(void)state;
-	OVE_TEST_STORAGE(ove_watchdog_storage_t, storage);
 	ove_watchdog_t h = NULL;
 	int rc;
-	TRACE_INIT(rc, ove_watchdog_init(&h, &storage, 5000));
+	TRACE_INIT(rc, ove_watchdog_take(&h, OVE_WATCHDOG_0, 5000));
 	assert_non_null(h);
-	ove_watchdog_deinit(h);
+	ove_watchdog_release(h);
 }
 
 /* ── Runner ─────────────────────────────────────────────────────────── */
@@ -330,7 +329,7 @@ int test_init_no_alloc_run(void)
 		cmocka_unit_test(test_workqueue_init_no_alloc),
 		cmocka_unit_test(test_work_init_static_no_alloc),
 		cmocka_unit_test(test_thread_init_no_alloc),
-		cmocka_unit_test(test_watchdog_init_no_alloc),
+		cmocka_unit_test(test_watchdog_take_no_alloc),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }
