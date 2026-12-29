@@ -116,6 +116,9 @@ S(ove_netif_storage_t) A(ove_netif_storage_t)\n\
 #ifdef CONFIG_OVE_NET_TLS\n\
 S(ove_tls_storage_t) A(ove_tls_storage_t)\n\
 #endif\n\
+#ifdef CONFIG_OVE_NET_HTTP\n\
+S(ove_http_client_storage_t) A(ove_http_client_storage_t)\n\
+#endif\n\
 ${_OVE_ABI_PROBE}"
 )
 

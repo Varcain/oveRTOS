@@ -46,6 +46,57 @@ mod tests {
     }
 
     #[test]
+    fn http_client_response_lifetimes() {
+        use ove::net_http::{Client, ClientStorage, Method};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url =
+            std::ffi::CString::new(format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for (method, body) in [("GET", b"A\0B"), ("POST", b"C\0D"), ("PUT", b"E\0F")] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                assert!(request.starts_with(method.as_bytes()));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n")
+                    .unwrap();
+                socket.write_all(body).unwrap();
+            }
+        });
+
+        let make = || ove::http_client!();
+        let mut client = make().unwrap();
+        #[cfg(zero_heap)]
+        assert!(matches!(make(), Err(Error::Busy)));
+        let mut storage = ClientStorage::new();
+        let mut other = Client::create(&mut storage).unwrap();
+        assert_eq!(client.get(c"bad").unwrap_err(), Error::InvalidParam);
+        let first = client.get(&url).unwrap();
+        let second = other.post(&url, c"text/plain", b"").unwrap();
+        assert_eq!(first.status(), 200);
+        assert!(first.headers().ends_with(b"Content-Length: 3"));
+        assert_eq!(first.body(), b"A\0B");
+        let third = client
+            .request_ex(Method::Put, &url, c"text/plain", b"", &[])
+            .unwrap();
+        assert_eq!(third.body(), b"E\0F");
+        assert_eq!(second.body(), b"C\0D");
+        drop(client);
+        #[cfg(not(zero_heap))]
+        assert_eq!(first.body(), b"A\0B");
+        drop(make().unwrap());
+        server.join().unwrap();
+    }
+
+    #[test]
     fn rust_response_metadata_and_binary_json() {
         assert_eq!(
             http::route("GET\0bad", "/bad", Some(handler)),

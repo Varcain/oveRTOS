@@ -6,15 +6,10 @@
 
 //! oveRTOS Rust networking example — zero-heap mode.
 //!
-//! Mirrors apps/rust/heap/example_net.  Threads come from `ove::thread!`
-//! (file-scope static storage); HTTP/MQTT clients are constructed via
-//! `Client::create(&mut storage)` with caller-supplied storage.  The
-//! protocol pools (lwIP heap, mbedTLS arena, MQTT rx/tx, HTTP response
-//! borrow buffer) live in BSS, sized at compile time.
-//!
-//! HTTP responses are borrowed pointers into the client's embedded
-//! `_resp_buf[CONFIG_OVE_NET_HTTP_MAX_RESPONSE]` and remain valid until
-//! the next request — copy them out before issuing another call.
+//! Threads, HTTP and MQTT clients use static storage supplied by
+//! `ove::thread!`, `ove::http_client!` and `ove::mqtt_client!`.
+//! HTTP responses borrow the client's inline buffer until their last use.
+//! Copy any bytes needed across requests.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -301,7 +296,13 @@ fn test_http() {
     log::info!("=== HTTP Client ===");
 
     test("http_client_init");
-    let client = ove::http_client!();
+    let mut client = match ove::http_client!() {
+        Ok(client) => client,
+        Err(e) => {
+            fail("http_client_init", err_code(e));
+            return;
+        }
+    };
     pass("http_client_init");
 
     test("http_get");

@@ -4,13 +4,11 @@
 //
 // This file is part of oveRTOS.
 
-//! Blocking HTTP/1.1 client with RAII response management.
+//! Blocking HTTP/1.1 client with automatic cleanup.
 //!
-//! [`Client`] wraps the oveRTOS HTTP client handle with automatic resource
-//! cleanup.  [`Response`] owns the heap-allocated body and headers returned
-//! by `ove_http_get` / `ove_http_post` and frees them on drop.
-//!
-//! Works in both heap and zero-heap modes.
+//! Every request requires exclusive access. In zero-heap mode a response
+//! borrows its client until the last use of the response or its slices.
+//! Heap responses own their buffers and can outlive the client.
 //!
 //! ## Async alternative
 //!
@@ -20,23 +18,21 @@
 //! produces an `embedded_io_async::Read` body. See [`crate::async_net`]'s
 //! module docs for the full pairing recipe.
 
+#[cfg(zero_heap)]
+use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use core::fmt;
+#[cfg(zero_heap)]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bindings;
 use crate::error::{Error, Result};
 
-// SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
-// calls below): any handle passed to the C API is non-null and refers to a
-// live RTOS object — wrapper constructors establish validity via
-// `Error::from_code`, and `Drop` (or an explicit `deinit`) is the only place
-// a handle is released. Pointer and slice arguments reference caller-owned
-// memory valid for the duration of the call; the C side copies whatever it
-// retains and does not alias them past return (verified against the
-// signatures in `include/ove/*.h`). Blocks that deviate — `transmute`, raw
-// pointer casts from user data, slice reconstruction via `from_raw_parts`,
-// or storing a callback across the FFI boundary — carry their own
-// `// SAFETY:` comment.
+// SAFETY: successful initialization gives the client a live handle until
+// cleanup. Zero-heap clients reserve native storage through deinit and
+// lend their inline buffer to responses. Requests use input pointers only
+// during the call. Global TLS setters retain static slices and must run
+// serially at startup before any requests.
 
 // ---------------------------------------------------------------------------
 // Method
@@ -86,20 +82,21 @@ pub struct Header<'a> {
 // ClientStorage
 // ---------------------------------------------------------------------------
 
-/// Backing storage for an HTTP client in zero-heap mode.
+/// Storage for one client at a time. Empty in heap mode.
 ///
-/// In heap mode this is a zero-size placeholder.  Pass a `&mut ClientStorage`
-/// to [`Client::create`] — the borrow checker ensures the storage outlives
-/// the client.
-///
-/// ```ignore
-/// let mut storage = ClientStorage::new();
-/// let client = Client::create(&mut storage)?;
-/// ```
-// FFI handle storage; the field is intentionally only addressed via raw
-// pointers passed to C, so clippy's `field is never read` doesn't apply.
-#[allow(dead_code)]
-pub struct ClientStorage(bindings::ove_http_client_storage_t);
+/// Use [`Client::create`] with local storage or [`crate::http_client!`]
+/// for an implicit static slot in zero-heap mode.
+pub struct ClientStorage {
+    #[cfg(zero_heap)]
+    raw: UnsafeCell<bindings::ove_http_client_storage_t>,
+    #[cfg(zero_heap)]
+    claimed: AtomicBool,
+}
+
+// SAFETY: only the successful claimant accesses the native storage.
+// Drop releases it after cleanup. Forget leaves it claimed.
+#[cfg(zero_heap)]
+unsafe impl Sync for ClientStorage {}
 
 impl Default for ClientStorage {
     fn default() -> Self {
@@ -108,10 +105,27 @@ impl Default for ClientStorage {
 }
 
 impl ClientStorage {
-    /// Zero-initialised backing storage for a [`Client`] in zero-heap
-    /// mode.  Place in a `static` and pass to [`Client::from_static`].
-    pub fn new() -> Self {
-        Self(unsafe { core::mem::zeroed() })
+    /// Fresh storage, suitable for static arrays.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(zero_heap)]
+            // SAFETY: native storage consists of opaque bytes.
+            raw: UnsafeCell::new(unsafe { core::mem::zeroed() }),
+            #[cfg(zero_heap)]
+            claimed: AtomicBool::new(false),
+        }
+    }
+
+    /// Claim a static slot. Returns [`Error::Busy`] until the client drops.
+    #[cfg(zero_heap)]
+    pub fn create_static(&'static self) -> Result<Client<'static>> {
+        Client::claim(self)
+    }
+
+    #[cfg(not(zero_heap))]
+    #[doc(hidden)]
+    pub fn create_static(&'static self) -> Result<Client> {
+        Client::new()
     }
 }
 
@@ -119,15 +133,36 @@ impl ClientStorage {
 // Response
 // ---------------------------------------------------------------------------
 
-/// HTTP response with RAII lifetime for body and header buffers.
-///
-/// Returned by [`Client::get`] and [`Client::post`].  The body and header
-/// memory is freed automatically when this value is dropped.
+/// Heap response whose buffers are freed on drop.
+#[cfg(not(zero_heap))]
 pub struct Response {
     raw: bindings::ove_http_response_t,
 }
 
-impl Response {
+/// Borrows the client's inline buffer until the last use of this
+/// response or its slices. Copy data needed across requests.
+///
+/// ```compile_fail,E0499
+/// fn reuse(client: &mut ove::net_http::Client<'_>) {
+///     let first = client.get(c"http://localhost").unwrap();
+///     let body = first.body();
+///     let _ = client.get(c"http://localhost");
+///     let _ = body.len();
+/// }
+/// ```
+#[cfg(zero_heap)]
+pub struct Response<'a> {
+    raw: bindings::ove_http_response_t,
+    _borrow: core::marker::PhantomData<&'a mut [u8]>,
+}
+
+// Heap clients and responses carry no borrow. Share their operations.
+#[cfg(not(zero_heap))]
+type ResponseImpl<'a> = Response;
+#[cfg(zero_heap)]
+use Response as ResponseImpl;
+
+impl ResponseImpl<'_> {
     /// HTTP status code (e.g. 200, 404).
     pub fn status(&self) -> i32 {
         self.raw.status
@@ -138,9 +173,8 @@ impl Response {
         if self.raw.body.is_null() || self.raw.body_len == 0 {
             return &[];
         }
-        // SAFETY: null/zero-len handled above; `body` points to `body_len`
-        // bytes owned by this `Response` and freed only on its `Drop`, so the
-        // slice is valid for `&self`.
+        // SAFETY: the response owns or exclusively borrows these bytes
+        // for its lifetime. Null and empty bodies were handled above.
         unsafe { core::slice::from_raw_parts(self.raw.body as *const u8, self.raw.body_len) }
     }
 
@@ -149,14 +183,12 @@ impl Response {
         if self.raw.headers.is_null() || self.raw.headers_len == 0 {
             return &[];
         }
-        // SAFETY: null/zero-len handled above; `headers` points to
-        // `headers_len` bytes owned by this `Response` and freed only on its
-        // `Drop`, so the slice is valid for `&self`.
+        // SAFETY: as for body(), the bytes remain live for this borrow.
         unsafe { core::slice::from_raw_parts(self.raw.headers as *const u8, self.raw.headers_len) }
     }
 }
 
-impl fmt::Debug for Response {
+impl fmt::Debug for ResponseImpl<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Response")
             .field("status", &self.raw.status)
@@ -166,6 +198,7 @@ impl fmt::Debug for Response {
     }
 }
 
+#[cfg(not(zero_heap))]
 impl Drop for Response {
     fn drop(&mut self) {
         unsafe { bindings::ove_http_response_free(&mut self.raw) }
@@ -176,16 +209,15 @@ impl Drop for Response {
 // Client
 // ---------------------------------------------------------------------------
 
-/// HTTP/1.1 client.
-///
-/// Wraps `ove_http_client_t` with automatic cleanup on drop.
+/// Heap HTTP/1.1 client with automatic cleanup on drop.
+#[cfg(not(zero_heap))]
 pub struct Client {
     handle: bindings::ove_http_client_t,
 }
 
+#[cfg(not(zero_heap))]
 impl Client {
     /// Create a new HTTP client via heap allocation (only in heap mode).
-    #[cfg(not(zero_heap))]
     pub fn new() -> Result<Self> {
         let mut handle: bindings::ove_http_client_t = core::ptr::null_mut();
         let rc = unsafe { bindings::ove_http_client_create(&mut handle) };
@@ -193,33 +225,80 @@ impl Client {
         Ok(Self { handle })
     }
 
-    /// Create from caller-provided static storage.
+    /// Heap mode ignores the storage.
+    pub fn create(_: &mut ClientStorage) -> Result<Self> {
+        Self::new()
+    }
+}
+
+/// HTTP/1.1 client backed by borrowed storage.
+///
+/// ```compile_fail,E0499
+/// use ove::net_http::{Client, ClientStorage};
+/// let mut storage = ClientStorage::new();
+/// let first = Client::create(&mut storage).unwrap();
+/// let second = Client::create(&mut storage).unwrap();
+/// drop((first, second));
+/// ```
+#[cfg(zero_heap)]
+#[derive(Debug)]
+pub struct Client<'a> {
+    handle: bindings::ove_http_client_t,
+    claim: Option<&'a AtomicBool>,
+}
+
+#[cfg(zero_heap)]
+impl<'a> Client<'a> {
+    /// Create from caller-provided raw storage.
     ///
     /// # Safety
-    /// Caller must ensure `storage` outlives the `Client` and is not
-    /// shared with another primitive.
-    #[cfg(zero_heap)]
+    /// The storage must be fresh or deinitialized, stable and exclusively
+    /// reserved until deinit, including if this client is forgotten.
     pub unsafe fn from_static(storage: *mut bindings::ove_http_client_storage_t) -> Result<Self> {
-        let mut handle: bindings::ove_http_client_t = core::ptr::null_mut();
+        let mut handle = core::ptr::null_mut();
         let rc = unsafe { bindings::ove_http_client_init(&mut handle, storage) };
         Error::from_code(rc)?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            claim: None,
+        })
     }
 
-    /// Create a client that works in both heap and zero-heap modes.
-    ///
-    /// In heap mode, allocates via the RTOS heap.  In zero-heap mode,
-    /// uses caller-provided `storage`.  The borrow checker ensures the
-    /// storage outlives the client.
-    pub fn create(storage: &mut ClientStorage) -> Result<Self> {
-        #[cfg(not(zero_heap))]
-        {
-            let _ = storage;
-            Self::new()
+    /// Exclusively borrow storage until drop. Returns [`Error::Busy`] after forget.
+    pub fn create(storage: &'a mut ClientStorage) -> Result<Self> {
+        Self::claim(storage)
+    }
+
+    fn claim(storage: &'a ClientStorage) -> Result<Self> {
+        storage
+            .claimed
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| Error::Busy)?;
+        // SAFETY: the claim excludes all other users for the full borrow.
+        match unsafe { Self::from_static(storage.raw.get()) } {
+            Ok(mut client) => {
+                client.claim = Some(&storage.claimed);
+                Ok(client)
+            }
+            Err(error) => {
+                storage.claimed.store(false, Ordering::Release);
+                Err(error)
+            }
         }
-        #[cfg(zero_heap)]
-        {
-            unsafe { Self::from_static(&mut storage.0) }
+    }
+}
+
+#[cfg(not(zero_heap))]
+type ClientImpl<'a> = Client;
+#[cfg(zero_heap)]
+use Client as ClientImpl;
+
+impl ClientImpl<'_> {
+    fn response(&mut self, raw: bindings::ove_http_response_t) -> ResponseImpl<'_> {
+        Response {
+            raw,
+            #[cfg(zero_heap)]
+            _borrow: core::marker::PhantomData,
         }
     }
 
@@ -229,11 +308,11 @@ impl Client {
     ///
     /// # Errors
     /// Returns an error if the request fails at the transport or protocol level.
-    pub fn get(&self, url: &CStr) -> Result<Response> {
+    pub fn get(&mut self, url: &CStr) -> Result<ResponseImpl<'_>> {
         let mut raw: bindings::ove_http_response_t = unsafe { core::mem::zeroed() };
         let rc = unsafe { bindings::ove_http_get(self.handle, url.as_ptr() as *const _, &mut raw) };
         Error::from_code(rc)?;
-        Ok(Response { raw })
+        Ok(self.response(raw))
     }
 
     /// Perform an HTTP POST request.
@@ -242,7 +321,12 @@ impl Client {
     ///
     /// # Errors
     /// Returns an error if the request fails at the transport or protocol level.
-    pub fn post(&self, url: &CStr, content_type: &CStr, body: &[u8]) -> Result<Response> {
+    pub fn post(
+        &mut self,
+        url: &CStr,
+        content_type: &CStr,
+        body: &[u8],
+    ) -> Result<ResponseImpl<'_>> {
         let mut raw: bindings::ove_http_response_t = unsafe { core::mem::zeroed() };
         let rc = unsafe {
             bindings::ove_http_post(
@@ -255,7 +339,7 @@ impl Client {
             )
         };
         Error::from_code(rc)?;
-        Ok(Response { raw })
+        Ok(self.response(raw))
     }
 
     /// Perform an HTTP request with explicit method, optional body, and
@@ -267,13 +351,13 @@ impl Client {
     /// # Errors
     /// Returns an error if the request fails at the transport or protocol level.
     pub fn request_ex(
-        &self,
+        &mut self,
         method: Method,
         url: &CStr,
         content_type: &CStr,
         body: &[u8],
         headers: &[Header<'_>],
-    ) -> Result<Response> {
+    ) -> Result<ResponseImpl<'_>> {
         // Convert Header slices into the C struct array on the stack.
         const MAX_HEADERS: usize = 16;
         let count = headers.len().min(MAX_HEADERS);
@@ -299,11 +383,29 @@ impl Client {
             )
         };
         Error::from_code(rc)?;
-        Ok(Response { raw })
+        Ok(self.response(raw))
     }
 }
 
+#[cfg(not(zero_heap))]
 crate::ove_handle_impl!(Client, ove_http_client_destroy, ove_http_client_deinit);
+
+// SAFETY: transferring the owner preserves the claim. Shared references
+// cannot issue requests or access the native buffer.
+#[cfg(zero_heap)]
+unsafe impl Send for Client<'_> {}
+#[cfg(zero_heap)]
+unsafe impl Sync for Client<'_> {}
+
+#[cfg(zero_heap)]
+impl Drop for Client<'_> {
+    fn drop(&mut self) {
+        unsafe { bindings::ove_http_client_deinit(self.handle) };
+        if let Some(claim) = self.claim {
+            claim.store(false, Ordering::Release);
+        }
+    }
+}
 
 /// Configure the process-wide HTTPS TLS policy (see `ove_http_set_tls`).
 ///

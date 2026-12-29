@@ -10,6 +10,7 @@ ove_build_mbedtls()
 file(READ "${OVE_DIR}/tests/ove_config.h" _config)
 string(REGEX REPLACE "#define CONFIG_OVE_LINUX[^\n]*\n" "" _config "${_config}")
 set(_extra "#define CONFIG_OVE_NET 1\n#define CONFIG_OVE_NET_TLS 1\n#define CONFIG_OVE_NET_SNTP 1\n#define CONFIG_OVE_NET_HTTPD_MAX_BODY 1024\n#define CONFIG_OVE_NET_HTTPD 1\n#define CONFIG_OVE_NET_HTTPD_WS 1\n#define CONFIG_OVE_NET_TLS_HEAP_SIZE 262144\n")
+string(APPEND _extra "#define CONFIG_OVE_NET_HTTP 1\n#define CONFIG_OVE_NET_HTTP_MAX_RESPONSE 8192\n")
 if(OVE_ZERO_HEAP)
     string(APPEND _extra "#define CONFIG_OVE_ZERO_HEAP 1\n")
 endif()
@@ -24,6 +25,7 @@ target_sources(ove_stub PRIVATE
     ${OVE_DIR}/tests/host/posix/posix_net.c
     ${OVE_DIR}/src/ove_net.c
     ${OVE_DIR}/backends/common/ove_net_tls.c
+    ${OVE_DIR}/backends/common/ove_net_http.c
     ${OVE_DIR}/backends/common/ove_net_httpd.c
     ${OVE_DIR}/backends/common/ove_net_httpd_ws.c
     ${OVE_DIR}/backends/common/ove_net_httpd_routes.c

@@ -313,7 +313,7 @@ fn test_http() {
 
     test("http_client_init");
     let mut http_storage = ove::net_http::ClientStorage::new();
-    let client = match ove::net_http::Client::create(&mut http_storage) {
+    let mut client = match ove::net_http::Client::create(&mut http_storage) {
         Ok(c) => {
             pass("http_client_init");
             c

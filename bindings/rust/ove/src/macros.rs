@@ -515,23 +515,17 @@ macro_rules! tls_session {
     }};
 }
 
-/// Create a [`crate::net_http::Client`] that works in both heap and zero-heap
-/// modes.  In zero-heap mode the response body and headers borrow into the
-/// client's embedded `_resp_buf[CONFIG_OVE_NET_HTTP_MAX_RESPONSE]` and are
-/// valid until the next request.
+/// Create an HTTP client with `let mut client = ove::http_client!()?`.
+///
+/// Each zero-heap expansion claims its own static slot and returns
+/// [`crate::Error::Busy`] on reuse before drop, including after forget.
+/// Heap clients allocate independently.
 #[cfg(has_net_http)]
 #[macro_export]
 macro_rules! http_client {
     () => {{
-        #[cfg(not(zero_heap))]
-        {
-            $crate::net_http::Client::new().unwrap()
-        }
-        #[cfg(zero_heap)]
-        {
-            static mut _S: $crate::ffi::ove_http_client_storage_t = unsafe { core::mem::zeroed() };
-            unsafe { $crate::net_http::Client::from_static(core::ptr::addr_of_mut!(_S)) }.unwrap()
-        }
+        static STORAGE: $crate::net_http::ClientStorage = $crate::net_http::ClientStorage::new();
+        STORAGE.create_static()
     }};
 }
 
