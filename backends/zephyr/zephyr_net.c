@@ -530,7 +530,8 @@ int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, 
 			tv.tv_sec = (time_t)(us / 1000000);
 			tv.tv_usec = (suseconds_t)(us % 1000000);
 		}
-		if (zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
+		int rc = zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		if (rc < 0)
 			return zephyr_errno_to_ove(errno);
 	}
 	ssize_t n = zsock_recv(sock->fd, buf, len, timeout_ns == 0 ? ZSOCK_MSG_DONTWAIT : 0);
