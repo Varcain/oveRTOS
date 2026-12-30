@@ -9,6 +9,10 @@
 //! [`Timer`] wraps an RTOS software timer with a safe Rust `fn()` callback.
 //! Timers can be periodic or one-shot and are driven by the RTOS tick.
 //!
+//! On FreeRTOS, success from `start`, `stop` or `reset` means the command
+//! was queued for the timer task. A full queue returns `Error::Timeout`
+//! without submitting the request.
+//!
 //! NuttX periods round up to native ticks. The rounded count must be
 //! strictly below both WDOG_MAX_DELAY and UINT32_MAX; unsupported periods
 //! are rejected, never shortened. Watchdog expiry defers callbacks to HPWORK.
@@ -255,11 +259,9 @@ impl Timer {
         Error::from_code(rc)
     }
 
-    /// Stop the timer, preventing further callbacks until restarted.
-    ///
-    /// A callback that is already running or queued may still run once, and
-    /// on FreeRTOS, where stopping only queues a command for the timer task,
-    /// more than once if the caller outranks that task.
+    /// Request a stop. A running or queued callback can still run once.
+    /// On FreeRTOS, multiple callbacks can run before the timer task
+    /// processes the stop. Keep callback data alive until cleanup succeeds.
     ///
     /// # Errors
     /// Returns [`Error::BadHandle`] if the timer has been closed, or an error
@@ -289,8 +291,9 @@ impl Timer {
         Error::from_code(rc)
     }
 
-    /// The period as last requested — at creation or by the last successful
-    /// period change — not rounded to the engine's tick.  Kept while stopped.
+    /// The exact period last accepted, retained while stopped.
+    /// FreeRTOS reports changes in queue order, even before the timer
+    /// task applies them.
     /// Returns [`core::time::Duration::ZERO`] after [`Timer::close`].
     #[inline]
     pub fn period(&self) -> core::time::Duration {

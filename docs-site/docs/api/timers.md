@@ -63,7 +63,24 @@ The legacy void wrappers `ove_timer_deinit()` and `ove_timer_destroy()` treat
 teardown begins (including an unproven NuttX drain) traps even in release
 builds on both checked and legacy paths.
 
+### FreeRTOS timer commands
+
+Start, stop, reset and period changes submit commands without waiting for
+queue space. `OVE_OK` means the command was accepted. A full queue returns
+`OVE_ERR_TIMEOUT` without submitting a command or changing the last accepted
+period. Earlier commands and expiries can still take effect.
+
+`ove_timer_get_period_ns()` reports the exact requested value in queue
+acceptance order, even when a task and an ISR change the same timer.
+The countdown for a new period begins when the timer task processes the
+change. An expiry from the previous period can still invoke the callback.
+After a successful stop request, multiple callbacks can run before the
+timer task processes the stop. Keep backing storage and callback data
+alive until [cleanup](#cleanup-context) succeeds.
+
 ### State Machine
+
+On FreeRTOS the transitions below show when the timer task applies each command.
 
 ```mermaid
 stateDiagram-v2
@@ -75,7 +92,7 @@ stateDiagram-v2
     RUNNING --> RUNNING : period elapses\n(periodic mode)\ncallback fires, auto-reload
     RUNNING --> IDLE    : period elapses\n(one-shot mode)\ncallback fires
 
-    RUNNING --> RUNNING : ove_timer_reset()\n(atomic stop+start — kick)
+    RUNNING --> RUNNING : ove_timer_reset()\n(restart countdown)
     RUNNING --> RUNNING : ove_timer_start()\n(restarts from beginning of period)
 
     IDLE    --> [*]     : ove_timer_deinit() / ove_timer_destroy()
@@ -131,9 +148,10 @@ static void on_timer(ove_timer_t timer, void *user_data)
 | `ove_timer_destroy` | `void (ove_timer_t timer)` | Legacy void wrapper: `NULL` is a no-op; otherwise stops, drains, and frees a heap-allocated timer in a valid [cleanup context](#cleanup-context), trapping on refusal. Requires `OVE_HEAP_TIMER`. |
 | `ove_timer_destroy_checked` | `int (ove_timer_t timer)` | Calls `ove_timer_deinit_checked()` and frees heap storage only on `OVE_OK`. Returns `OVE_ERR_INVALID_PARAM` on `NULL`, `OVE_ERR_BUSY` before state mutation while keeping handle and heap backing intact for retry, or `OVE_ERR_NOT_SUPPORTED` when `CONFIG_OVE_TIMER` is disabled. Requires `OVE_HEAP_TIMER`. |
 | `ove_timer_start` | `int (ove_timer_t timer)` | Arm the timer. If already running, restarts from the beginning of the period. |
-| `ove_timer_stop` | `int (ove_timer_t timer)` | Stop the timer. A callback already running or queued may still run once; on FreeRTOS, where stop only queues a command for the timer task, more than once if the caller outranks that task, and it returns `OVE_ERR_TIMEOUT` without stopping when the command queue is full. |
-| `ove_timer_reset` | `int (ove_timer_t timer)` | Atomically stop+start — useful for watchdog-style "kick" patterns. |
-| `ove_timer_get_period_ns` | `uint64_t (ove_timer_t timer)` | The period as last requested (at init or create, or by the last successful `ove_timer_set_period_ns`), not rounded to the engine's tick, and at once even where the engine applies a change later. Kept while stopped; 0 for NULL. Any context. |
+| `ove_timer_stop` | `int (ove_timer_t timer)` | Request a stop. A running or queued callback can still run once. [FreeRTOS](#freertos-timer-commands) allows multiple callbacks. |
+| `ove_timer_reset` | `int (ove_timer_t timer)` | Restart the countdown or start a stopped timer. |
+| `ove_timer_set_period_ns` | `int (ove_timer_t timer, uint64_t period_ns)` | Change the period and arm or restart the timer. An earlier expiry can still invoke the callback. |
+| `ove_timer_get_period_ns` | `uint64_t (ove_timer_t timer)` | Read the exact initial or last accepted period before tick rounding. Retained while stopped. Returns 0 for NULL. |
 
 Static-storage macro: `OVE_TIMER_DEFINE_STATIC(name, cb, user_data, period_ms, one_shot)` (in `ove/storage.h`).
 

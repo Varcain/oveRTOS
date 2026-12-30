@@ -42,13 +42,11 @@ static int ns_to_ticks_ceil(uint64_t period_ns, TickType_t *ticks)
 	return OVE_OK;
 }
 
-/* Callable from a task or an ISR, as ove_timer_set_period_ns is. */
+/* Storage is private during init. Live updates require the caller's critical section. */
 static void store_period(ove_timer_t timer, uint64_t period_ns)
 {
-	UBaseType_t mask = taskENTER_CRITICAL_FROM_ISR();
 	timer->period_ns_lo = (uint32_t)period_ns;
 	timer->period_ns_hi = (uint32_t)(period_ns >> 32);
-	taskEXIT_CRITICAL_FROM_ISR(mask);
 }
 
 int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *storage, ove_timer_fn callback,
@@ -178,28 +176,34 @@ int ove_timer_reset(ove_timer_t timer)
 int ove_timer_set_period_ns(ove_timer_t timer, uint64_t period_ns)
 {
 	configASSERT(timer != NULL);
-	/* xTimerChangePeriod atomically changes the period and (re)arms the
-	 * timer with the new period from the moment of the call.  No stop +
-	 * recreate is needed — the kernel-side timer object stays valid.  In
-	 * ISR context, dispatch to xTimerChangePeriodFromISR.  A period that is
-	 * refused leaves the timer as it was. */
 	TickType_t ticks;
 	if (ns_to_ticks_ceil(period_ns, &ticks) != OVE_OK) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	/* Publish in queue order before another setter can run. The task
+	 * send nests a task critical section, so a raw ISR mask alone would
+	 * be cleared on its way out. Neither send waits for queue space. */
+	BaseType_t accepted;
 	if (xPortIsInsideInterrupt()) {
 		BaseType_t woken = pdFALSE;
-		if (xTimerChangePeriodFromISR(timer->handle, ticks, &woken) != pdPASS) {
-			return OVE_ERR_TIMEOUT;
+		UBaseType_t mask = taskENTER_CRITICAL_FROM_ISR();
+		accepted = xTimerChangePeriodFromISR(timer->handle, ticks, &woken);
+		if (accepted == pdPASS) {
+			store_period(timer, period_ns);
 		}
-		portYIELD_FROM_ISR(woken);
+		taskEXIT_CRITICAL_FROM_ISR(mask);
+		if (accepted == pdPASS) {
+			portYIELD_FROM_ISR(woken);
+		}
 	} else {
-		if (xTimerChangePeriod(timer->handle, ticks, 0) != pdPASS) {
-			return OVE_ERR_TIMEOUT;
+		taskENTER_CRITICAL();
+		accepted = xTimerChangePeriod(timer->handle, ticks, 0);
+		if (accepted == pdPASS) {
+			store_period(timer, period_ns);
 		}
+		taskEXIT_CRITICAL();
 	}
-	store_period(timer, period_ns);
-	return OVE_OK;
+	return accepted == pdPASS ? OVE_OK : OVE_ERR_TIMEOUT;
 }
 
 uint64_t ove_timer_get_period_ns(ove_timer_t timer)

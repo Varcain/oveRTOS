@@ -307,7 +307,8 @@ set(cases_contracts_cpp_release mutex_init recursive_init sem_init event_init co
     mutex_lock recursive_lock sem_acquire event_wait)
 set(cases_contracts_cpp_hook ${cases_contracts_cpp_release})
 set(cases_contracts_freertos mutex_init recursive_init sem_init count_zero count_order controls)
-set(cases_contracts_freertos_timer rearm interrupted reuse legacy give_fail delete_fail pend_fail)
+set(cases_contracts_freertos_timer rearm interrupted reuse legacy give_fail delete_fail pend_fail
+    period_task period_isr)
 set(cases_contracts_freertos_event task_latch task_timeout isr_task_latch isr_task_timeout
     isr_true_latch isr_true_timeout isr_masked_latch isr_masked_timeout no_waiter controls)
 set(cases_contracts_zephyr ${native_constructors} count_zero count_order ${native_errors} controls)

@@ -197,15 +197,14 @@ OVE_NODISCARD int ove_timer_init_ns(ove_timer_t *timer, ove_timer_storage_t *sto
 /**
  * @brief Change the period of an existing timer and (re)arm it.
  *
- * Atomically updates the timer's period to @p period_ns and arms it
- * so the next fire happens after that period. If the timer was
- * already running it is restarted with the new period (no stale fire
- * of the old period). Designed for one-shot alarm reprogramming
- * patterns where the deadline keeps changing — used by the Embassy
- * time driver to re-arm its global alarm at each schedule_wake.
+ * Starts a stopped timer or restarts a running timer with the new period.
+ * An earlier expiry can still invoke the callback. On FreeRTOS, success
+ * means the command was queued. The new countdown begins when the timer
+ * task processes the change. A full queue returns @c OVE_ERR_TIMEOUT
+ * without changing the last accepted period or queuing a restart.
  *
  * Underlying primitive per backend:
- *  - FreeRTOS: @c xTimerChangePeriod (atomic period change + arm).
+ *  - FreeRTOS: @c xTimerChangePeriod or @c xTimerChangePeriodFromISR.
  *  - Zephyr:   @c k_timer_start with the new period.
  *  - NuttX:    @c wd_start (a watchdog; the callback runs on HPWORK).
  *
@@ -319,8 +318,8 @@ OVE_NODISCARD int ove_timer_destroy_checked(ove_timer_t timer);
 /**
  * @brief Start (arm) a timer.
  *
- * If the timer is already running, it is restarted from the beginning of
- * its period.  Has no effect if the timer is in a terminated state.
+ * Restarts a running timer. On FreeRTOS, success means the start was
+ * queued. A full queue returns @c OVE_ERR_TIMEOUT without queuing a start.
  *
  * @note Requires @c CONFIG_OVE_TIMER.
  *
@@ -336,16 +335,15 @@ OVE_NODISCARD int ove_timer_start(ove_timer_t timer);
  *
  * On Zephyr, NuttX and the host test backend no new expiry starts after
  * this returns, though one callback already running or queued can still run
- * once.  On FreeRTOS it only queues a command for the timer task: until that
- * task runs (at @c OVE_PRIO_ABOVE_NORMAL by default, so a higher-priority
- * caller can keep it waiting) expiries continue, possibly more than one.  If
- * the timer is already stopped, this function has no effect.
+ * once. On FreeRTOS, success means the stop was queued. Multiple callbacks
+ * can still run before the timer task processes it. Keep callback data and
+ * backing storage alive until cleanup succeeds.
  *
  * @note Requires @c CONFIG_OVE_TIMER.
  *
  * @param[in] timer  Timer handle to stop.
  * @return OVE_OK on success, or @c OVE_ERR_TIMEOUT on FreeRTOS when its
- *         timer command queue is full, in which case the timer keeps running.
+ *         timer command queue is full and the stop was not queued.
  *
  * @see ove_timer_start, ove_timer_reset
  */
@@ -354,9 +352,8 @@ int ove_timer_stop(ove_timer_t timer);
 /**
  * @brief Restart a timer's countdown from the beginning of its period.
  *
- * Equivalent to stopping and then starting the timer, but performed
- * atomically with respect to the RTOS timer service.  Useful for
- * implementing watchdog-style "kick" patterns.
+ * Also starts a stopped timer. On FreeRTOS, success means the reset was
+ * queued. A full queue returns @c OVE_ERR_TIMEOUT without queuing a reset.
  *
  * @note Requires @c CONFIG_OVE_TIMER.
  *
@@ -368,16 +365,13 @@ int ove_timer_stop(ove_timer_t timer);
 OVE_NODISCARD int ove_timer_reset(ove_timer_t timer);
 
 /**
- * @brief The timer's period, as last requested.
+ * @brief Read the exact period last accepted for the timer.
  *
- * Returns the period given to the init or create call or to the last
- * successful ove_timer_set_period_ns(), not the engine's rounded one (see
- * the resolution note at @ref ove_timer_init_ns), so it reads back exactly
- * what was set — at once, even where the engine applies the change later
- * (FreeRTOS defers it to the timer task).  It survives ove_timer_stop().
- * Callable from any context.  With ove_timer_set_period_ns() racing itself
- * on one timer (say a thread and an ISR), FreeRTOS can report the period
- * whose store landed last rather than the one the timer task applied last.
+ * Returns the initial period or the last successful ove_timer_set_period_ns()
+ * value before tick rounding. The value survives ove_timer_stop().
+ * On FreeRTOS, concurrent changes take effect for readback in queue
+ * acceptance order, even before the timer task applies them.
+ * Callable from threads and interrupts allowed to use the RTOS API.
  *
  * @note Requires @c CONFIG_OVE_TIMER.
  *

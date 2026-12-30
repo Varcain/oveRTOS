@@ -93,8 +93,82 @@ static BaseType_t xTimerPendFunctionCall(PendedFunction_t fn, void *arg, uint32_
 #define xTimerStop(handle, wait) enqueue(STOP)
 #define xTimerReset(handle, wait) enqueue(REARM)
 #define xTimerStart(handle, wait) enqueue(REARM)
-#define xTimerChangePeriod(handle, ticks, wait) enqueue(REARM)
-#define xTimerChangePeriodFromISR(handle, ticks, wake) enqueue(REARM)
+
+static const uint64_t first_ns = UINT64_C(5100000001), second_ns = UINT64_C(9400000002);
+static bool isr, masked, preempt, refused, early_yield;
+static unsigned depth, yields, accepted;
+static uint64_t observed;
+
+static void dispatch(void)
+{
+	if (preempt && !masked) {
+		preempt = false;
+		observed = ove_timer_get_period_ns(&storage);
+		if (ove_timer_set_period_ns(&storage, second_ns) != OVE_OK)
+			exit(1);
+	}
+}
+
+void model_enter_critical(void)
+{
+	if (isr)
+		exit(1);
+	++depth;
+	masked = true;
+}
+
+void model_exit_critical(void)
+{
+	if (!depth || !masked)
+		exit(1);
+	/* The outermost task exit unmasks even under a raw ISR mask. */
+	if (!--depth) {
+		masked = false;
+		dispatch();
+	}
+}
+
+static BaseType_t change_period(TimerHandle_t handle, TickType_t ticks, TickType_t wait,
+				BaseType_t *wake)
+{
+	if (handle != &storage || wait || isr != (wake != NULL))
+		exit(1);
+	if (accepted == 2) {
+		refused = true;
+		return pdFALSE;
+	}
+	if (ticks != (accepted ? 9401u : 5101u))
+		exit(1);
+	if (wake) {
+		if (*wake != pdFALSE)
+			exit(1);
+		*wake = pdTRUE;
+	} else {
+		taskENTER_CRITICAL();
+	}
+	/* A task send nests a critical section. An ISR send restores its
+	 * incoming mask before returning to the interrupted setter. */
+	preempt = ++accepted == 1;
+	if (wake)
+		dispatch();
+	else
+		taskEXIT_CRITICAL();
+	return pdPASS;
+}
+
+static void yield_from_isr(BaseType_t wake)
+{
+	if (!isr || masked || wake != pdTRUE)
+		exit(1);
+	if (ove_timer_get_period_ns(&storage) != (accepted == 1 ? first_ns : second_ns))
+		early_yield = true;
+	++yields;
+}
+
+#undef portYIELD_FROM_ISR
+#define portYIELD_FROM_ISR(wake) yield_from_isr(wake)
+#define xTimerChangePeriod(handle, ticks, wait) change_period(handle, ticks, wait, NULL)
+#define xTimerChangePeriodFromISR(handle, ticks, wake) change_period(handle, ticks, 0, wake)
 
 static _Noreturn void stopped(void)
 {
@@ -111,16 +185,22 @@ static _Noreturn void stopped(void)
 
 UBaseType_t model_enter_critical_from_isr(void)
 {
-	return 0;
+	UBaseType_t previous = masked;
+	masked = true;
+	return previous;
 }
 
 void model_exit_critical_from_isr(UBaseType_t mask)
 {
+	if (!masked)
+		exit(1);
+	masked = mask;
+	dispatch();
 }
 
 BaseType_t xPortIsInsideInterrupt(void)
 {
-	return pdFALSE;
+	return isr;
 }
 
 static void callback(ove_timer_t timer, void *data)
@@ -179,6 +259,24 @@ void vSemaphoreDelete(SemaphoreHandle_t sem)
 	++releases;
 }
 
+static int period(bool from_isr)
+{
+	ove_timer_t timer;
+	if (ove_timer_init_ns(&timer, &storage, callback, NULL, 1000000, 1))
+		return 2;
+	isr = from_isr;
+	int result = ove_timer_set_period_ns(timer, first_ns);
+	uint64_t current = ove_timer_get_period_ns(timer);
+	printf("result=%d accepted=%u observed=%llu current=%llu yields=%u\n", result, accepted,
+	       (unsigned long long)observed, (unsigned long long)current, yields);
+	if (result || accepted != 2 || observed != first_ns || current != second_ns || masked ||
+	    depth || refused || early_yield || yields != (isr ? 2u : 0u))
+		return 1;
+	return ove_timer_set_period_ns(timer, first_ns) != OVE_ERR_TIMEOUT || !refused ||
+	       ove_timer_get_period_ns(timer) != second_ns || masked || depth ||
+	       yields != (isr ? 2u : 0u);
+}
+
 static int retire(enum fault trial)
 {
 	ove_timer_t timer;
@@ -208,6 +306,10 @@ int main(int argc, char **argv)
 	if (argc != 2 || ove_timer_deinit_checked(NULL) != OVE_ERR_INVALID_PARAM)
 		return 2;
 	ove_timer_deinit(NULL);
+	if (!strcmp(argv[1], "period_task"))
+		return period(false);
+	if (!strcmp(argv[1], "period_isr"))
+		return period(true);
 	if (!strcmp(argv[1], "legacy"))
 		return retire(LEGACY);
 	if (!strcmp(argv[1], "give_fail"))

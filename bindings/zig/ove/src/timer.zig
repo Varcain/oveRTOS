@@ -9,13 +9,16 @@
 //!
 //! Wraps `ove/timer.h`. Callbacks run on the substrate's timer service thread
 //! (FreeRTOS timer task, Zephyr system workqueue, NuttX HPWORK, a dispatcher
-//! thread on the host test backend) — they must be non-blocking. Stopping may
-//! still let one running or queued callback run (on FreeRTOS, more than one
-//! if the caller outranks the timer task); `close` and `deinit` wait for a
-//! running callback, so never retire a timer from its own callback. FreeRTOS
+//! thread on the host test backend) — they must be non-blocking.
+//! `close` and `deinit` wait for a running callback, so never retire a timer
+//! from its own callback. FreeRTOS
 //! and host POSIX exclude all timer callbacks from cleanup. `Timer` has single
 //! ownership: call `close` or `deinit` on the single owning variable, never on
 //! a copied value. Available when `CONFIG_OVE_TIMER` is enabled.
+//!
+//! On FreeRTOS, success from `start`, `stop` or `reset` means the command
+//! was queued for the timer task. A full queue returns `Error.Timeout`
+//! without submitting the request.
 //!
 //! NuttX periods round up to native ticks. The rounded count must be
 //! strictly below both WDOG_MAX_DELAY and UINT32_MAX; unsupported periods
@@ -210,15 +213,17 @@ pub const Timer = struct {
         self.releaseBacking();
     }
 
-    /// Arm the timer.  The first fire happens `cfg.period_ms` from
-    /// this call.  Returns `Error.BadHandle` if the timer has been closed.
+    /// Arm or restart the timer.
+    /// Returns `Error.BadHandle` if the timer has been closed.
     pub inline fn start(self: Timer) Error!void {
         const h = self.handle orelse return Error.BadHandle;
         try err.fromCode(c.ove_timer_start(h));
     }
 
-    /// Disarm the timer.  A fire already in progress runs to
-    /// completion; subsequent periodic ticks are cancelled.
+    /// Request a stop. A running or queued callback can still run once.
+    /// On FreeRTOS, multiple callbacks can run before the timer task
+    /// processes the stop. Keep storage and callback data alive until
+    /// cleanup succeeds.
     /// Returns `Error.BadHandle` if the timer has been closed.
     pub inline fn stop(self: Timer) Error!void {
         const h = self.handle orelse return Error.BadHandle;
@@ -232,8 +237,9 @@ pub const Timer = struct {
         try err.fromCode(c.ove_timer_reset(h));
     }
 
-    /// The period as last requested, not rounded to the engine's tick.
-    /// Kept while the timer is stopped; returns `Duration.zero` if closed.
+    /// The exact period last accepted, retained while stopped.
+    /// FreeRTOS reports changes in queue order, even before the timer
+    /// task applies them. Returns `Duration.zero` if closed.
     pub fn period(self: Timer) Duration {
         const h = self.handle orelse return Duration.zero;
         return .{ .ns = c.ove_timer_get_period_ns(h) };

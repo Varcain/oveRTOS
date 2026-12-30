@@ -47,6 +47,10 @@ concept TimerCallback = std::convertible_to<F, ove_timer_fn>;
  * context on a thread the engine owns; see @ref ove_timer_fn for what it may
  * do and how stop() and destruction interact with a running call.
  *
+ * On FreeRTOS, success from `start()`, `stop()` or `reset()` means the command
+ * was queued for the timer task. A full queue returns `Error::Timeout`
+ * without submitting the request.
+ *
  * @note Not copyable.  Move-only when heap allocation is enabled.
  * @note `start()`, `stop()`, `reset()`, and `close()` are marked `[[nodiscard]]`
  *       because their return value indicates whether the RTOS accepted the
@@ -190,9 +194,9 @@ class Timer
 	/**
 	 * @brief Stops the timer without resetting its period.
 	 *
-	 * A callback already running or queued may still run once, and on
-	 * FreeRTOS more than once if the caller outranks the timer task; see
-	 * @ref ove_timer_stop.
+	 * A running or queued callback can still run once. On FreeRTOS,
+	 * multiple callbacks can run before the timer task processes the stop.
+	 * Keep callback data alive until successful cleanup.
 	 * @return Empty `Result<void>` on success; `unexpected` @ref Error
 	 *         (`Error::BadHandle` if closed or moved from) on failure.
 	 */
@@ -216,9 +220,10 @@ class Timer
 	}
 
 	/**
-	 * @brief The period as last requested, not rounded to the engine's tick.
+	 * @brief The exact period last accepted, retained while stopped.
 	 *
-	 * Kept while the timer is stopped; see @ref ove_timer_get_period_ns.
+	 * FreeRTOS reports changes in queue order, even before the timer
+	 * task applies them. See @ref ove_timer_get_period_ns.
 	 * @return The period, or zero if the timer is closed or moved from.
 	 */
 	std::chrono::nanoseconds period() const
