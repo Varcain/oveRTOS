@@ -981,6 +981,30 @@ close; a handle cannot be reused once its storage holds another session.
 
 ---
 
+## C++ network startup
+
+Direct construction of `ove::NetIf` and `ove::UdpSocket` requires success.
+On failure the constructor calls `OVE_STATIC_INIT_ASSERT` and aborts if the
+hook returns, even with `NDEBUG`. For recoverable startup, construct with
+`ove::defer_init` and check each `Result<void>` before use.
+
+- Use `ove::NetIf iface{ove::defer_init};` then `iface.init()`. Before
+  initialization, `up()` and `get_addr()` return `Error::BadHandle`.
+  `down()` keeps the handle live. Destruction calls `ove_netif_deinit`.
+- Use `ove::UdpSocket socket{ove::defer_init};` then `socket.open()`.
+  `close()` clears the handle and permits reopening. While closed, binding
+  and I/O return `Error::NetClosed`.
+
+Starting a live owner returns `Error::Busy` and preserves its handle.
+Startup on an empty owner can be retried after failure. Heap builds allocate
+backing on demand (`Error::NoMemory` on failure). Moving transfers the backing
+and leaves the source empty and reusable. Zero-heap owners stay pinned.
+Serialize startup, moves and teardown with all uses of the handle. Finish
+I/O before teardown because neither `down()` nor `close()` guarantees that
+another thread will wake.
+
+---
+
 ## TLS sessions
 
 Supply a CA certificate and hostname. Each binding combines setup and the

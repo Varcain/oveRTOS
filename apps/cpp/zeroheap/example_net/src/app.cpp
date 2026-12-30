@@ -47,7 +47,7 @@ static inline void FAIL(const char *name, int err)
 }
 
 /* File-scope: zero-heap wrappers embed storage inline. */
-static ove::NetIf netif;
+static ove::NetIf netif{ove::defer_init};
 static ove::http::Client http_client;
 static ove::mqtt::Client mqtt_client;
 
@@ -58,8 +58,8 @@ static void test_netif_init()
 	OVE_LOG_INF("=== Network Interface ===");
 
 	TEST("netif_init");
-	if (!netif.valid()) {
-		FAIL("netif_init", -1);
+	if (auto r = netif.init(); !r) {
+		FAIL("netif_init", static_cast<int>(r.error()));
 		return;
 	}
 	PASS("netif_init");
@@ -196,9 +196,9 @@ static void test_udp()
 	OVE_LOG_INF("=== UDP Socket ===");
 
 	TEST("socket_open UDP");
-	ove::UdpSocket sock;
-	if (!sock.is_open()) {
-		FAIL("socket_open UDP", -1);
+	ove::UdpSocket sock{ove::defer_init};
+	if (auto r = sock.open(); !r) {
+		FAIL("socket_open UDP", static_cast<int>(r.error()));
 		return;
 	}
 	PASS("socket_open UDP");

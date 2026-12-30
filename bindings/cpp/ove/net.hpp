@@ -23,9 +23,11 @@
 #include <ove/net.h>
 #include <ove/types.hpp>
 #include <ove/error.hpp>
+#include <cstdlib>
 
 #ifndef CONFIG_OVE_ZERO_HEAP
 #include <memory>
+#include <new>
 #endif
 
 #ifdef CONFIG_OVE_NET
@@ -160,30 +162,77 @@ class NetIfConfig
 	ove_netif_config_t raw;
 };
 
+namespace detail
+{
+#ifdef CONFIG_OVE_ZERO_HEAP
+/** Embedded backing for a pinned network owner. */
+template <class T> using NetStorage = T;
+#else
+/** Keep native addresses stable across owner moves. */
+template <class T> using NetStorage = std::unique_ptr<T>;
+#endif
+
+/** Allocate backing on demand and publish only a successful native handle. */
+template <class Handle, class Storage, class Start>
+[[nodiscard]] Result<void> net_start(Handle &handle, NetStorage<Storage> &storage,
+				     Start start) noexcept
+{
+	if (handle)
+		return std::unexpected(Error::Busy);
+#ifdef CONFIG_OVE_ZERO_HEAP
+	auto *ptr = &storage;
+#else
+	if (!storage)
+		storage.reset(new (std::nothrow) Storage{});
+	if (!storage)
+		return std::unexpected(Error::NoMemory);
+	auto *ptr = storage.get();
+#endif
+	Handle candidate{};
+	const int rc = start(&candidate, ptr);
+	if (rc != OVE_OK)
+		return from_rc(rc);
+	if (!candidate)
+		return std::unexpected(Error::BadHandle);
+	handle = candidate;
+	return {};
+}
+} // namespace detail
+
 /* ── NetIf (RAII network interface) ─────────────────────────────── */
 
 /**
  * @class NetIf
  * @brief RAII wrapper around an oveRTOS network interface.
  *
- * The interface is initialised on construction and de-initialised on
- * destruction.  Call `up()` with a configuration to activate the link
- * and `down()` to tear it down.
+ * Use up() to activate the link and down() to tear it down. Destruction
+ * calls ove_netif_deinit() for an initialised interface. Serialize lifecycle
+ * changes with all users of the interface. Until init() succeeds, up() and
+ * get_addr() return Error::BadHandle.
  *
- * @note Non-copyable.  Move-only when heap allocation is enabled.
+ * @note Non-copyable. Move-only when heap allocation is enabled.
  */
 class NetIf
 {
       public:
-	/**
-	 * @brief Constructs and initialises the network interface.
-	 *
-	 * Asserts at startup if initialisation fails.
-	 */
+	/** @brief Initialise now. On failure call OVE_STATIC_INIT_ASSERT and abort if it returns. */
 	NetIf()
 	{
-		int err = ove_netif_init(&handle_, storage_ptr());
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (auto status = init(); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
+	}
+
+	/** @brief Leave the interface empty until init() succeeds. */
+	explicit NetIf(defer_init_t) noexcept
+	{
+	}
+
+	/** @brief Initialise in place. Retry on failure. A live interface returns Error::Busy. */
+	[[nodiscard]] Result<void> init() noexcept
+	{
+		return detail::net_start(handle_, storage_, ove_netif_init);
 	}
 
 	/**
@@ -241,32 +290,21 @@ class NetIf
 	 */
 	[[nodiscard]] Result<void> up(const NetIfConfig &cfg) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_netif_up(handle_, &cfg.raw));
 	}
 
 	/**
-	 * @brief Tears down the network interface.
+	 * @brief Bring the link down without releasing the interface handle.
 	 *
-	 * **Idempotent.** Safe to call on an already-down interface — the
-	 * call is silently a no-op in that case.  The destructor calls
-	 * this as part of cleanup, so explicit @c down() is rarely needed
-	 * unless you intend to bring the interface back up later.
-	 *
-	 * **Effect on pending I/O.** Sockets bound to this interface that
-	 * are mid-operation (e.g. blocked on @c recv) will unblock with
-	 * a backend-specific error code — typically
-	 * @c OVE_ERR_NET_CLOSED or @c OVE_ERR_NOT_REGISTERED.  Callers
-	 * should treat any blocking socket call as fallible during interface
-	 * lifecycle transitions.
-	 *
-	 * **Thread-safety.** Not safe to call concurrently with @ref up
-	 * on the same handle.  Concurrent calls with socket operations
-	 * on the same interface are safe — sockets observe the teardown
-	 * via their error path.
+	 * Does nothing on an empty owner. Finish socket I/O before teardown.
+	 * There is no guarantee that down() wakes a blocked socket operation.
 	 */
 	void down()
 	{
-		ove_netif_down(handle_);
+		if (handle_)
+			ove_netif_down(handle_);
 	}
 
 	/**
@@ -285,6 +323,8 @@ class NetIf
 	[[nodiscard]] Result<void> get_addr(Address *ip = nullptr, Address *gateway = nullptr,
 					    Address *netmask = nullptr) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_netif_get_addr(handle_, ip ? &ip->raw : nullptr,
 						  gateway ? &gateway->raw : nullptr,
 						  netmask ? &netmask->raw : nullptr));
@@ -310,23 +350,8 @@ class NetIf
 
       private:
 	ove_netif_t handle_{};
-#ifdef CONFIG_OVE_ZERO_HEAP
-	/* Zero-heap: storage is inline and pinned (moves are deleted). */
-	ove_netif_storage_t storage_{};
-#else
-	/* Heap: storage is heap-owned so its address is stable across moves —
-	 * the C handle points into it, so a value move must keep it put. */
-	std::unique_ptr<ove_netif_storage_t> storage_ = std::make_unique<ove_netif_storage_t>();
-#endif
-
-	ove_netif_storage_t *storage_ptr() noexcept
-	{
-#ifdef CONFIG_OVE_ZERO_HEAP
-		return &storage_;
-#else
-		return storage_.get();
-#endif
-	}
+	/** Backing for the native handle. */
+	detail::NetStorage<ove_netif_storage_t> storage_{};
 };
 
 /* ── Forward declaration for friend access ──────────────────────── */
@@ -567,32 +592,40 @@ class TcpSocket
  * @class UdpSocket
  * @brief RAII wrapper around an oveRTOS UDP (datagram) socket.
  *
- * A new socket is opened on construction and closed on destruction.
+ * Serialize lifecycle changes with all users of the socket. While closed,
+ * bind(), send_to() and recv_from() return Error::NetClosed.
  *
- * @note Non-copyable.  Move-only when heap allocation is enabled.
+ * @note Non-copyable. Move-only when heap allocation is enabled.
  */
 class UdpSocket
 {
       public:
-	/**
-	 * @brief Opens a new UDP socket.
-	 *
-	 * Asserts at startup if socket creation fails.
-	 */
+	/** @brief Open now. On failure call OVE_STATIC_INIT_ASSERT and abort if it returns. */
 	UdpSocket()
 	{
-		int err = ove_socket_open(&handle_, storage_ptr(), OVE_AF_INET, OVE_SOCK_DGRAM);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
-		open_ = true;
+		if (auto status = open(); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
 	}
 
-	/**
-	 * @brief Closes the socket if it is still open.
-	 */
+	/** @brief Leave the socket closed until open() succeeds. */
+	explicit UdpSocket(defer_init_t) noexcept
+	{
+	}
+
+	/** @brief Open or reopen in place. An open socket returns Error::Busy. */
+	[[nodiscard]] Result<void> open() noexcept
+	{
+		return detail::net_start(handle_, storage_, [](auto *out, auto *storage) {
+			return ove_socket_open(out, storage, OVE_AF_INET, OVE_SOCK_DGRAM);
+		});
+	}
+
+	/** @brief Close the socket if it is still open. */
 	~UdpSocket() noexcept
 	{
-		if (open_)
-			ove_socket_close(handle_);
+		close();
 	}
 
 	UdpSocket(const UdpSocket &) = delete;
@@ -609,10 +642,9 @@ class UdpSocket
 	 * @param other The source; left in a closed, null state after the move.
 	 */
 	UdpSocket(UdpSocket &&other) noexcept
-		: handle_(other.handle_), storage_(std::move(other.storage_)), open_(other.open_)
+		: handle_(other.handle_), storage_(std::move(other.storage_))
 	{
 		other.handle_ = nullptr;
-		other.open_ = false;
 	}
 
 	/**
@@ -624,13 +656,10 @@ class UdpSocket
 	UdpSocket &operator=(UdpSocket &&other) noexcept
 	{
 		if (this != &other) {
-			if (open_)
-				ove_socket_close(handle_);
+			close();
 			handle_ = other.handle_;
 			storage_ = std::move(other.storage_);
-			open_ = other.open_;
 			other.handle_ = nullptr;
-			other.open_ = false;
 		}
 		return *this;
 	}
@@ -645,6 +674,8 @@ class UdpSocket
 	 */
 	[[nodiscard]] Result<void> bind(const Address &addr) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		return from_rc(ove_socket_bind(handle_, &addr.raw));
 	}
 
@@ -660,6 +691,8 @@ class UdpSocket
 	[[nodiscard]] Result<size_t> send_to(const void *data, size_t len,
 					     const Address &dest) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		size_t sent = 0;
 		const int rc = ove_socket_sendto(handle_, data, len, &sent, &dest.raw);
 		return from_rc(rc, sent);
@@ -684,6 +717,8 @@ class UdpSocket
 	recv_from(void *buf, size_t len, Address *src = nullptr,
 		  std::chrono::nanoseconds timeout = wait_forever) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		size_t received = 0;
 		const int rc = ove_socket_recvfrom(handle_, buf, len, &received,
 						   src ? &src->raw : nullptr,
@@ -692,31 +727,15 @@ class UdpSocket
 	}
 
 	/**
-	 * @brief Closes the UDP socket.
+	 * @brief Close the socket if open. Finish I/O before closing.
 	 *
-	 * **Idempotent.** Safe to call on an already-closed socket — the
-	 * call is silently a no-op in that case.  The destructor calls
-	 * this as part of cleanup, so explicit @c close() is only needed
-	 * when you want to release the underlying file descriptor before
-	 * the @c UdpSocket goes out of scope.
-	 *
-	 * **Effect on pending I/O.** Another thread blocked on
-	 * @ref recv_from (or any @ref send_to in progress) against the
-	 * same handle will unblock with a backend-specific error code —
-	 * typically @c OVE_ERR_NET_CLOSED.  Further @ref send_to /
-	 * @ref recv_from calls on this wrapper fail fast.
-	 *
-	 * **Thread-safety.** Not safe to call concurrently with another
-	 * @c close() on the same handle, nor concurrently with
-	 * @ref send_to or @ref recv_from on a thread that does not
-	 * expect the handle to disappear.  Coordinate teardown via the
-	 * usual signal-then-close pattern.
+	 * Closing is not a portable way to wake a blocked receiver.
 	 */
 	void close()
 	{
-		if (open_) {
+		if (handle_) {
 			ove_socket_close(handle_);
-			open_ = false;
+			handle_ = nullptr;
 		}
 	}
 
@@ -726,7 +745,7 @@ class UdpSocket
 	 */
 	bool is_open() const
 	{
-		return open_;
+		return handle_ != nullptr;
 	}
 
 	/**
@@ -740,24 +759,8 @@ class UdpSocket
 
       private:
 	ove_socket_t handle_{};
-#ifdef CONFIG_OVE_ZERO_HEAP
-	/* Zero-heap: storage is inline and pinned (moves are deleted). */
-	ove_socket_storage_t storage_{};
-#else
-	/* Heap: storage is heap-owned so its address is stable across moves —
-	 * the C handle points into it, so a value move must keep it put. */
-	std::unique_ptr<ove_socket_storage_t> storage_ = std::make_unique<ove_socket_storage_t>();
-#endif
-	bool open_{false};
-
-	ove_socket_storage_t *storage_ptr() noexcept
-	{
-#ifdef CONFIG_OVE_ZERO_HEAP
-		return &storage_;
-#else
-		return storage_.get();
-#endif
-	}
+	/** Backing for the native handle. */
+	detail::NetStorage<ove_socket_storage_t> storage_{};
 };
 
 /* ── TcpListener (RAII listening socket) ────────────────────────── */

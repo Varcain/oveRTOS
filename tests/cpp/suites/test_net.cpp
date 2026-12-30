@@ -38,6 +38,52 @@ void sleep_ms(long ms)
 	nanosleep(&ts, nullptr);
 }
 
+void test_cpp_net_interface_init(void **)
+{
+	ove::NetIf iface{ove::defer_init};
+	assert_false(iface.valid());
+	iface.down();
+	assert_true(iface.up({}) == std::unexpected(ove::Error::BadHandle));
+	assert_true(iface.get_addr() == std::unexpected(ove::Error::BadHandle));
+	assert_true(iface.init().has_value());
+	auto handle = iface.handle();
+	assert_non_null(handle);
+	iface.down();
+	assert_true(iface.init() == std::unexpected(ove::Error::Busy));
+	assert_ptr_equal(iface.handle(), handle);
+#ifndef CONFIG_OVE_ZERO_HEAP
+	ove::NetIf moved{std::move(iface)};
+	assert_ptr_equal(moved.handle(), handle);
+	assert_false(iface.valid());
+	assert_true(iface.init().has_value());
+	assert_ptr_not_equal(iface.handle(), handle);
+#endif
+}
+
+void test_cpp_net_udp_open(void **)
+{
+	ove::UdpSocket socket{ove::defer_init};
+	const auto addr = ove::Address::ipv4(127, 0, 0, 1, 0);
+	const auto closed = std::unexpected(ove::Error::NetClosed);
+	char byte{};
+	for (int i = 0; i < 2; ++i) {
+		assert_false(socket.is_open());
+		assert_null(socket.handle());
+		assert_true(socket.bind(addr) == closed);
+		assert_true(socket.send_to(&byte, 1, addr) == closed);
+		assert_true(socket.recv_from(&byte, 1, nullptr, std::chrono::milliseconds{1}) ==
+			    closed);
+		assert_true(socket.open().has_value());
+		auto handle = socket.handle();
+		assert_non_null(handle);
+		assert_true(socket.open() == std::unexpected(ove::Error::Busy));
+		assert_ptr_equal(socket.handle(), handle);
+		assert_true(socket.bind(addr).has_value());
+		socket.close();
+		socket.close();
+	}
+}
+
 #ifndef CONFIG_OVE_ZERO_HEAP
 
 /* Move-construct `b` from `a`, then destroy `a` *before* using `b`.  With the
@@ -70,6 +116,8 @@ void test_cpp_net_udp_move_assign(void **state)
 		ove::UdpSocket a;
 		b = std::move(a);
 		assert_false(a.is_open());
+		assert_true(a.open().has_value());
+		assert_ptr_not_equal(a.handle(), b.handle());
 	} /* `a` destroyed here */
 
 	assert_true(b.is_open());
@@ -131,6 +179,8 @@ void test_cpp_net_accept_then_use(void **state)
 int test_cpp_net_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_cpp_net_interface_init),
+		cmocka_unit_test(test_cpp_net_udp_open),
 #ifndef CONFIG_OVE_ZERO_HEAP
 		cmocka_unit_test(test_cpp_net_tcp_move_ctor),
 		cmocka_unit_test(test_cpp_net_udp_move_assign),
