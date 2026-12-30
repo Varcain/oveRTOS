@@ -600,6 +600,7 @@ endif()
 
 add_subdirectory(audio_native)
 add_subdirectory(bus_cpp)
+add_subdirectory(uart_native)
 add_subdirectory(spi_native)
 add_subdirectory(i2c_native)
 add_subdirectory(i2c_async_native)

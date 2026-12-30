@@ -32,8 +32,10 @@ extern "C" {
 /**
  * @brief Configure and enable the UART peripheral.
  *
- * Maps the instance index to hardware, configures baud rate and
- * framing, and enables the RX interrupt path.
+ * Maps the instance index to hardware and configures baud rate and
+ * framing. On failure release all resources before returning. The common
+ * layer calls close only after a successful open, including when RX
+ * enable fails.
  *
  * @param[in] uart  UART handle with storage already assigned.
  * @param[in] cfg   UART configuration descriptor.
@@ -43,6 +45,9 @@ int ove_hal_uart_open(ove_uart_t uart, const struct ove_uart_cfg *cfg);
 
 /**
  * @brief Disable and release the UART peripheral.
+ *
+ * Stop all access to the handle before returning. The common layer
+ * keeps the instance claimed through close and storage cleanup.
  *
  * @param[in] uart  UART handle.
  */
@@ -77,7 +82,8 @@ int ove_hal_uart_rx_enable(ove_uart_t uart);
 /**
  * @brief Flush the TX hardware FIFO.
  *
- * Blocks until all pending bytes have been physically transmitted.
+ * Called under the TX mutex. Drain behavior depends on the provider.
+ * See @ref ove_uart_flush.
  *
  * @param[in] uart  UART handle.
  * @return OVE_OK on success, negative error code on failure.

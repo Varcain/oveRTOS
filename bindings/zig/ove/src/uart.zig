@@ -34,9 +34,8 @@ pub fn bytesAvailable(uart: c.ove_uart_t) usize {
     return c.ove_uart_bytes_available(uart);
 }
 
-/// Flush the TX hardware buffer: wait, with no timeout, for pending TX bytes
-/// to be sent. RX is untouched. On Zephyr it returns at once, so the last
-/// byte may still be on the wire.
+/// Wait for the TX mutex without a timeout and request a drain. RX is untouched.
+/// Zephyr skips the drain, so the last byte may still be on the wire.
 pub fn flush(uart: c.ove_uart_t) Error!void {
     try err.fromCode(c.ove_uart_flush(uart));
 }

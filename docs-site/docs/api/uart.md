@@ -6,6 +6,12 @@ Header: `ove/uart.h` | Kconfig: `CONFIG_OVE_UART` | Selects: `OVE_SYNC`, `OVE_ST
 
 Multi-instance UART driver with configurable baud rate and framing, interrupt-driven RX buffering (via `ove_stream`), and thread-safe TX.
 
+Each instance has one owner. The common layer accepts indices 0–999 on NuttX and POSIX and 0–31 elsewhere. The backend determines which ports exist. A competing open returns `OVE_ERR_BUSY` until cleanup finishes. Both open functions leave the output handle unchanged on failure.
+
+Give each static owner separate storage and a separate RX buffer of at least `cfg.rx_buf_size` bytes through deinit. A reader can run alongside a writer. Writes and flushes share a TX mutex with an unlimited lock wait, even for timed writes.
+
+Before closing, prevent new calls and wait for outstanding operations. Never close from an RX callback. Keep callback data alive until all callbacks finish.
+
 ## Configuration
 
 <!-- ove:body -->
@@ -26,11 +32,11 @@ struct ove_uart_cfg {
 | Function | Description |
 |---|---|
 | `ove_uart_init()` | Initialise with static storage and caller-supplied RX buffer |
-| `ove_uart_create()` | Create with heap allocation (or zero-heap macro) |
+| `ove_uart_create()` | Create with heap allocation (heap mode only) |
 | `ove_uart_write()` | Blocking write with timeout |
 | `ove_uart_read()` | Blocking read from RX buffer with timeout |
 | `ove_uart_bytes_available()` | Query bytes in RX buffer |
-| `ove_uart_flush()` | Wait, with no timeout, for pending TX bytes to be sent; RX untouched. Zephyr returns at once, so the last byte may still be on the wire. |
+| `ove_uart_flush()` | Wait for the TX lock and request a drain. RX is untouched. Zephyr skips the drain, so the last byte may still be on the wire. |
 | `ove_uart_deinit()` / `ove_uart_destroy()` | Release resources |
 
 ## Example
@@ -51,14 +57,17 @@ ove_uart_t uart;
 if (ove_uart_create(&uart, &cfg) != OVE_OK)
     return;
 
-if (ove_uart_write(uart, "Hello\n", 6, OVE_WAIT_FOREVER, NULL) != OVE_OK)
+if (ove_uart_write(uart, "Hello\n", 6, OVE_WAIT_FOREVER, NULL) != OVE_OK) {
+    ove_uart_destroy(uart);
     return;
+}
 
 uint8_t buf[32];
 size_t n;
 if (ove_uart_read(uart, buf, sizeof(buf), 1000, &n) == OVE_OK) {
     /* n bytes arrived in buf */
 }
+ove_uart_destroy(uart);
 ```
 
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).

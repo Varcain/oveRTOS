@@ -22,6 +22,15 @@
  * handlers push received bytes through @ref ove_uart_rx_isr_push() which
  * the portable layer provides.
  *
+ * Each instance has one owner from open through cleanup. A competing
+ * init or create returns @c OVE_ERR_BUSY. Both leave the output handle
+ * unchanged on failure. RX can run concurrently with TX. Writes and
+ * flushes wait indefinitely for the same TX mutex.
+ *
+ * Coordinate all users before closing. Finish outstanding operations,
+ * prevent new calls and keep callback data alive through the last callback.
+ * Never close from an RX callback.
+ *
  * Two allocation strategies are supported:
  * - @c _create() / @c _destroy() — heap-allocated.  Available only when
  *   @c OVE_HEAP_UART is defined (i.e. @c CONFIG_OVE_ZERO_HEAP is not set).
@@ -75,7 +84,7 @@ typedef enum {
  * @brief UART configuration descriptor.
  */
 struct ove_uart_cfg {
-	unsigned int instance;	      /**< Peripheral index (0, 1, 2 ...). */
+	unsigned int instance;	      /**< Port index (0–999 on NuttX/POSIX, else 0–31). */
 	uint32_t baudrate;	      /**< Baud rate in bps (e.g. 115200). */
 	uint8_t data_bits;	      /**< Data bits: 7, 8, or 9. */
 	ove_uart_parity_t parity;     /**< Parity mode. */
@@ -90,6 +99,9 @@ struct ove_uart_cfg {
 
 /**
  * @brief Initialise a UART using caller-provided static storage.
+ *
+ * Use disjoint storage and an RX buffer of at least @c cfg->rx_buf_size
+ * bytes for each owner. Keep both dedicated until deinit returns.
  *
  * @param[out] uart    Receives the initialised UART handle.
  * @param[in]  storage Pointer to statically-allocated UART storage.
@@ -165,15 +177,13 @@ size_t ove_uart_bytes_available(ove_uart_t uart);
 /**
  * @brief Flush the TX hardware buffer.
  *
- * Waits, with no timeout, for the bytes already handed to the driver to be
- * sent; RX is untouched.  How far that goes depends on the engine: the
- * FreeRTOS STM32 driver waits for the last byte to leave the shift register
- * (transmission complete), NuttX waits in tcdrain(), and Zephyr returns at
- * once, so the last byte may still be on the wire.  No engine reports a
- * drain failure.
+ * Waits for the TX mutex without a timeout. RX is untouched. FreeRTOS
+ * STM32 waits for transmission complete and NuttX calls tcdrain().
+ * Zephyr performs no additional drain after acquiring the mutex, so
+ * the last byte may still be on the wire.
  *
  * @param[in] uart  UART handle.
- * @return OVE_OK, or OVE_ERR_INVALID_PARAM for a NULL @p uart.
+ * @return OVE_OK on success, negative error code on failure.
  */
 OVE_NODISCARD int ove_uart_flush(ove_uart_t uart);
 

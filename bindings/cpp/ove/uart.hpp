@@ -122,9 +122,9 @@ template <size_t RxBufSize = 0> class Uart
 	}
 
 	/**
-	 * @brief Wait, with no timeout, for pending TX bytes to be sent.
+	 * @brief Wait indefinitely for the TX mutex and request a drain.
 	 *
-	 * On Zephyr it returns at once; see @ref ove_uart_flush.
+	 * Zephyr skips the drain. See @ref ove_uart_flush.
 	 */
 	[[nodiscard]] Result<void> flush() noexcept
 	{

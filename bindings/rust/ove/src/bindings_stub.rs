@@ -4306,7 +4306,7 @@ pub type ove_uart_flow_t = core::ffi::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_uart_cfg {
-    #[doc = "< Peripheral index (0, 1, 2 ...)."]
+    #[doc = "< Port index (0–999 on NuttX/POSIX, else 0–31)."]
     pub instance: core::ffi::c_uint,
     #[doc = "< Baud rate in bps (e.g. 115200)."]
     pub baudrate: u32,
@@ -4341,7 +4341,7 @@ const _: () = {
         [core::mem::offset_of!(ove_uart_cfg, rx_buf_size) - 24usize];
 };
 unsafe extern "C" {
-    #[doc = " @brief Initialise a UART using caller-provided static storage.\n\n @param[out] uart    Receives the initialised UART handle.\n @param[in]  storage Pointer to statically-allocated UART storage.\n @param[in]  rx_buf  Caller-supplied RX ring buffer.\n @param[in]  cfg     UART configuration descriptor.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise a UART using caller-provided static storage.\n\n Use disjoint storage and an RX buffer of at least @c cfg->rx_buf_size\n bytes for each owner. Keep both dedicated until deinit returns.\n\n @param[out] uart    Receives the initialised UART handle.\n @param[in]  storage Pointer to statically-allocated UART storage.\n @param[in]  rx_buf  Caller-supplied RX ring buffer.\n @param[in]  cfg     UART configuration descriptor.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_uart_init(
         uart: *mut ove_uart_t,
         storage: *mut ove_uart_storage_t,
@@ -4386,7 +4386,7 @@ unsafe extern "C" {
     pub fn ove_uart_bytes_available(uart: ove_uart_t) -> usize;
 }
 unsafe extern "C" {
-    #[doc = " @brief Flush the TX hardware buffer.\n\n Waits, with no timeout, for the bytes already handed to the driver to be\n sent; RX is untouched.  How far that goes depends on the engine: the\n FreeRTOS STM32 driver waits for the last byte to leave the shift register\n (transmission complete), NuttX waits in tcdrain(), and Zephyr returns at\n once, so the last byte may still be on the wire.  No engine reports a\n drain failure.\n\n @param[in] uart  UART handle.\n @return OVE_OK, or OVE_ERR_INVALID_PARAM for a NULL @p uart."]
+    #[doc = " @brief Flush the TX hardware buffer.\n\n Waits for the TX mutex without a timeout. RX is untouched. FreeRTOS\n STM32 waits for transmission complete and NuttX calls tcdrain().\n Zephyr performs no additional drain after acquiring the mutex, so\n the last byte may still be on the wire.\n\n @param[in] uart  UART handle.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_uart_flush(uart: ove_uart_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
