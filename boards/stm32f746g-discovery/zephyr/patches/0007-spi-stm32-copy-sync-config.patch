@@ -1,0 +1,63 @@
+drivers/spi: keep a copy of synchronous STM32 master settings
+
+A caller can reuse a stack address for different settings after closing
+and reopening a controller. Always program ordinary synchronous master
+transfers and retain the installed settings in the controller context.
+Keep pointer identity for asynchronous, held, locked and slave transfers.
+RTIO already skips the pointer check and manages its own configuration.
+
+diff --git a/drivers/spi/spi_stm32.c b/drivers/spi/spi_stm32.c
+--- a/drivers/spi/spi_stm32.c
++++ b/drivers/spi/spi_stm32.c
+@@ -1351,12 +1351,19 @@ static int spi_stm32_configure(const struct device *dev,
+ #ifndef CONFIG_SPI_RTIO
+-	if (spi_context_configured(&data->ctx, config)) {
+-		if (config->operation & SPI_HALF_DUPLEX) {
+-			if (write) {
+-				ll_set_transfer_direction(spi, STM32_SPI_HALF_DUPLEX_TX);
+-			} else {
+-				ll_set_transfer_direction(spi, STM32_SPI_HALF_DUPLEX_RX);
+-			}
+-		}
+-		return 0;
+-	}
++	bool copy_config = !(config->operation & (SPI_OP_MODE_SLAVE | SPI_HOLD_ON_CS |
++						  SPI_LOCK_ON));
++#ifdef CONFIG_SPI_ASYNC
++	copy_config = copy_config && !data->ctx.asynchronous;
++#endif
++
++	/* A synchronous caller can reuse the same address for new settings. */
++	if (!copy_config && spi_context_configured(&data->ctx, config)) {
++		if (config->operation & SPI_HALF_DUPLEX) {
++			if (write) {
++				ll_set_transfer_direction(spi, STM32_SPI_HALF_DUPLEX_TX);
++			} else {
++				ll_set_transfer_direction(spi, STM32_SPI_HALF_DUPLEX_RX);
++			}
++		}
++		return 0;
++	}
+ #endif /* CONFIG_SPI_RTIO */
+@@ -1508,5 +1515,10 @@ static int spi_stm32_configure(const struct device *dev,
+ #endif
+
+-	/* At this point, it's mandatory to set this on the context! */
+-	data->ctx.config = config;
++#ifndef CONFIG_SPI_RTIO
++	if (copy_config) {
++		data->sync_config = *config;
++		config = &data->sync_config;
++	}
++#endif
++	data->ctx.config = config;
+
+diff --git a/drivers/spi/spi_stm32.h b/drivers/spi/spi_stm32.h
+--- a/drivers/spi/spi_stm32.h
++++ b/drivers/spi/spi_stm32.h
+@@ -71,2 +71,5 @@
+ struct spi_stm32_data {
++#ifndef CONFIG_SPI_RTIO
++	struct spi_config sync_config;
++#endif
+ #ifdef CONFIG_SPI_RTIO
