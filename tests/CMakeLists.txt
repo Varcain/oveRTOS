@@ -468,6 +468,7 @@ if(OVE_TEST_BUILD_NET_TLS AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
     add_executable(ove_test_net_tls
         ${CMAKE_CURRENT_SOURCE_DIR}/net_tls/test_net_tls.c
         ${POSIX_CORE_DIR}/posix_net.c
+        ${POSIX_CORE_DIR}/posix_thread.c
         ${POSIX_CORE_DIR}/posix_time.c
         ${POSIX_CORE_DIR}/posix_irq.c
         ${POSIX_CORE_DIR}/posix_console.c
@@ -497,7 +498,7 @@ if(OVE_TEST_BUILD_NET_TLS AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
         "OVE_TEST_TLS_PKI_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/net_tls/pki\""
     )
     target_compile_options(ove_test_net_tls PRIVATE ${OVE_TEST_NET_TLS_SAN})
-    target_link_options(ove_test_net_tls PRIVATE ${OVE_TEST_NET_TLS_SAN})
+    target_link_options(ove_test_net_tls PRIVATE ${OVE_TEST_NET_TLS_SAN} "LINKER:--wrap=ove_tls_init")
     target_link_libraries(ove_test_net_tls PRIVATE ove_test_mbedtls cmocka-static pthread)
 
     # Zero-heap: mbedTLS as zero-heap firmware builds it, the TLS layer with

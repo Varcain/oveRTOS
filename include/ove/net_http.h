@@ -164,10 +164,12 @@ void ove_http_response_free(ove_http_response_t *resp);
 /**
  * @brief Configure the process-wide TLS policy for HTTPS requests.
  *
- * Secure by default: with no CA configured and @p allow_insecure zero,
- * `https://` requests fail closed (the peer cannot be verified).  Call once
- * at startup, before issuing requests, to install a trust anchor or to
- * explicitly opt into insecure TLS.
+ * HTTPS requests fail closed without a CA unless @p allow_insecure is set.
+ * Call from thread context only. Each request snapshots the policy once
+ * before the handshake. This call and ove_http_set_client_cert() update
+ * it separately, so a request can see the state between calls.
+ * Keep the borrowed CA alive and unchanged until replaced or cleared
+ * and all requests using it have finished.
  *
  * @param[in] ca_cert        PEM/DER CA certificate to verify the peer against
  *                           (NULL clears it).
@@ -180,9 +182,11 @@ void ove_http_set_tls(const unsigned char *ca_cert, size_t ca_cert_len, int allo
 /**
  * @brief Set the process-wide client certificate for HTTPS (mutual TLS).
  *
- * Presented to servers that ask for one.  Like ove_http_set_tls(), call it
- * at startup, before issuing requests (there is no locking), and keep both
- * buffers alive while requests may run: they are used in place, not copied.
+ * Presented to servers that ask for one. Call from thread context only.
+ * The pair updates together, independently of ove_http_set_tls(). Keep
+ * both borrowed buffers alive and unchanged until replaced or cleared
+ * and all requests using them have finished.
+ *
  * A PEM certificate may hold a chain, leaf first; DER holds one certificate.
  * The certificate or chain goes out in one TLS record, so it must fit
  * CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN (4 KB by default; a longer one fails

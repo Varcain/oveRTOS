@@ -24,25 +24,32 @@
 /* ---------- TLS policy (process-wide, secure by default) ---------- */
 
 #ifdef CONFIG_OVE_NET_TLS
-/* HTTPS verification policy.  Secure by default: with no CA configured and
- * allow_insecure unset, https:// requests fail closed.  Set once at startup
- * via ove_http_set_tls() before issuing requests (no internal locking). */
-static const unsigned char *s_tls_ca_cert;
-static size_t s_tls_ca_cert_len;
-static int s_tls_allow_insecure;
-/* Client certificate for mutual TLS, set by ove_http_set_client_cert(). */
-static const unsigned char *s_tls_client_cert;
-static size_t s_tls_client_cert_len;
-static const unsigned char *s_tls_client_key;
-static size_t s_tls_client_key_len;
+#include <stdatomic.h>
+
+static ove_tls_config_t s_tls_policy;
+static atomic_flag s_tls_lock = ATOMIC_FLAG_INIT;
+
+static void tls_policy_lock(void)
+{
+	/* A lower-priority thread may need to run to finish its copy. */
+	while (atomic_flag_test_and_set_explicit(&s_tls_lock, memory_order_acquire))
+		ove_thread_sleep_ms(1);
+}
+
+static void tls_policy_unlock(void)
+{
+	atomic_flag_clear_explicit(&s_tls_lock, memory_order_release);
+}
 #endif
 
 void ove_http_set_tls(const unsigned char *ca_cert, size_t ca_cert_len, int allow_insecure)
 {
 #ifdef CONFIG_OVE_NET_TLS
-	s_tls_ca_cert = ca_cert;
-	s_tls_ca_cert_len = ca_cert_len;
-	s_tls_allow_insecure = allow_insecure;
+	tls_policy_lock();
+	s_tls_policy.ca_cert = ca_cert;
+	s_tls_policy.ca_cert_len = ca_cert_len;
+	s_tls_policy.allow_insecure = allow_insecure;
+	tls_policy_unlock();
 #else
 	(void)ca_cert;
 	(void)ca_cert_len;
@@ -58,10 +65,12 @@ int ove_http_set_client_cert(const unsigned char *cert, size_t cert_len, const u
 	int have_key = key != NULL && key_len > 0;
 	if (have_cert != have_key || (cert != NULL && !have_cert) || (key != NULL && !have_key))
 		return OVE_ERR_INVALID_PARAM;
-	s_tls_client_cert = cert;
-	s_tls_client_cert_len = have_cert ? cert_len : 0;
-	s_tls_client_key = key;
-	s_tls_client_key_len = have_key ? key_len : 0;
+	tls_policy_lock();
+	s_tls_policy.client_cert = cert;
+	s_tls_policy.client_cert_len = have_cert ? cert_len : 0;
+	s_tls_policy.client_key = key;
+	s_tls_policy.client_key_len = have_key ? key_len : 0;
+	tls_policy_unlock();
 	return OVE_OK;
 #else
 	(void)cert;
@@ -266,26 +275,21 @@ int ove_http_request_ex(ove_http_client_t client, ove_http_method_t method, cons
 #endif
 	ove_tls_t tls = NULL;
 	if (use_tls) {
+		tls_policy_lock();
+		ove_tls_config_t tls_cfg = s_tls_policy;
+		tls_policy_unlock();
+		tls_cfg.hostname = c->host;
+
 		/* Secure by default: refuse HTTPS unless the caller installed a
 		 * CA via ove_http_set_tls() or explicitly opted into insecure
 		 * TLS.  Otherwise the peer cannot be verified — fail closed. */
-		if (s_tls_ca_cert == NULL && !s_tls_allow_insecure) {
+		if (tls_cfg.ca_cert == NULL && !tls_cfg.allow_insecure) {
 			ret = OVE_ERR_INVALID_PARAM;
 			goto cleanup_sock;
 		}
 		ret = ove_tls_init(&tls, tls_storage);
 		if (ret != OVE_OK)
 			goto cleanup_sock;
-		ove_tls_config_t tls_cfg = {
-			.ca_cert = s_tls_ca_cert,
-			.ca_cert_len = s_tls_ca_cert_len,
-			.hostname = c->host,
-			.client_cert = s_tls_client_cert,
-			.client_cert_len = s_tls_client_cert_len,
-			.client_key = s_tls_client_key,
-			.client_key_len = s_tls_client_key_len,
-			.allow_insecure = s_tls_allow_insecure,
-		};
 		ret = ove_tls_handshake(tls, c->sock, &tls_cfg);
 		if (ret != OVE_OK) {
 			ove_tls_deinit(tls);

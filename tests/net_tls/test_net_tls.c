@@ -392,6 +392,44 @@ static void test_https_presents_client_cert(void **state)
 	assert_string_equal(body, "ove-client");
 }
 
+/* Replace the policy between the HTTP trust check and the handshake. */
+static _Thread_local int *s_clear_policy_result;
+
+int __real_ove_tls_init(ove_tls_t *tls, ove_tls_storage_t *storage);
+int __wrap_ove_tls_init(ove_tls_t *tls, ove_tls_storage_t *storage)
+{
+	if (s_clear_policy_result) {
+		ove_http_set_tls(NULL, 0, 0);
+		*s_clear_policy_result = ove_http_set_client_cert(NULL, 0, NULL, 0);
+		s_clear_policy_result = NULL;
+	}
+	return __real_ove_tls_init(tls, storage);
+}
+
+static void test_https_keeps_tls_snapshot(void **state)
+{
+	(void)state;
+	struct srv s;
+	ove_http_set_tls(s_ca.data, s_ca.len, 0);
+	assert_int_equal(ove_http_set_client_cert(s_cli_cert.data, s_cli_cert.len, s_cli_key.data,
+						  s_cli_key.len),
+			 OVE_OK);
+	srv_start(&s, SRV_HTTP, 1);
+
+	int status, cleared = -1;
+	char body[32];
+	s_clear_policy_result = &cleared;
+	int rc = https_get(s.port, &status, body, sizeof(body));
+	s_clear_policy_result = NULL;
+	srv_join(&s);
+	assert_int_equal(ove_http_set_client_cert(NULL, 0, NULL, 0), OVE_OK);
+
+	assert_int_equal(cleared, OVE_OK);
+	assert_int_equal(rc, OVE_OK);
+	assert_int_equal(status, 200);
+	assert_string_equal(body, "ove-client");
+}
+
 static void test_https_without_client_cert_is_refused(void **state)
 {
 	(void)state;
@@ -662,6 +700,7 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_mqtt_tls_connect_publish),
 		cmocka_unit_test(test_mqtt_tls_publish_spans_records),
 		cmocka_unit_test(test_https_presents_client_cert),
+		cmocka_unit_test(test_https_keeps_tls_snapshot),
 		cmocka_unit_test(test_https_without_client_cert_is_refused),
 		cmocka_unit_test(test_http_set_client_cert_needs_both),
 		cmocka_unit_test(test_https_mismatched_client_key),

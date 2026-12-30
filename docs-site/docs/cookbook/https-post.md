@@ -116,7 +116,7 @@ There is no built-in CA bundle. Until `ove_http_set_tls()` installs a trust anch
 
 ## Client certificate (mutual TLS)
 
-When the server also authenticates the device, install its certificate and private key once at startup, next to the CA:
+When the server also authenticates the device, install its certificate and private key alongside the CA before the first request.
 
 ```c
 #include "ove/net_http.h"
@@ -133,7 +133,11 @@ int install_device_identity(void)
 }
 ```
 
-Every later `https://` request presents it to servers that ask. The buffers are used in place, so keep them for as long as requests run. A PEM certificate may hold a chain, leaf first; DER holds a single certificate. The certificate or chain goes out in one TLS record, so it must fit `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN`, 4 KB by default, which holds a P-256 leaf and an intermediate; raise it for a long RSA chain, at the cost of the same amount of memory in every session. The key must be an unencrypted RSA or EC key. Passing only one of the two returns `OVE_ERR_INVALID_PARAM`, and so does a request whose key does not match the certificate. Pass `NULL` for both to stop presenting one.
+Each HTTPS request snapshots the process-wide settings before the handshake and presents the configured certificate if the server asks. Call the setters from thread context only. To change the CA and client identity together, pause requests across both calls because each update takes effect separately.
+
+Keep the borrowed CA, certificate and key buffers alive and unchanged until you replace or clear them and all requests that used them have finished.
+
+A PEM certificate may hold a chain, leaf first; DER holds a single certificate. The certificate or chain goes out in one TLS record, so it must fit `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN`, 4 KB by default, which holds a P-256 leaf and an intermediate; raise it for a long RSA chain, at the cost of the same amount of memory in every session. The key must be an unencrypted RSA or EC key. Passing only one of the two returns `OVE_ERR_INVALID_PARAM`, and so does a request whose key does not match the certificate. Pass `NULL` for both to stop presenting one.
 
 ## Memory and stack
 

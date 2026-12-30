@@ -455,6 +455,15 @@ ove_http_client_deinit(client);
 | `ove_http_set_tls` | Set the process-wide CA and insecure opt-in for `https://` (fails closed without either) |
 | `ove_http_set_client_cert` | Set the process-wide client certificate and key presented for mutual TLS |
 
+Call both HTTPS setters from thread context only. Each request snapshots the
+process-wide settings once before the handshake. The two setters update the
+trust policy and client identity separately. A request can see the state
+between calls. Serialize use of each HTTP client.
+
+The client borrows the CA, certificate and key bytes. Keep each buffer alive
+and unchanged until you replace or clear it and all requests using it have
+finished. Rust requires immutable `'static` slices.
+
 ## MQTT Client
 
 Requires `CONFIG_OVE_NET_MQTT`. Implements MQTT 3.1.1 with QoS 0 and 1.

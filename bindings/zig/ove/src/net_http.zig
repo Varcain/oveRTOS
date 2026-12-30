@@ -105,10 +105,11 @@ pub const Client = if (pin.zero_heap) ZeroHeapClient else HeapClient;
 
 /// Configure the process-wide HTTPS TLS policy (see `ove_http_set_tls`).
 ///
-/// Secure by default: with an empty `ca_cert` and `allow_insecure` false,
-/// `https://` requests fail closed (the peer cannot be verified).  Call once
-/// at startup before issuing requests; the CA bytes must outlive every
-/// request.
+/// HTTPS requests fail closed with an empty `ca_cert` unless `allow_insecure`
+/// is true. Call from thread context only. Each request snapshots the policy
+/// once before the handshake and can see the state between separate calls to
+/// `setTls` and `setClientCert`. Keep the borrowed CA alive and unchanged
+/// until replaced or cleared and all requests using it have finished.
 pub fn setTls(ca_cert: []const u8, allow_insecure: bool) void {
     c.ove_http_set_tls(
         if (ca_cert.len == 0) null else ca_cert.ptr,
@@ -125,7 +126,11 @@ pub fn setTls(ca_cert: []const u8, allow_insecure: bool) void {
 /// as mbedTLS requires — for `@embedFile` data use `pem[0 .. pem.len + 1]`.
 /// The certificate or chain goes out in one TLS record, so it must fit
 /// `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN` (4 KB by default).
-/// Call at startup before issuing requests; both must outlive every request.
+///
+/// Call from thread context only. The pair updates together, independently
+/// of `setTls`. Keep both borrowed buffers alive and unchanged until replaced
+/// or cleared and all requests using them have finished.
+///
 /// Only one of the two given is `error.InvalidParam`, as is, at request time,
 /// a key that does not match; without TLS support (`CONFIG_OVE_NET_TLS`) it
 /// is `error.NotSupported`.

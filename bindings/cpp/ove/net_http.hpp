@@ -311,9 +311,11 @@ class Client
 /**
  * @brief Configure the process-wide HTTPS TLS policy (see @c ove_http_set_tls).
  *
- * Secure by default: with no CA and @p allow_insecure false, `https://`
- * requests fail closed.  Call once at startup before issuing requests; the
- * CA bytes must outlive every request.
+ * HTTPS requests fail closed without a CA unless @p allow_insecure is true.
+ * Call from thread context only. Each request snapshots the policy once
+ * before the handshake and can see the state between separate calls to
+ * set_tls() and set_client_cert(). Keep the borrowed CA alive and unchanged
+ * until replaced or cleared and all requests using it have finished.
  *
  * @param[in] ca_cert        PEM/DER CA certificate (nullptr clears it).
  * @param[in] ca_cert_len    Length of @p ca_cert in bytes.
@@ -333,9 +335,11 @@ inline void set_tls(const unsigned char *ca_cert, size_t ca_cert_len,
  * unencrypted RSA or EC key; a PEM length counts its terminating NUL.  Pass
  * nullptr for both to stop presenting one.  The certificate or chain goes
  * out in one TLS record, so it must fit CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN
- * (4 KB by default).  Call at startup before issuing requests; both buffers
- * must outlive every request.  A key that does not match fails the request,
- * not this call, with Error::InvalidParam.
+ * (4 KB by default). A key mismatch fails the request with Error::InvalidParam.
+ *
+ * Call from thread context only. The pair updates together, independently
+ * of set_tls(). Keep both borrowed buffers alive and unchanged until
+ * replaced or cleared and all requests using them have finished.
  *
  * @return Empty `Result<void>` on success; `unexpected` Error::InvalidParam
  *         when only one of the two is given (or with a zero length), or

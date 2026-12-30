@@ -410,10 +410,11 @@ impl Drop for Client<'_> {
 
 /// Configure the process-wide HTTPS TLS policy (see `ove_http_set_tls`).
 ///
-/// Secure by default: with `ca_cert == None` and `allow_insecure == false`,
-/// `https://` requests fail closed (the peer cannot be verified).  Call once
-/// at startup before issuing requests.  The CA must outlive every request,
-/// hence the `'static` bound.
+/// HTTPS requests fail closed without a CA unless `allow_insecure` is true.
+/// Call from thread context only. Each request snapshots the policy once
+/// before the handshake and can see the state between separate calls to
+/// [`set_tls`] and [`set_client_cert`]. The immutable `'static` CA slice
+/// remains valid for outstanding requests after replacement or clearing.
 pub fn set_tls(ca_cert: Option<&'static [u8]>, allow_insecure: bool) {
     let (ptr, len) = match ca_cert {
         Some(c) => (c.as_ptr(), c.len()),
@@ -431,10 +432,12 @@ pub fn set_tls(ca_cert: Option<&'static [u8]>, allow_insecure: bool) {
 /// DER holds one) and its unencrypted RSA or EC key.  A PEM slice must
 /// include its terminating NUL, as mbedTLS requires — `include_bytes!` does
 /// not add one.  The certificate or chain goes out in one TLS record, so it
-/// must fit `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN` (4 KB by default).  Call at
-/// startup, before issuing requests; the bytes are used in place, hence the
-/// `'static` bound.  A key that does not match fails the request, not this
-/// call, with [`Error::InvalidParam`].
+/// must fit `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN` (4 KB by default). A key
+/// mismatch fails the request with [`Error::InvalidParam`].
+///
+/// Call from thread context only. The pair updates together, independently
+/// of [`set_tls`]. The immutable `'static` slices remain valid for outstanding
+/// requests after replacement or clearing.
 ///
 /// # Errors
 /// [`Error::InvalidParam`] when either slice is empty (use `None` to clear);
