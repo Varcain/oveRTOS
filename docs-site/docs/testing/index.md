@@ -67,8 +67,22 @@ make test-stub
 
 The Stub layer catches API contracts and pure-logic bugs but cannot exercise RTOS-port code (scheduler, ISR plumbing, HAL paths). For those, the QEMU and Renode layers run the same suite list against real backend implementations.
 
+## FreeRTOS GCC/Posix
+
 `make test-cpp-freertos-posix` runs the C++ mutex suite on the FreeRTOS GCC/Posix pthread port in heap and zero-heap builds.
 `make test-rust-freertos-posix` runs the Rust semaphore suite on the same port in a heap build.
+
+The port can suspend a pthread while it holds a host library lock. Another
+task that tries to print or allocate can then block the scheduler. Keep
+host output and host allocations in one runner task. Have workers, timer
+callbacks and tick hooks publish results for the runner to check and print.
+
+The C++ command also runs the standalone C allocator test
+(`ove_test_freertos_libc_malloc`) under AddressSanitizer without starting
+the scheduler. Use this test for allocator checks. The heap builds use
+`heap_4`, which manages blocks inside a shared pool. Host leak detection
+cannot track individual blocks in that pool. Check FreeRTOS heap statistics
+before and after cleanup to verify reclamation.
 
 ## Coverage
 

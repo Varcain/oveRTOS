@@ -25,9 +25,12 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 static _Thread_local int in_tick;
 #endif
 static atomic_uint notifications, closes, queue_failures, isr_pends, heartbeats, hal_depth;
-static TickType_t notification_tick[5];
 static atomic_uint retry_visit;
-static unsigned notification_visit[5];
+static struct completion {
+	unsigned visit;
+	bool success, daemon, retired, data;
+	atomic_bool ready;
+} completions[5];
 static int failures;
 #ifdef OVE_RUST_SPI_TEST
 static atomic_uint rust_done;
@@ -217,17 +220,20 @@ static void check(int value, const char *message)
 }
 static void completed(int result, void *context)
 {
-	unsigned index = (unsigned)(uintptr_t)context;
+	uintptr_t index = (uintptr_t)context;
 	unsigned count = atomic_fetch_add(&notifications, 1);
-	if (count < 5) {
-		notification_tick[count] = xTaskGetTickCount();
-		notification_visit[count] = atomic_load(&retry_visit);
-	}
-	check(result == OVE_OK, "result reaches final callback");
-	check(!in_tick && xTaskGetCurrentTaskHandle() == xTimerGetTimerDaemonTaskHandle(),
-	      "actual timer-daemon task context");
-	check(atomic_load(&hal_depth) == 0, "native submit/provider frame has retired");
-	check(memcmp(tx, rx[index], sizeof(tx)) == 0, "actual bounded transfer data");
+	if (count >= 5)
+		return;
+	struct completion *c = &completions[count];
+	c->visit = atomic_load(&retry_visit);
+	c->success = result == OVE_OK;
+	c->daemon = !in_tick && xTaskGetCurrentTaskHandle() == xTimerGetTimerDaemonTaskHandle();
+	c->retired = atomic_load(&hal_depth) == 0;
+	c->data = index < 5;
+	for (size_t i = 0; c->data && i < sizeof(tx); ++i)
+		c->data = tx[i] == rx[index][i];
+	/* The runner may wake mid-callback. Publish only the finished slot. */
+	atomic_store(&c->ready, true);
 }
 static void no_operation(void *context, uint32_t value)
 {
@@ -300,11 +306,25 @@ static void run_test(void *argument)
 	check(atomic_load(&closes) == 5, "all pending native handles closed once");
 	check(xPortGetFreeHeapSize() == initial_heap, "actual native heap fully reclaimed");
 	check(atomic_load(&heartbeats) > 1, "retry batches allow unrelated timer progress");
-	for (unsigned i = 0; i < 4; ++i)
-		check(notification_visit[i] == notification_visit[0],
-		      "first retry drains one four-node batch");
-	check(notification_visit[0] > 0 && notification_visit[4] > notification_visit[0],
-	      "fifth node waits for a later real retry visit");
+	unsigned first_visit = 0;
+	for (unsigned i = 0; i < 5; ++i) {
+		const struct completion *c = &completions[i];
+		if (!atomic_load(&c->ready)) {
+			check(false, "completion published before deadline");
+			continue;
+		}
+		check(c->success, "result reaches final callback");
+		check(c->daemon, "actual timer-daemon task context");
+		check(c->retired, "native submit/provider frame has retired");
+		check(c->data, "actual bounded transfer data");
+		if (i == 0)
+			first_visit = c->visit;
+		if (i < 4)
+			check(c->visit == first_visit, "first retry drains one four-node batch");
+		else
+			check(first_visit > 0 && c->visit > first_visit,
+			      "fifth node waits for a later real retry visit");
+	}
 	printf("FreeRTOS SPI retirement: failures=%d callbacks=%u queue_failures=%u retry_visits=%u heap_before=%lu heap_after=%lu\n",
 	       failures, atomic_load(&notifications), atomic_load(&queue_failures),
 	       atomic_load(&retry_visit), (unsigned long)initial_heap,
