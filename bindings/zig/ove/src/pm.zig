@@ -49,6 +49,9 @@ pub const Cfg = struct {
 // ── Lifecycle ───────────────────────────────────────────────────────────
 
 /// Initialise the PM subsystem.
+///
+/// Serialize initialization and teardown. Keep other application threads
+/// and ISRs out of PM during both calls. Never call either from a PM callback.
 pub fn init(cfg: Cfg) Error!void {
     const c_cfg = c.ove_pm_cfg{
         .idle_threshold_ms = cfg.idle_threshold_ms,
@@ -59,6 +62,11 @@ pub fn init(cfg: Cfg) Error!void {
 }
 
 /// Tear down the PM subsystem.
+///
+/// On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
+/// After startup, call from a thread that can block. Teardown joins the
+/// worker, waiting for any sleep interval and callbacks to finish. The join
+/// may consume pending or incoming notifications in the caller's slot 0.
 pub fn deinit() void {
     c.ove_pm_deinit();
 }

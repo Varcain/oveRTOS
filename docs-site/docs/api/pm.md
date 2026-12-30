@@ -71,6 +71,19 @@ Initialise the PM subsystem with `ove_pm_init()`, passing a `struct ove_pm_cfg`:
 | `standby_threshold_ms` | `uint32_t` | Idle ms before IDLE → STANDBY |
 | `deep_sleep_threshold_ms` | `uint32_t` | Idle ms before → DEEP_SLEEP |
 
+## Shutdown and reuse
+
+Serialize `ove_pm_init()` and `ove_pm_deinit()`. Before either call, stop
+application threads and ISRs from entering PM and wait for any existing
+application calls to finish. Never call either function from a PM callback.
+
+On FreeRTOS, shutdown before scheduler startup removes the dormant worker.
+After startup, call `ove_pm_deinit()` from a thread that can block. It waits
+for the worker to finish its current sleep interval and callbacks before
+releasing resources. Keep callback data alive through that wait. The join
+may consume pending or incoming notifications in the caller's slot 0.
+Once teardown returns, the application can initialize PM again.
+
 ## API Reference
 
 | Function | Description |

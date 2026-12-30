@@ -186,6 +186,9 @@ typedef void (*ove_pm_notify_fn)(ove_pm_event_t event, ove_pm_state_t from_state
 /**
  * @brief Initialise the PM subsystem.
  *
+ * Serialize initialization and teardown. Keep other application threads
+ * and ISRs out of PM during both calls. Never call either from a PM callback.
+ *
  * @param[in] cfg  Configuration parameters.  Must not be NULL.
  * @return OVE_OK on success, negative error code on failure.
  */
@@ -193,6 +196,11 @@ OVE_NODISCARD int ove_pm_init(const struct ove_pm_cfg *cfg);
 
 /**
  * @brief Tear down the PM subsystem and release resources.
+ *
+ * On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
+ * After startup, call from a thread that can block. Teardown joins the
+ * worker, waiting for any sleep interval and callbacks to finish. The join
+ * may consume pending or incoming notifications in the caller's slot 0.
  */
 void ove_pm_deinit(void);
 

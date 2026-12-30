@@ -52,6 +52,10 @@ using Stats = ove_pm_stats;
 
 /**
  * @brief Initialise the PM subsystem.
+ *
+ * Serialize initialization and teardown. Keep other application threads
+ * and ISRs out of PM during both calls. Never call either from a PM callback.
+ *
  * @param[in] cfg Configuration parameters.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error
  *         on failure.
@@ -63,6 +67,11 @@ using Stats = ove_pm_stats;
 
 /**
  * @brief Tear down the PM subsystem and release resources.
+ *
+ * On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
+ * After startup, call from a thread that can block. Teardown joins the
+ * worker, waiting for any sleep interval and callbacks to finish. The join
+ * may consume pending or incoming notifications in the caller's slot 0.
  */
 inline void deinit()
 {

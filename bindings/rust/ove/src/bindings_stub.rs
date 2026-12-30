@@ -5076,11 +5076,11 @@ pub type ove_pm_notify_fn = Option<
     ),
 >;
 unsafe extern "C" {
-    #[doc = " @brief Initialise the PM subsystem.\n\n @param[in] cfg  Configuration parameters.  Must not be NULL.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise the PM subsystem.\n\n Serialize initialization and teardown. Keep other application threads\n and ISRs out of PM during both calls. Never call either from a PM callback.\n\n @param[in] cfg  Configuration parameters.  Must not be NULL.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_pm_init(cfg: *const ove_pm_cfg) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Tear down the PM subsystem and release resources."]
+    #[doc = " @brief Tear down the PM subsystem and release resources.\n\n On FreeRTOS, teardown deletes a dormant worker before scheduler startup.\n After startup, call from a thread that can block. Teardown joins the\n worker, waiting for any sleep interval and callbacks to finish. The join\n may consume pending or incoming notifications in the caller's slot 0."]
     pub fn ove_pm_deinit();
 }
 unsafe extern "C" {

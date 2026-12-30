@@ -12,14 +12,12 @@
 
 #include "ove/hal/hal_pm.h"
 #include "ove/log.h"
-#include "ove_backend_common.h"
-#include "ove_freertos_priority.h"
+#include "ove/storage.h"
+#include "ove/thread.h"
 #include "ove_ns_to_ticks.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
-
-#include <stdatomic.h>
 
 /* Residency time per low-power state.  ove_hal_pm_enter_state() blocks
  * the pm idle poller in the chosen state for this long.  vTaskDelay
@@ -112,45 +110,45 @@ void ove_hal_pm_idle_hook(void)
  * default priority, so it runs only when no real work is ready, and above
  * the kernel idle task.
  */
-#define PM_IDLE_STACK_DEPTH (configMINIMAL_STACK_SIZE * 4)
-static StackType_t pm_idle_stack[PM_IDLE_STACK_DEPTH];
-static StaticTask_t pm_idle_tcb;
-static TaskHandle_t pm_idle_handle;
-static atomic_int pm_idle_running;
+OVE_THREAD_DEFINE(pm_idle, configMINIMAL_STACK_SIZE * 4 * sizeof(StackType_t));
+static ove_thread_t pm_idle_handle;
 
 static void pm_idle_entry(void *arg)
 {
 	(void)arg;
-	while (atomic_load_explicit(&pm_idle_running, memory_order_acquire)) {
+	/* The poller can run before its creator receives the handle. */
+	ove_thread_t self = ove_thread_get_self();
+	while (!ove_thread_should_stop(self)) {
 		ove_pm_idle_process();
 		taskYIELD();
 	}
-	vTaskDelete(NULL);
 }
 
 int ove_hal_pm_setup(void)
 {
-	if (atomic_load_explicit(&pm_idle_running, memory_order_acquire))
+	if (pm_idle_handle)
 		return OVE_OK;
 
-	atomic_store_explicit(&pm_idle_running, 1, memory_order_release);
-	pm_idle_handle = xTaskCreateStatic(pm_idle_entry, "ove_pm_idle", PM_IDLE_STACK_DEPTH, NULL,
-					   ove_freertos_priority_value(OVE_PRIO_LOW), pm_idle_stack,
-					   &pm_idle_tcb);
-	if (!pm_idle_handle) {
-		atomic_store_explicit(&pm_idle_running, 0, memory_order_release);
+	int rc = OVE_THREAD_INIT_DEFINED(pm_idle_handle, pm_idle, "ove_pm_idle", pm_idle_entry,
+					 NULL, OVE_PRIO_LOW);
+	if (rc != OVE_OK)
 		OVE_LOG_ERR("pm: failed to spawn idle thread");
-		return OVE_ERR_NO_MEMORY;
-	}
-	return OVE_OK;
+	return rc;
 }
 
 void ove_hal_pm_teardown(void)
 {
-	if (!atomic_load_explicit(&pm_idle_running, memory_order_acquire))
+	/* Returning lets the caller destroy the PM mutex and reuse the storage.
+	 * Check the storage directly even if setup has yet to publish the handle. */
+	if (ove_thread_get_self() == &pm_idle)
+		__builtin_trap();
+	if (!pm_idle_handle)
 		return;
-	atomic_store_explicit(&pm_idle_running, 0, memory_order_release);
-	/* Thread self-deletes on exit; no join API. */
+
+	ove_thread_request_stop(pm_idle_handle);
+	if (ove_thread_deinit(pm_idle_handle) != OVE_OK)
+		__builtin_trap();
+	pm_idle_handle = NULL;
 }
 
 #endif /* CONFIG_OVE_PM */

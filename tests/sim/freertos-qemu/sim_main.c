@@ -39,10 +39,37 @@ static void pre_scheduler_thread(void *arg)
 	pre_scheduler_thread_ran = 1;
 }
 
+static void test_pm_teardown(void)
+{
+	/* With no idle threshold the poller outranks the runner and blocks
+	 * in residency before ove_pm_init returns once scheduling starts. */
+	const struct ove_pm_cfg cfg = {.idle_threshold_ms = 0};
+	int running = xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+	TaskHandle_t caller = xTaskGetCurrentTaskHandle();
+	UBaseType_t before = uxTaskGetNumberOfTasks();
+
+	if (ove_pm_init(&cfg) != OVE_OK || uxTaskGetNumberOfTasks() != before + 1 ||
+	    (ove_pm_get_state() != OVE_PM_STATE_ACTIVE) != running) {
+		printf("PM worker setup failed (running=%d)\n", running);
+		semihosting_exit(1);
+	}
+	ove_pm_deinit();
+	UBaseType_t after = uxTaskGetNumberOfTasks();
+	if (after != before || xTaskGetCurrentTaskHandle() != caller ||
+	    ove_pm_get_state() != OVE_PM_STATE_ACTIVE) {
+		printf("PM teardown failed (running=%d, tasks=%u -> %u)\n", running,
+		       (unsigned)before, (unsigned)after);
+		semihosting_exit(1);
+	}
+}
+
 static void test_runner_task(void *arg)
 {
 	int failures = 0;
 	(void)arg;
+
+	test_pm_teardown();
+	test_pm_teardown();
 
 	/*
 	 * Run all functional tests under QEMU ARM emulation.
@@ -223,6 +250,7 @@ int main(void)
 	_init_tls(__tls_base);
 	_set_tls(__tls_base);
 	test_dormant_teardown(runner);
+	test_pm_teardown();
 	vTaskStartScheduler();
 	return 0;
 }

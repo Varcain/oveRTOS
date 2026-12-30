@@ -106,9 +106,11 @@ set(FREERTOS_KERNEL_SOURCES
     ${FREERTOS_PORT}/port.c
 )
 
-# --- Pure FreeRTOS backend modules (7, direct-linked) ---
+# --- Pure FreeRTOS backend modules (direct-linked) ---
 set(FREERTOS_BACKEND_SOURCES
     ${FREERTOS_BACKEND}/freertos_thread.c
+    ${FREERTOS_BACKEND}/freertos_pm.c
+    ${OVE_SRC}/ove_pm.c
     ${FREERTOS_BACKEND}/freertos_sync.c
     ${OVE_SRC}/ove_sync.c
     ${FREERTOS_BACKEND}/freertos_queue.c

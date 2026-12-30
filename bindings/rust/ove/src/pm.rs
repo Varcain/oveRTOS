@@ -112,6 +112,9 @@ pub struct Stats {
 
 /// Initialise the PM subsystem.
 ///
+/// Serialize initialization and teardown. Keep other application threads
+/// and ISRs out of PM during both calls. Never call either from a PM callback.
+///
 /// # Errors
 /// Returns [`Error::InvalidParam`] if `cfg` values are invalid.
 pub fn init(cfg: &Cfg) -> Result<()> {
@@ -125,6 +128,11 @@ pub fn init(cfg: &Cfg) -> Result<()> {
 }
 
 /// Tear down the PM subsystem and release resources.
+///
+/// On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
+/// After startup, call from a thread that can block. Teardown joins the
+/// worker, waiting for any sleep interval and callbacks to finish. The join
+/// may consume pending or incoming notifications in the caller's slot 0.
 pub fn deinit() {
     unsafe { bindings::ove_pm_deinit() }
 }
@@ -250,8 +258,9 @@ pub fn domain_get_refcount(domain: Domain) -> Result<i32> {
 /// Raw-pointer variant of [`set_policy`].
 ///
 /// # Safety
-/// The callback and `user_data` must remain valid for the lifetime of the
-/// registration. Prefer the safe [`PolicyHandler`]-based [`set_policy`].
+/// Keep the callback and `user_data` valid throughout registration and until
+/// any call the worker selected before replacement or removal has finished.
+/// Prefer the safe [`PolicyHandler`]-based [`set_policy`].
 pub unsafe fn set_policy_raw(
     policy: bindings::ove_pm_policy_fn,
     user_data: *mut core::ffi::c_void,
