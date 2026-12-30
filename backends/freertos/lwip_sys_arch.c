@@ -43,35 +43,71 @@
 #define CONFIG_OVE_NET_LWIP_SYS_THREAD_STACK 8192
 #endif
 
-/* Semaphore pool */
-static struct {
-	StaticSemaphore_t buf;
-	SemaphoreHandle_t handle;
-	int in_use;
-} s_sem_pool[CONFIG_OVE_NET_LWIP_SYS_SEM_POOL];
+/* A reserved slot has no published handle while native creation or
+ * deletion runs outside the task critical section. */
+struct pool_slot {
+	void *handle;
+	int reserved;
+};
 
-/* Mutex pool */
-static struct {
-	StaticSemaphore_t buf;
-	SemaphoreHandle_t handle;
-	int in_use;
-} s_mtx_pool[CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL];
+static int pool_reserve(struct pool_slot *slots, int count)
+{
+	int index = -1;
+	taskENTER_CRITICAL();
+	for (int i = 0; i < count; ++i) {
+		if (!slots[i].reserved) {
+			slots[i].reserved = 1;
+			index = i;
+			break;
+		}
+	}
+	taskEXIT_CRITICAL();
+	return index;
+}
 
-/* Mailbox pool */
+/* A NULL handle releases a failed creation or a completed deletion. */
+static void pool_publish(struct pool_slot *slot, void *handle)
+{
+	taskENTER_CRITICAL();
+	slot->handle = handle;
+	slot->reserved = handle != NULL;
+	taskEXIT_CRITICAL();
+}
+
+static struct pool_slot *pool_detach(struct pool_slot *slots, int count, void *handle)
+{
+	if (!handle)
+		return NULL;
+	struct pool_slot *slot = NULL;
+	taskENTER_CRITICAL();
+	for (int i = 0; i < count; ++i) {
+		if (slots[i].handle == handle) {
+			slot = &slots[i];
+			slot->handle = NULL;
+			break;
+		}
+	}
+	taskEXIT_CRITICAL();
+	return slot;
+}
+
+static struct pool_slot s_sem_slots[CONFIG_OVE_NET_LWIP_SYS_SEM_POOL];
+static StaticSemaphore_t s_sem_pool[CONFIG_OVE_NET_LWIP_SYS_SEM_POOL];
+
+static struct pool_slot s_mtx_slots[CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL];
+static StaticSemaphore_t s_mtx_pool[CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL];
+
+static struct pool_slot s_mbox_slots[CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL];
 static struct {
 	StaticQueue_t buf;
 	uint8_t storage[CONFIG_OVE_NET_LWIP_SYS_MBOX_DEPTH * sizeof(void *)];
-	QueueHandle_t handle;
-	int in_use;
 } s_mbox_pool[CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL];
 
-/* Thread pool */
 #define THREAD_STACK_WORDS (CONFIG_OVE_NET_LWIP_SYS_THREAD_STACK / sizeof(StackType_t))
+static struct pool_slot s_thread_slots[CONFIG_OVE_NET_LWIP_SYS_THREAD_POOL];
 static struct {
 	StaticTask_t tcb;
 	StackType_t stack[THREAD_STACK_WORDS];
-	TaskHandle_t handle;
-	int in_use;
 } s_thread_pool[CONFIG_OVE_NET_LWIP_SYS_THREAD_POOL];
 
 #endif /* CONFIG_OVE_ZERO_HEAP */
@@ -128,34 +164,25 @@ u32_t sys_now(void)
 err_t sys_sem_new(sys_sem_t *sem, u8_t count)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_SEM_POOL; i++) {
-		if (!s_sem_pool[i].in_use) {
-			s_sem_pool[i].handle =
-				xSemaphoreCreateCountingStatic(0xFFFF, count, &s_sem_pool[i].buf);
-			s_sem_pool[i].in_use = 1;
-			*sem = s_sem_pool[i].handle;
-			return ERR_OK;
-		}
-	}
+	int i = pool_reserve(s_sem_slots, CONFIG_OVE_NET_LWIP_SYS_SEM_POOL);
 	*sem = NULL;
-	return ERR_MEM;
+	if (i >= 0) {
+		*sem = xSemaphoreCreateCountingStatic(0xFFFF, count, &s_sem_pool[i]);
+		pool_publish(&s_sem_slots[i], *sem);
+	}
 #else
 	*sem = xSemaphoreCreateCounting(0xFFFF, count);
-	if (*sem == NULL)
-		return ERR_MEM;
-	return ERR_OK;
 #endif
+	return *sem ? ERR_OK : ERR_MEM;
 }
 
 void sys_sem_free(sys_sem_t *sem)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_SEM_POOL; i++) {
-		if (s_sem_pool[i].handle == *sem) {
-			s_sem_pool[i].in_use = 0;
-			s_sem_pool[i].handle = NULL;
-			break;
-		}
+	struct pool_slot *slot = pool_detach(s_sem_slots, CONFIG_OVE_NET_LWIP_SYS_SEM_POOL, *sem);
+	if (slot) {
+		vSemaphoreDelete(*sem);
+		pool_publish(slot, NULL);
 	}
 #else
 	if (*sem)
@@ -193,33 +220,26 @@ void sys_sem_set_invalid(sys_sem_t *sem)
 err_t sys_mutex_new(sys_mutex_t *mutex)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL; i++) {
-		if (!s_mtx_pool[i].in_use) {
-			s_mtx_pool[i].handle = xSemaphoreCreateMutexStatic(&s_mtx_pool[i].buf);
-			s_mtx_pool[i].in_use = 1;
-			*mutex = s_mtx_pool[i].handle;
-			return ERR_OK;
-		}
-	}
+	int i = pool_reserve(s_mtx_slots, CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL);
 	*mutex = NULL;
-	return ERR_MEM;
+	if (i >= 0) {
+		*mutex = xSemaphoreCreateMutexStatic(&s_mtx_pool[i]);
+		pool_publish(&s_mtx_slots[i], *mutex);
+	}
 #else
 	*mutex = xSemaphoreCreateMutex();
-	if (*mutex == NULL)
-		return ERR_MEM;
-	return ERR_OK;
 #endif
+	return *mutex ? ERR_OK : ERR_MEM;
 }
 
 void sys_mutex_free(sys_mutex_t *mutex)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL; i++) {
-		if (s_mtx_pool[i].handle == *mutex) {
-			s_mtx_pool[i].in_use = 0;
-			s_mtx_pool[i].handle = NULL;
-			break;
-		}
+	struct pool_slot *slot =
+		pool_detach(s_mtx_slots, CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL, *mutex);
+	if (slot) {
+		vSemaphoreDelete(*mutex);
+		pool_publish(slot, NULL);
 	}
 #else
 	if (*mutex)
@@ -253,35 +273,27 @@ err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
 	(void)size;
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL; i++) {
-		if (!s_mbox_pool[i].in_use) {
-			s_mbox_pool[i].handle = xQueueCreateStatic(
-				CONFIG_OVE_NET_LWIP_SYS_MBOX_DEPTH, sizeof(void *),
-				s_mbox_pool[i].storage, &s_mbox_pool[i].buf);
-			s_mbox_pool[i].in_use = 1;
-			*mbox = s_mbox_pool[i].handle;
-			return ERR_OK;
-		}
-	}
+	int i = pool_reserve(s_mbox_slots, CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL);
 	*mbox = NULL;
-	return ERR_MEM;
+	if (i >= 0) {
+		*mbox = xQueueCreateStatic(CONFIG_OVE_NET_LWIP_SYS_MBOX_DEPTH, sizeof(void *),
+					   s_mbox_pool[i].storage, &s_mbox_pool[i].buf);
+		pool_publish(&s_mbox_slots[i], *mbox);
+	}
 #else
 	*mbox = xQueueCreate((UBaseType_t)size, sizeof(void *));
-	if (*mbox == NULL)
-		return ERR_MEM;
-	return ERR_OK;
 #endif
+	return *mbox ? ERR_OK : ERR_MEM;
 }
 
 void sys_mbox_free(sys_mbox_t *mbox)
 {
 #ifdef CONFIG_OVE_ZERO_HEAP
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL; i++) {
-		if (s_mbox_pool[i].handle == *mbox) {
-			s_mbox_pool[i].in_use = 0;
-			s_mbox_pool[i].handle = NULL;
-			break;
-		}
+	struct pool_slot *slot =
+		pool_detach(s_mbox_slots, CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL, *mbox);
+	if (slot) {
+		vQueueDelete(*mbox);
+		pool_publish(slot, NULL);
 	}
 #else
 	if (*mbox)
@@ -363,15 +375,12 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg, 
 	const UBaseType_t uprio = (UBaseType_t)prio | portPRIVILEGE_BIT;
 #ifdef CONFIG_OVE_ZERO_HEAP
 	(void)stacksize;
-	for (int i = 0; i < CONFIG_OVE_NET_LWIP_SYS_THREAD_POOL; i++) {
-		if (!s_thread_pool[i].in_use) {
-			s_thread_pool[i].handle =
-				xTaskCreateStatic(thread, name, THREAD_STACK_WORDS, arg, uprio,
-						  s_thread_pool[i].stack, &s_thread_pool[i].tcb);
-			s_thread_pool[i].in_use = 1;
-			task = s_thread_pool[i].handle;
-			break;
-		}
+	int i = pool_reserve(s_thread_slots, CONFIG_OVE_NET_LWIP_SYS_THREAD_POOL);
+	if (i >= 0) {
+		task = xTaskCreateStatic(thread, name, THREAD_STACK_WORDS, arg, uprio,
+					 s_thread_pool[i].stack, &s_thread_pool[i].tcb);
+		/* Successful infrastructure threads keep their slots permanently. */
+		pool_publish(&s_thread_slots[i], task);
 	}
 #else
 	xTaskCreate(thread, name, (configSTACK_DEPTH_TYPE)(stacksize / 4), arg, uprio, &task);

@@ -167,8 +167,117 @@ void vPortFree(void *p)
 	(void)p;
 #endif
 }
+static bool reject_create;
+static void (*on_create)(void), (*on_delete)(void);
+static void preempt(void (**hook)(void))
+{
+	if (*hook) {
+		void (*run)(void) = *hook;
+		*hook = NULL;
+		check(!depth, "native pool operation outside critical section");
+		run();
+	}
+}
+#ifdef CONFIG_OVE_ZERO_HEAP
+static enum kind pool;
+static void *nested_handle;
+static void *pool_new(err_t expected_result)
+{
+	sys_sem_t sem = NULL;
+	sys_mbox_t box = NULL;
+	err_t result;
+	if (pool == QUEUE)
+		result = sys_mbox_new(&box, 1);
+	else if (pool == MUTEX)
+		result = sys_mutex_new(&sem);
+	else
+		result = sys_sem_new(&sem, 0);
+	void *handle = pool == QUEUE ? box : sem;
+	check(result == expected_result && !!handle == (expected_result == ERR_OK),
+	      "pool status and handle agree with available capacity");
+	return handle;
+}
+static void pool_free(void *handle)
+{
+	sys_sem_t sem = handle;
+	if (pool == QUEUE)
+		sys_mbox_free(&handle);
+	else if (pool == MUTEX)
+		sys_mutex_free(&sem);
+	else
+		sys_sem_free(&sem);
+}
+static void nested_create(void)
+{
+	nested_handle = pool_new(ERR_OK);
+}
+static void nested_exhaustion(void)
+{
+	pool_new(ERR_MEM);
+}
+static void pool_cases(enum kind kind)
+{
+	unsigned before = live;
+	pool = kind;
+	on_create = nested_create;
+	void *first = pool_new(ERR_OK);
+	void *second = nested_handle;
+	check(!on_create && first && second && first != second, "distinct live pool objects");
+	if (kind == QUEUE && first && second)
+		check(find(first)->buffer != find(second)->buffer, "distinct mailbox storage");
+	pool_new(ERR_MEM);
+	on_delete = nested_exhaustion;
+	pool_free(first);
+	check(!on_delete, "slot reserved through native deletion");
+	on_delete = NULL;
+	reject_create = true;
+	pool_new(ERR_MEM);
+	reject_create = false;
+	void *replacement = pool_new(ERR_OK);
+	check(replacement && replacement == first, "failed creation returns slot for reuse");
+	pool_free(replacement);
+	pool_free(second);
+	check(live == before && !depth, "balanced pool cleanup");
+}
+static void model_worker(void *arg)
+{
+}
+static sys_thread_t new_worker(void)
+{
+	return sys_thread_new("worker", model_worker, NULL, 512, 1);
+}
+static StaticTask_t *outer_task;
+static StackType_t *outer_stack;
+static struct model_task workers[2];
+TaskHandle_t pool_task(StaticTask_t *task, StackType_t *stack)
+{
+	check(!depth, "native task creation outside critical section");
+	if (reject_create)
+		return NULL;
+	if (outer_task) {
+		check(task != outer_task && stack != outer_stack,
+		      "distinct task and stack storage");
+		return &workers[1];
+	}
+	outer_task = task;
+	outer_stack = stack;
+	check(new_worker() == &workers[1], "nested task creation");
+	return &workers[0];
+}
+static void task_pool_cases(void)
+{
+	reject_create = true;
+	check(!new_worker(), "failed native task creation");
+	reject_create = false;
+	check(new_worker() == &workers[0], "task slot reused after failure");
+	check(!new_worker() && !depth, "successful tasks retain both slots");
+}
+#endif
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *s)
 {
+	preempt(&on_create);
+	if (reject_create)
+		return NULL;
 	s->initialized = true;
 	create(s, MUTEX, 1, 1);
 	if (dns_active && dns_mutex == NULL)
@@ -182,6 +291,9 @@ SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *s)
 SemaphoreHandle_t xSemaphoreCreateCountingStatic(unsigned maximum, unsigned initial,
 						 StaticSemaphore_t *s)
 {
+	preempt(&on_create);
+	if (reject_create)
+		return NULL;
 	s->initialized = true;
 	create(s, COUNTER, initial, maximum);
 	return s;
@@ -194,6 +306,7 @@ SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *s)
 }
 void vSemaphoreDelete(SemaphoreHandle_t s)
 {
+	preempt(&on_delete);
 	retire(s);
 	s->initialized = false;
 }
@@ -293,6 +406,9 @@ BaseType_t xTaskCheckForTimeOut(TimeOut_t *state, TickType_t *remaining)
 QueueHandle_t xQueueCreateStatic(UBaseType_t maximum, UBaseType_t size, uint8_t *buffer,
 				 StaticQueue_t *storage)
 {
+	preempt(&on_create);
+	if (reject_create)
+		return NULL;
 	create(storage, QUEUE, 0, maximum);
 	struct resource *r = find(storage);
 	r->buffer = buffer;
@@ -301,6 +417,7 @@ QueueHandle_t xQueueCreateStatic(UBaseType_t maximum, UBaseType_t size, uint8_t 
 }
 void vQueueDelete(QueueHandle_t q)
 {
+	preempt(&on_delete);
 	retire(q);
 }
 BaseType_t xQueueSend(QueueHandle_t q, const void *data, TickType_t ticks)
@@ -770,6 +887,12 @@ int main(void)
 	check(native_calls == posted && find(lock_tcpip_core)->count == 1, "balanced core lock");
 	vSemaphoreDelete(lock_tcpip_core);
 	check(depth == 0 && live == 2, "only inert DNS static state remains after public cleanup");
+#ifdef CONFIG_OVE_ZERO_HEAP
+	pool_cases(COUNTER);
+	pool_cases(MUTEX);
+	pool_cases(QUEUE);
+	task_pool_cases();
+#endif
 	check(allocated == freed, "every actual common heap allocation is freed");
 #ifdef CONFIG_OVE_ZERO_HEAP
 	check(allocated == 0, "zero-heap provider path allocates nothing");

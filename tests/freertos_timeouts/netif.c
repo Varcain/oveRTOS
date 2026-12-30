@@ -6,6 +6,7 @@
 #include <lwip/dhcp.h>
 #include <lwip/dns.h>
 #include <stdlib.h>
+#include <string.h>
 
 void check_core_locked(void);
 struct netif *netif_default;
@@ -40,6 +41,11 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t size, void 
 TaskHandle_t xTaskCreateStatic(TaskFunction_t fn, const char *name, uint32_t size, void *arg,
 			       UBaseType_t priority, StackType_t *stack, StaticTask_t *task)
 {
+#ifdef CONFIG_OVE_ZERO_HEAP
+	TaskHandle_t pool_task(StaticTask_t *, StackType_t *);
+	if (name && strcmp(name, "worker") == 0)
+		return pool_task(task, stack);
+#endif
 	return ++tasks == 1 ? NULL : xTaskGetCurrentTaskHandle();
 }
 err_t ethernet_input(struct pbuf *p, struct netif *n)
