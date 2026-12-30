@@ -18,6 +18,9 @@
  * A pure @ref ove_i2c client (address 0x38). The Linux personality's evdev class
  * polls @ref ove_ft5336_read from the run-loop tick and turns the result into
  * /dev/input/event0 events. Coordinate orientation matches the LTDC panel.
+ * Serialize all touch calls on the coordinator thread. On FreeRTOS F746,
+ * touch on the default bus borrows I2C3 until deinit. An independent owner
+ * of that index causes initialization to return @c OVE_ERR_BUSY.
  * @{
  */
 
@@ -28,7 +31,7 @@ extern "C" {
 /** @brief Bring up the touch controller (i2c bus + probe). Returns 0, or <0. */
 OVE_NODISCARD int ove_ft5336_init(void);
 
-/** @brief Release the I2C instance acquired by @ref ove_ft5336_init. */
+/** @brief Release the touch driver's use of the bus. Safe to repeat. */
 void ove_ft5336_deinit(void);
 
 /**

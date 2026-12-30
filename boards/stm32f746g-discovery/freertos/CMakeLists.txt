@@ -70,6 +70,11 @@ if(OVE_UART OR OVE_SPI OR OVE_I2C OR OVE_NET OR OVE_ASYNC_NET OR OVE_AUDIO)
     ove_add_board_sources(src/bus_msp_init.c)
 endif()
 
+if(OVE_LINUX AND OVE_LINUX_DEV AND OVE_FT5336)
+    ove_add_compile_definitions(OVE_F746_SHARED_I2C3)
+    ove_add_board_sources(src/f746_i2c3.c)
+endif()
+
 # Linux-personality framebuffer backend (/dev/fb0) over the on-board LTDC panel.
 if(OVE_FB)
     ove_add_board_sources(src/fb_port.c)
