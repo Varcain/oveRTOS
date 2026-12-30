@@ -59,7 +59,14 @@ int ove_stream_init(ove_stream_t *stream, ove_stream_storage_t *storage, void *b
 
 void ove_stream_deinit(ove_stream_t stream)
 {
+#ifdef CONFIG_OBJ_CORE_SEM
+	if (stream != NULL) {
+		k_obj_core_unlink(&stream->data_sem.obj_core);
+		k_obj_core_unlink(&stream->space_sem.obj_core);
+	}
+#else
 	(void)stream;
+#endif
 }
 
 /* ── Operations ─────────────────────────────────────────────────────── */

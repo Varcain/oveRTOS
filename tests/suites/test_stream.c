@@ -22,6 +22,32 @@ OVE_TEST_STACK(s_th_stack, 4096);
 
 /* ── tests ───────────────────────────────────────────────────────────── */
 
+#if defined(CONFIG_OVE_RTOS_ZEPHYR) && defined(CONFIG_OBJ_CORE_SEM)
+static int match_stream_core(struct k_obj_core *core, void *target)
+{
+	return core == target;
+}
+
+static void test_stream_core_reuse(void **state)
+{
+	(void)state;
+	struct k_obj_type *type = k_obj_type_find(K_OBJ_TYPE_SEM_ID);
+	struct k_obj_core *data = &s_strm_storage.data_sem.obj_core;
+	struct k_obj_core *space = &s_strm_storage.space_sem.obj_core;
+	assert_non_null(type);
+
+	for (int i = 0; i < 2; i++) {
+		ove_stream_t s = NULL;
+		OVE_TEST_ASSERT_OK(ove_stream_init(&s, &s_strm_storage, s_strm_buf, 256, 1));
+		assert_int_equal(k_obj_type_walk_locked(type, match_stream_core, data), 1);
+		assert_int_equal(k_obj_type_walk_locked(type, match_stream_core, space), 1);
+		ove_stream_deinit(s);
+		assert_int_equal(k_obj_type_walk_locked(type, match_stream_core, data), 0);
+		assert_int_equal(k_obj_type_walk_locked(type, match_stream_core, space), 0);
+	}
+}
+#endif
+
 static void test_stream_create_destroy(void **state)
 {
 	(void)state;
@@ -806,6 +832,9 @@ static void test_stream_space_available(void **state)
 int test_stream_run(void)
 {
 	const struct CMUnitTest tests[] = {
+#if defined(CONFIG_OVE_RTOS_ZEPHYR) && defined(CONFIG_OBJ_CORE_SEM)
+		cmocka_unit_test(test_stream_core_reuse),
+#endif
 		cmocka_unit_test(test_stream_create_destroy),
 		cmocka_unit_test(test_stream_send_receive),
 		cmocka_unit_test(test_stream_fill_drain),
