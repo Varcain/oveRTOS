@@ -55,7 +55,7 @@ mod imp {
                 return unsafe { malloc(layout.size()) }.cast();
             }
 
-            // Over-allocate because aligned_alloc bypasses the FreeRTOS malloc wrap.
+            // Use the same malloc-backed alignment scheme on all three kernels.
             let Some(total) = layout.size().checked_add(align) else {
                 return core::ptr::null_mut();
             };

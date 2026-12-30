@@ -353,6 +353,9 @@ else()
         "LINKER:--wrap=malloc"
         "LINKER:--wrap=free"
         "LINKER:--wrap=calloc"
-        "LINKER:--wrap=realloc")
+        "LINKER:--wrap=realloc"
+        "LINKER:--wrap=aligned_alloc"
+        "LINKER:--wrap=memalign"
+        "LINKER:--wrap=posix_memalign")
     ove_assert_no_dispatch_overhead(ove_test_renode_stm32f746_freertos BINDING c)
 endif()

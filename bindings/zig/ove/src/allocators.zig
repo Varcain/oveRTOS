@@ -95,20 +95,8 @@ const libc_allocator_impl = struct {
         return .{ .ptr = undefined, .vtable = &vtable };
     }
 
-    // libc malloc returns 8-byte (or stricter) aligned memory.  Callers
-    // requesting stricter alignment, such as kernel stacks on some
-    // Zephyr targets, need extra space for padding. We can't rely
-    // on libc's `aligned_alloc` because the FreeRTOS heap-mode shim
-    // (backends/freertos/freertos_libc_malloc.c) only wraps malloc /
-    // free / calloc / realloc — an `aligned_alloc` call there would
-    // fall through to picolibc's nano-malloc against a zero-sized
-    // `__heap_size` and return NULL.  Universal over-alloc trick:
-    //   pad = align_bytes  (covers worst-case slack)
-    //   header = sizeof(usize)  (stashes the raw malloc pointer)
-    //   total = len + pad + header
-    // align the user pointer above the header; freeFn rewinds via the
-    // stashed pointer.  Cross-RTOS, no toolchain dependency beyond the
-    // bog-standard `malloc` / `free` already wrapped on FreeRTOS.
+    // For stricter alignment, reserve padding and store the original
+    // malloc pointer just before the aligned block for freeFn.
     const max_simple_align = @sizeOf(usize) * 2;
 
     fn allocFn(

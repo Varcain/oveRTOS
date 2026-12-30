@@ -661,17 +661,17 @@ macro(ove_link_firmware)
         ove_zero_heap_assert_no_kernel_alloc(${_OVE_PROJ_NAME}.elf
             RTOS FREERTOS)
     else()
-        # Heap-mode unified-heap policy: wrap libc malloc/free/calloc/
-        # realloc to route through pvPortMalloc / vPortFree via
-        # backends/freertos/freertos_libc_malloc.c's __wrap_* shims.
+        # Route libc allocations through freertos_libc_malloc.c to the kernel heap.
         target_link_options(${_OVE_PROJ_NAME}.elf PRIVATE
             "LINKER:--wrap=malloc"
             "LINKER:--wrap=free"
             "LINKER:--wrap=calloc"
             "LINKER:--wrap=realloc"
+            "LINKER:--wrap=aligned_alloc"
+            "LINKER:--wrap=memalign"
+            "LINKER:--wrap=posix_memalign"
         )
-        # libstdc++'s aligned new uses memalign, which the wrap misses. The
-        # nothrow forms catch bad_alloc thrown through this TU, and ARM EHABI
+        # The nothrow forms catch bad_alloc thrown through this TU, and ARM EHABI
         # cannot unwind a -fno-exceptions frame, so it needs -fexceptions.
         if(CMAKE_CXX_COMPILER_LOADED)
             set(_OVE_CXX_NEW ${OVE_DIR}/backends/freertos/freertos_cxx_new.cpp)

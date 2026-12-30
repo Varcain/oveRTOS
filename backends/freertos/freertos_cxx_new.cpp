@@ -5,11 +5,8 @@
  *
  * This file is part of oveRTOS.
  *
- * FreeRTOS heap builds route malloc and free to the kernel heap but not
- * libc's memalign, which libstdc++'s aligned operator new uses. Aligned new
- * therefore over-allocates through the plain operator new and keeps the
- * original pointer just below the aligned block. NuttX and Zephyr allocate
- * aligned blocks from the same heap as free and need no replacement.
+ * FreeRTOS aligned new over-allocates through plain operator new and
+ * keeps the original pointer just below the aligned block for delete.
  *
  * The other aligned forms (array, nothrow, sized) forward to these two.
  * Both are weak so an application's own replacement still links.

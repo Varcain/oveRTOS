@@ -6,7 +6,7 @@
  * This file is part of oveRTOS.
  *
  * Unified-heap policy for FreeRTOS heap mode: libc malloc / free /
- * calloc / realloc are wrapped via the linker's `--wrap=<sym>`
+ * calloc / realloc and aligned allocations are wrapped via the linker's `--wrap=<sym>`
  * mechanism to route directly through pvPortMalloc / vPortFree.
  * Without this, the binary carries two independent heaps — FreeRTOS
  * heap_4's ucHeap (where every ove_*_create() allocation goes) and
@@ -43,6 +43,7 @@
 
 #if defined(CONFIG_OVE_RTOS_FREERTOS) && !defined(CONFIG_OVE_ZERO_HEAP)
 
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -59,12 +60,91 @@ void *__wrap_malloc(size_t size)
 	return pvPortMalloc(size);
 }
 
+/* The pinned heap_4's BlockLink_t ends in a size word whose high bit
+ * marks a live block. A shifted pointer has a byte offset there instead. */
+struct heap4_link {
+	void *next;
+	size_t size;
+};
+
+_Static_assert(offsetof(struct heap4_link, size) + sizeof(size_t) == sizeof(struct heap4_link),
+	       "heap_4 size must end the block header");
+_Static_assert(sizeof(struct heap4_link) % portBYTE_ALIGNMENT == 0,
+	       "heap_4 alignment must leave no header padding");
+_Static_assert(portBYTE_ALIGNMENT >= sizeof(size_t), "alignment must fit an offset");
+
+static const size_t allocated_bit = SIZE_MAX / 2 + 1;
+
+static size_t preceding_word(const void *ptr)
+{
+	size_t word;
+	memcpy(&word, (const uint8_t *)ptr - sizeof(word), sizeof(word));
+	return word;
+}
+
+static size_t block_offset(const void *ptr)
+{
+	size_t word = preceding_word(ptr);
+	return (word & allocated_bit) ? 0 : word;
+}
+
 void __wrap_free(void *ptr)
 {
-	if (ptr == NULL) {
-		return;
+	if (ptr != NULL) {
+		vPortFree((uint8_t *)ptr - block_offset(ptr));
 	}
-	vPortFree(ptr);
+}
+
+void *__wrap_memalign(size_t alignment, size_t size)
+{
+	if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	if (size == 0) {
+		size = 1;
+	}
+	size_t padding = alignment > portBYTE_ALIGNMENT ? alignment : 0;
+	size_t total;
+	if (padding >= allocated_bit || __builtin_add_overflow(size, padding, &total)) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	uint8_t *base = pvPortMalloc(total);
+	if (base == NULL) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	if (padding == 0) {
+		return base;
+	}
+
+	/* Advance even if already aligned so the offset always fits. */
+	size_t offset = alignment - ((uintptr_t)base & (alignment - 1));
+	uint8_t *ptr = base + offset;
+	memcpy(ptr - sizeof(offset), &offset, sizeof(offset));
+	return ptr;
+}
+
+void *__wrap_aligned_alloc(size_t alignment, size_t size)
+{
+	/* Match picolibc's support for sizes that are not alignment multiples. */
+	return __wrap_memalign(alignment, size);
+}
+
+int __wrap_posix_memalign(void **out, size_t alignment, size_t size)
+{
+	if (alignment % sizeof(void *) != 0) {
+		return EINVAL;
+	}
+	int saved_errno = errno;
+	void *ptr = __wrap_memalign(alignment, size);
+	int result = ptr == NULL ? errno : 0;
+	errno = saved_errno;
+	if (ptr != NULL) {
+		*out = ptr;
+	}
+	return result;
 }
 
 void *__wrap_calloc(size_t nmemb, size_t size)
@@ -80,39 +160,26 @@ void *__wrap_calloc(size_t nmemb, size_t size)
 	return p;
 }
 
-/* heap_4's block size includes the aligned BlockLink_t header.
- * Its top bit marks the block as allocated. */
-static size_t heap4_usable_size(const void *ptr)
-{
-	struct heap4_link {
-		void *next;
-		size_t size;
-	};
-	const size_t header_size = (sizeof(struct heap4_link) + portBYTE_ALIGNMENT - 1) &
-				   ~(size_t)portBYTE_ALIGNMENT_MASK;
-	const struct heap4_link *link = (const void *)((const uint8_t *)ptr - header_size);
-	const size_t allocated_bit = (size_t)1 << (sizeof(size_t) * 8 - 1);
-
-	configASSERT((link->size & allocated_bit) != 0);
-	return (link->size & ~allocated_bit) - header_size;
-}
-
 void *__wrap_realloc(void *ptr, size_t size)
 {
 	if (ptr == NULL) {
 		return pvPortMalloc(size);
 	}
 	if (size == 0) {
-		vPortFree(ptr);
+		__wrap_free(ptr);
 		return NULL;
 	}
 	void *new_ptr = pvPortMalloc(size);
 	if (new_ptr == NULL) {
 		return NULL;
 	}
-	const size_t old_usable = heap4_usable_size(ptr);
+	size_t offset = block_offset(ptr);
+	uint8_t *base = (uint8_t *)ptr - offset;
+	size_t block_size = preceding_word(base);
+	configASSERT((block_size & allocated_bit) != 0);
+	size_t old_usable = (block_size & ~allocated_bit) - sizeof(struct heap4_link) - offset;
 	memcpy(new_ptr, ptr, old_usable < size ? old_usable : size);
-	vPortFree(ptr);
+	vPortFree(base);
 	return new_ptr;
 }
 

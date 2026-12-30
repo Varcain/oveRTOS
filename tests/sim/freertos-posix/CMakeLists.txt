@@ -74,7 +74,8 @@ if(NOT OVE_ZERO_HEAP)
     target_include_directories(ove_test_freertos_libc_malloc PRIVATE
         $<TARGET_PROPERTY:ove_freertos_posix,INCLUDE_DIRECTORIES>)
     target_compile_options(ove_test_freertos_libc_malloc PRIVATE -fsanitize=address -fno-omit-frame-pointer)
-    target_link_options(ove_test_freertos_libc_malloc PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+    target_link_options(ove_test_freertos_libc_malloc PRIVATE -fsanitize=address -fno-omit-frame-pointer
+        LINKER:--wrap=aligned_alloc,--wrap=memalign,--wrap=posix_memalign)
 
     # Link libstdc++ statically and wrap malloc as the firmware does.
     add_executable(ove_test_freertos_cxx_new cxx_new_test.cpp
@@ -83,7 +84,8 @@ if(NOT OVE_ZERO_HEAP)
     target_include_directories(ove_test_freertos_cxx_new PRIVATE
         $<TARGET_PROPERTY:ove_freertos_posix,INCLUDE_DIRECTORIES>)
     target_link_options(ove_test_freertos_cxx_new PRIVATE -static-libstdc++
-        LINKER:--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc)
+        LINKER:--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc
+        LINKER:--wrap=aligned_alloc,--wrap=memalign,--wrap=posix_memalign)
 endif()
 
 set(OVE_DIR "${OVE_ROOT}")
