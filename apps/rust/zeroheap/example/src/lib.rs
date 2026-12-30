@@ -200,6 +200,11 @@ fn app_main() {
     }
     log::info!("LVGL widgets created");
 
+    if UI_TIMER.start().is_err() {
+        log::error!("Failed to start UI timer");
+        return;
+    }
+
     GFX_THREAD.init(ove::thread!(
         "graphics",
         graphics_entry,
@@ -218,11 +223,6 @@ fn app_main() {
         Priority::Normal,
         4096
     ));
-
-    if UI_TIMER.start().is_err() {
-        log::error!("Failed to start UI timer");
-        return;
-    }
 
     log::info!("Rust example (zero-heap mode): ready");
 

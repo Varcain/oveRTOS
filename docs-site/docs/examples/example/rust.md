@@ -2,19 +2,27 @@
 
 Source: `apps/rust/heap/example/src/lib.rs` (also `apps/rust/zeroheap/example/src/lib.rs`) | **Browser demos:** FreeRTOS ([heap](demo:freertos/example_rust_heap){:target="_blank"}, [zero-heap](demo:freertos/example_rust_zh){:target="_blank"}) · NuttX ([heap](demo:nuttx/example_rust_heap){:target="_blank"}, [zero-heap](demo:nuttx/example_rust_zh){:target="_blank"}) · Zephyr ([heap](demo:zephyr/example_rust_heap){:target="_blank"}, [zero-heap](demo:zephyr/example_rust_zh){:target="_blank"})
 
-The Rust example demonstrates the `ove` crate with `no_std` support, `Arc`-shared kernel objects across threads, atomic counters, narrow `Result`-based error handling, `core::time::Duration`-typed timeouts, and compile-time RTOS detection. Heap mode and zero-heap mode share the same wrapper types — only the construction step differs.
+Both `no_std` examples initialize LVGL, create the widgets under the LVGL lock,
+then start the UI timer. If LVGL initialization or timer startup fails,
+`app_main` returns before spawning the graphics, producer or consumer thread.
 
-## Heap mode — `Arc`, `Thread::builder`, narrow errors
+These workers don't poll for stop requests. Dropping a local `JoinHandle`
+requests a stop and can block waiting for the worker to exit. The heap example
+detaches all three workers before calling `ove::run()`. The zero-heap example
+keeps their handles in static cells.
 
-In heap mode each kernel object is allocated via `Type::new()` and wrapped in `Arc<T>` for sharing across threads. Threads spawn via `Thread::builder()` and take a `FnOnce` closure that captures `Arc::clone`s by `move`. `#[ove::main]` is the proc-macro that emits the C-ABI `ove_main` entry symbol — the user-facing function stays plain Rust.
+## Heap mode — channel endpoints and closures
+
+The producer and consumer each take ownership of one channel endpoint.
+The consumer also captures a clone of the shared counter. This excerpt
+omits the graphics worker and UI helper definitions.
 
 ```rust
 #![cfg_attr(not(feature = "std"), no_std)]
 
 use core::sync::atomic::{AtomicU32, Ordering};
-use core::time::Duration;
 use ove::heap::Arc;
-use ove::{InitCell, Priority, Queue, Thread, Timer};
+use ove::{channel, lvgl, InitCell, Priority, Thread, Timer};
 
 // Pull in the libc-malloc-backed `#[global_allocator]` for bare-metal
 // builds. On host (`feature = "std"`) it's a no-op.
@@ -28,10 +36,7 @@ fn app_main() {
     ove::log::try_init();
     log::info!("Rust example (heap mode): init");
 
-    // Heap-allocate the queue; Arc::clone hands each thread its own
-    // refcount. The kernel handle inside Queue<u32, 8> drops when the
-    // last Arc does.
-    let queue: Arc<Queue<u32, 8>> = Arc::new(Queue::new().expect("queue"));
+    let (tx, rx) = channel::channel::<u32, 8>().expect("channel create");
     let last_value: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
     UI_TIMER.init(Timer::new(ui_timer_cb, 200, false).expect("timer"));
@@ -46,8 +51,7 @@ fn app_main() {
         return;
     }
 
-    let q = Arc::clone(&queue);
-    let _producer = Thread::builder()
+    let producer = Thread::builder()
         .name(c"producer")
         .priority(Priority::Normal)
         .stack_size(4096)
@@ -55,68 +59,80 @@ fn app_main() {
             let mut count: u32 = 0;
             loop {
                 count += 1;
-                // try_send_for narrow error set: Timeout | QueueFull only.
-                match q.try_send_for(&count, Duration::from_millis(1000)) {
+                match tx.try_send(count) {
                     Ok(()) => {}
-                    Err(ove::Error::Timeout) => log::warn!("send timeout"),
-                    Err(ove::Error::QueueFull) => {
-                        log::warn!("queue full, dropped {count}")
+                    Err(channel::TrySendError::Full(item)) => {
+                        log::warn!("Queue full, dropped {item}")
                     }
-                    Err(_) => unreachable!(), // narrow set
+                    Err(channel::TrySendError::Disconnected(_)) => break,
+                    Err(channel::TrySendError::Backend(_, error)) => {
+                        log::error!("Send failed: {error}");
+                        break;
+                    }
                 }
                 Thread::sleep_ms(500);
             }
         })
         .expect("producer spawn");
 
-    let q = Arc::clone(&queue);
     let lv = Arc::clone(&last_value);
-    let _consumer = Thread::builder()
+    let consumer = Thread::builder()
         .name(c"consumer")
         .priority(Priority::Normal)
         .stack_size(4096)
         .spawn(move |_stop| loop {
-            // Forever recv() is infallible — returns T directly.
-            if let Ok(v) = q.recv() {
-                lv.store(v, Ordering::Relaxed);
-                LAST_VALUE.store(v, Ordering::Relaxed);
-                if v % 5 == 0 {
-                    log::info!("Consumer: count = {v}");
+            match rx.recv() {
+                Ok(v) => {
+                    lv.store(v, Ordering::Relaxed);
+                    LAST_VALUE.store(v, Ordering::Relaxed);
+                }
+                Err(channel::RecvError::Disconnected) => break,
+                Err(channel::RecvError::Backend(error)) => {
+                    log::error!("Receive failed: {error}");
+                    break;
                 }
             }
         })
         .expect("consumer spawn");
 
-    // Start the graphics worker and detach all three workers.
+    producer.detach();
+    consumer.detach();
+    core::mem::forget(last_value); // Keep the original Arc for the app lifetime.
     ove::run();
 }
 ```
 
 ### What changes between heap and zero-heap
 
-Same wrapper types, same method calls. Construction differs:
+The examples use different communication primitives. The channel tracks
+endpoint disconnection. The static queue uses a timed send and a blocking
+`recv()` that returns a `Result`.
 
 | | Heap mode | Zero-heap mode |
 |---|---|---|
-| Queue | `Queue::<u32, 8>::new()` | `ove::queue!(u32, 8)` (expands to `Queue::from_static(&mut S, ...)`) |
-| Mutex | `Mutex::new(state)` | `ove::mutex!(state)` |
-| Thread | `Thread::builder().spawn(closure)` | same, plus optional `ove::thread!(name, fn, prio, stack)` for the bare-fn case |
-| Sharing | `Arc<T>` clones | `ove::shared!(NAME: T)` → `InitCell<T>` static |
-| Global allocator | `use ove_allocator as _;` (libc-malloc shim) | none — `alloc` not linked |
+| Communication | `channel::channel::<u32, 8>()` | `ove::queue!(u32, 8)` claims `QueueStorage` through `Queue::create` |
+| Thread | `Thread::builder().spawn(closure)` | `ove::thread!(name, fn, prio, stack)` |
+| Sharing | Move endpoints and clone `Arc<T>` | `ove::shared!(NAME: T)` → static `InitCell<T>` |
+| Global allocator | `use ove_allocator as _;` (libc-malloc shim) | none |
 
-The zero-heap variant of this app lives at `apps/rust/zeroheap/example/src/lib.rs`. It uses `ove::shared!` cells instead of `Arc`, and `ove::queue!` / `ove::thread!` instead of `Type::new()`:
+This zero-heap excerpt shows the producer. The full example stores the
+graphics and consumer handles the same way.
 
 ```rust
 #![cfg_attr(not(feature = "std"), no_std)]
-use ove::{Priority, Queue, Thread};
+use ove::{lvgl, InitCell, JoinHandle, Priority, Queue, Thread, Timer};
 
-ove::shared!(QUEUE: Queue<u32, 8>);     // static QUEUE: InitCell<Queue<u32,8>>
+ove::shared!(QUEUE: Queue<u32, 8>);
+ove::shared!(UI_TIMER: Timer);
+static PROD_THREAD: InitCell<JoinHandle<()>> = InitCell::new();
 
 fn producer_entry() {
     let mut count: u32 = 0;
     loop {
         count += 1;
-        let _ = QUEUE.try_send_for(&count, core::time::Duration::from_millis(1000));
+        if let Err(error) = QUEUE.try_send_for(&count, core::time::Duration::from_millis(1000)) {
+            log::warn!("Dropped {count}: {error}");
+        }
         Thread::sleep_ms(500);
     }
 }
@@ -124,8 +140,20 @@ fn producer_entry() {
 #[ove::main]
 fn app_main() {
     ove::log::try_init();
-    QUEUE.init(ove::queue!(u32, 8));    // → Queue::from_static(&mut S, ...)
-    let _ = ove::thread!("producer", producer_entry, Priority::Normal, 4096);
+    QUEUE.init(ove::queue!(u32, 8));
+    UI_TIMER.init(ove::timer!(ui_timer_cb, 200, false));
+    if lvgl::init().is_err() {
+        return;
+    }
+    {
+        let _g = lvgl::lock();
+        create_ui();
+    }
+    if UI_TIMER.start().is_err() {
+        return;
+    }
+
+    PROD_THREAD.init(ove::thread!("producer", producer_entry, Priority::Normal, 4096));
     ove::run();
 }
 ```
@@ -196,9 +224,9 @@ handle.request_stop();
 
 | Rust API | C Equivalent | Purpose |
 |----------|-------------|---------|
-| `Queue::<T, N>::new()` | `ove_queue_create` | Typed fixed-size queue (heap) |
-| `ove::queue!(T, N)` | `ove_queue_init` + storage | Same, zero-heap-friendly macro |
-| `Arc<Queue<...>>` | manual refcount | Shared kernel object across threads |
+| `channel::channel::<T, N>()` | No direct equivalent | Bounded channel with owned endpoints |
+| `ove::queue!(T, N)` | `ove_queue_init` + storage | Typed fixed-size queue with static storage |
+| `Arc<AtomicU32>` | manual refcount | Shared counter |
 | `Thread::builder()` | `ove_thread_create` | Closure-capturing spawn with stop-token |
 | `Timer::new(cb, ms, oneshot)` | `ove_timer_create` | Periodic callback timer |
 | `InitCell<T>` | static initialization | OnceCell-style global cell |
