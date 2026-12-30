@@ -85,15 +85,18 @@ void vTaskSuspend(TaskHandle_t task)
 	(void)task;
 }
 
+static unsigned int task_depth;
+static UBaseType_t task_priority;
+
 /* Fail task creation so failed start() returns immediately without spinning. */
 BaseType_t xTaskCreate(void (*fn)(void *), const char *name, unsigned int depth, void *param,
 		       UBaseType_t prio, TaskHandle_t *handle)
 {
 	(void)fn;
 	(void)name;
-	(void)depth;
+	task_depth = depth;
 	(void)param;
-	(void)prio;
+	task_priority = prio;
 	if (handle)
 		*handle = NULL;
 	return pdFALSE;
@@ -104,9 +107,9 @@ TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, uint32_t de
 {
 	(void)fn;
 	(void)name;
-	(void)depth;
+	task_depth = depth;
 	(void)param;
-	(void)prio;
+	task_priority = prio;
 	(void)stack;
 	(void)tcb;
 	return NULL;
@@ -258,8 +261,35 @@ static void test_freertos_setup_failures(void)
 	ove_audio_graph_deinit(&b);
 }
 
+static void check_worker(unsigned int priority, unsigned int bytes, unsigned int depth)
+{
+	struct ove_audio_graph g;
+	struct ove_audio_device_cfg cfg = base_cfg;
+	cfg.thread_priority = priority;
+	cfg.thread_stack_size = bytes;
+	CHECK(ove_audio_graph_init(&g, 128) == OVE_OK);
+	CHECK(ove_audio_device_sink(&g, &cfg, "sink") == 0);
+	task_depth = task_priority = 0;
+	CHECK(i2s_sink_start(&g_sink_ctx) == OVE_ERR_NO_MEMORY);
+	CHECK(task_priority == (portPRIVILEGE_BIT | (priority ? priority : 25u)));
+	CHECK(task_depth == depth);
+	ove_audio_graph_deinit(&g);
+}
+
 int main(void)
 {
+	test_invalid_worker();
+#ifdef CONFIG_OVE_ZERO_HEAP
+	check_invalid_worker(0, sizeof(g_sink_ctx.task_stack) + 1);
+#endif
+	CHECK(stub_i2s_open_calls == 0 && stub_codec_calls == 0);
+#ifdef CONFIG_OVE_ZERO_HEAP
+	check_worker(31, sizeof(g_sink_ctx.task_stack), DEFAULT_AUDIO_STACK);
+#else
+	check_worker(31, 4097, 1025);
+	check_worker(1, 1, configMINIMAL_STACK_SIZE);
+#endif
+	check_worker(0, 0, DEFAULT_AUDIO_STACK);
 	test_freertos_setup_failures();
 	run_common_admission_tests();
 	return failures != 0;

@@ -52,9 +52,10 @@ struct ove_audio_device_cfg {
 	enum ove_audio_transport transport; /**< @brief Hardware transport selection. */
 	struct ove_audio_fmt fmt;	    /**< @brief Desired audio stream format. */
 	unsigned int num_buffers;	    /**< @brief DMA buffer count; 0 = backend default. */
-	unsigned int thread_priority; /**< @brief Driver thread priority; 0 = backend default. */
 	unsigned int
-		thread_stack_size; /**< @brief Driver thread stack size in bytes; 0 = backend default. */
+		thread_priority; /**< @brief Native I2S sink priority on the oveRTOS scale (1 to 31), or 0 for default. */
+	unsigned int
+		thread_stack_size; /**< @brief Native I2S sink minimum stack allocation in bytes, or 0 for default. */
 
 	union {
 		/** @brief Parameters specific to I2S / TDM transport. */
@@ -89,7 +90,7 @@ struct ove_audio_device_cfg {
  * precedence; hardware-specific configuration errors may be reported
  * after admission.  Keep the graph at a fixed address and serialize its
  * control calls from registration through deinit.  Stopping retains
- * ownership.
+ * ownership.  Native I2S sources ignore both worker settings.
  *
  * @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] cfg   Device configuration describing the transport and format.
@@ -119,6 +120,10 @@ OVE_NODISCARD int ove_audio_device_source(struct ove_audio_graph *g,
  * errors may be reported after admission.  Keep the graph at a fixed
  * address and serialize its control calls from registration through
  * deinit.  Stopping retains ownership.
+ *
+ * Before checking device ownership, native I2S sinks reject invalid
+ * priorities and stack requests beyond fixed capacity or native
+ * limits.  Dynamic stacks may round up for alignment.
  *
  * @param[in] g     Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] cfg   Device configuration describing the transport and format.

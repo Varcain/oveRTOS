@@ -139,7 +139,6 @@ struct zephyr_i2s_sink_ctx {
 	struct ove_audio_graph *graph;
 	unsigned int frames_per_period;
 	unsigned int initial_blocks;
-	unsigned int thread_priority;
 };
 
 /* Forward declaration for thread function */
@@ -475,9 +474,6 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 	memset(ctx, 0, sizeof(*ctx));
 	ctx->fmt = cfg->fmt;
 	g_input_device = cfg->i2s.input_device;
-
-	k_thread_priority_set(zephyr_audio_thread,
-			      cfg->thread_priority ? cfg->thread_priority : DEFAULT_AUDIO_PRIORITY);
 	return idx;
 }
 
@@ -488,7 +484,8 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		return OVE_ERR_INVALID_PARAM;
 	if (cfg->transport != OVE_AUDIO_TRANSPORT_I2S)
 		return OVE_ERR_NOT_SUPPORTED;
-	if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES)
+	if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES ||
+	    cfg->thread_priority > OVE_PRIO_MAX || cfg->thread_stack_size > DEFAULT_AUDIO_STACK)
 		return OVE_ERR_INVALID_PARAM;
 
 	int rc = ove_audio_owner_claim(g, OVE_AUDIO_NODE_SINK);
@@ -519,7 +516,10 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	if (ctx->initial_blocks > CONFIG_I2S_STM32_SAI_BLOCK_COUNT)
 		ctx->initial_blocks = CONFIG_I2S_STM32_SAI_BLOCK_COUNT;
 #endif
-	ctx->thread_priority = cfg->thread_priority ? cfg->thread_priority : DEFAULT_AUDIO_PRIORITY;
+	k_thread_priority_set(zephyr_audio_thread,
+			      cfg->thread_priority
+				      ? ove_zephyr_map_priority((ove_prio_t)cfg->thread_priority)
+				      : DEFAULT_AUDIO_PRIORITY);
 	return idx;
 }
 

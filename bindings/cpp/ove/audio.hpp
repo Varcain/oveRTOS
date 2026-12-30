@@ -221,6 +221,7 @@ class Graph
 	/// hardware-specific configuration errors may be reported after
 	/// admission.  Keep the graph address fixed and serialize control calls
 	/// from registration through deinit.  Stopping retains ownership.
+	/// Native I2S sources ignore both worker settings.
 	/// @return On success, the assigned node index.
 	[[nodiscard]] Result<int> device_source(const struct ove_audio_device_cfg *cfg,
 						const char *name) noexcept
@@ -242,6 +243,10 @@ class Graph
 	/// hardware-specific configuration errors may be reported after
 	/// admission.  Keep the graph address fixed and serialize control calls
 	/// from registration through deinit.  Stopping retains ownership.
+	/// Native I2S sinks use `thread_priority` on the oveRTOS scale (1 to 31)
+	/// and `thread_stack_size` as a minimum allocation in bytes. Zero selects
+	/// the backend default for each. Invalid priorities and stack requests
+	/// beyond fixed capacity or native limits fail before ownership checks.
 	/// @return On success, the assigned node index.
 	[[nodiscard]] Result<int> device_sink(const struct ove_audio_device_cfg *cfg,
 					      const char *name) noexcept

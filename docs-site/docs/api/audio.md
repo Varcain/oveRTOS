@@ -226,6 +226,22 @@ from registration through deinit. Stopping retains ownership for restart.
 Deinitializing the graph releases the device (on Zephyr, reuse keeps the
 initial hardware sample rate).
 
+Only the native I2S sink configures the worker. The source ignores both
+worker settings in either order. Set `thread_priority` to an oveRTOS priority
+from 1 to 31 (highest) and `thread_stack_size` to the minimum allocation in
+bytes. Zero selects the backend default for each. Invalid priorities and
+stack requests beyond fixed capacity or native limits return
+`OVE_ERR_INVALID_PARAM` before the ownership check.
+
+- FreeRTOS defaults to priority 25 and 32 times `configMINIMAL_STACK_SIZE`
+  in stack words. Zero-heap uses that fixed capacity. Heap builds round up
+  to whole words and enforce the port minimum.
+- NuttX defaults to priority 24 and rounds up to eight bytes with a minimum
+  of 4096 bytes or the pthread minimum, whichever is larger.
+- Zephyr defaults to priority 20 and uses a fixed 4096-byte stack.
+
+The allocated size includes space the runtime uses for thread state.
+
 On FreeRTOS, I2S sink registration returns any error reported by the board's
 codec setup. You can retry on the same graph without registering an existing
 source again. On STM32F746G-Discovery, setup shares I2C3 with FT5336 touch

@@ -18,6 +18,7 @@
 #include "ove/i2s.h"
 #endif
 
+#include <limits.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -29,7 +30,7 @@
 
 typedef enum { BUFFER_FIRST_HALF = 0, BUFFER_SECOND_HALF = 1 } buffer_phase_t;
 
-#define DEFAULT_AUDIO_PRIORITY ove_freertos_priority_value(OVE_PRIO_ABOVE(OVE_PRIO_REALTIME, 1))
+#define DEFAULT_AUDIO_PRIORITY OVE_PRIO_ABOVE(OVE_PRIO_REALTIME, 1)
 #define DEFAULT_AUDIO_STACK (configMINIMAL_STACK_SIZE * 32)
 
 /*
@@ -56,8 +57,10 @@ struct i2s_sink_ctx {
 	struct ove_audio_fmt fmt;
 	struct ove_audio_graph *graph;
 	unsigned int frames_per_period;
-	unsigned int thread_priority;
-	unsigned int thread_stack_depth;
+	UBaseType_t thread_priority;
+#ifndef CONFIG_OVE_ZERO_HEAP
+	configSTACK_DEPTH_TYPE thread_stack_depth;
+#endif
 	TaskHandle_t task_handle; /* what the RX ISR notifies; NULL when stopped */
 	TaskHandle_t task;	  /* the engine task, until stop deletes it */
 	volatile int stop_req;
@@ -385,6 +388,23 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		/* The DMA buffers below hold board.yaml's buffer_samples frames. */
 		if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES)
 			return OVE_ERR_INVALID_PARAM;
+		if (cfg->thread_priority > OVE_PRIO_MAX)
+			return OVE_ERR_INVALID_PARAM;
+#ifdef CONFIG_OVE_ZERO_HEAP
+		if (cfg->thread_stack_size > sizeof(g_sink_ctx.task_stack))
+			return OVE_ERR_INVALID_PARAM;
+#else
+		size_t depth = DEFAULT_AUDIO_STACK;
+		if (cfg->thread_stack_size) {
+			/* Round up to words without overflowing the byte count. */
+			depth = 1u + (cfg->thread_stack_size - 1u) / sizeof(StackType_t);
+			if (depth < configMINIMAL_STACK_SIZE)
+				depth = configMINIMAL_STACK_SIZE;
+		}
+		if (depth > UINT_MAX / sizeof(StackType_t) ||
+		    (configSTACK_DEPTH_TYPE)depth != depth)
+			return OVE_ERR_INVALID_PARAM;
+#endif
 		int rc = ove_audio_owner_claim(g, OVE_AUDIO_NODE_SINK);
 		if (rc != OVE_OK)
 			return rc;
@@ -393,15 +413,12 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		ctx->fmt = cfg->fmt;
 		ctx->graph = g;
 		ctx->frames_per_period = g->frames_per_period;
-		ctx->thread_priority = cfg->thread_priority ? cfg->thread_priority
-							    : DEFAULT_AUDIO_PRIORITY;
-		ctx->thread_stack_depth = DEFAULT_AUDIO_STACK;
-		/* Convert the API's byte size to FreeRTOS stack words. */
-		if (cfg->thread_stack_size) {
-			ctx->thread_stack_depth = cfg->thread_stack_size / sizeof(StackType_t);
-			if (ctx->thread_stack_depth < configMINIMAL_STACK_SIZE)
-				ctx->thread_stack_depth = configMINIMAL_STACK_SIZE;
-		}
+		ctx->thread_priority = ove_freertos_map_priority(
+			cfg->thread_priority ? (ove_prio_t)cfg->thread_priority
+					     : DEFAULT_AUDIO_PRIORITY);
+#ifndef CONFIG_OVE_ZERO_HEAP
+		ctx->thread_stack_depth = (configSTACK_DEPTH_TYPE)depth;
+#endif
 
 		/* TX slot mapping: WM8994 DAC1 is on AIF1 Timeslot 0, which
 		 * in the 4-slot 64-bit frame corresponds to slot 0 (L) and

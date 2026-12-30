@@ -9,6 +9,7 @@
 #ifndef TEST_AUDIO_ADMISSION_COMMON_H
 #define TEST_AUDIO_ADMISSION_COMMON_H
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +21,26 @@ static const struct ove_audio_device_cfg base_cfg = {
 	.transport = OVE_AUDIO_TRANSPORT_I2S,
 	.fmt = {.sample_rate = 16000, .channels = 1, .sample_fmt = OVE_AUDIO_FMT_S16},
 };
+
+static void check_invalid_worker(unsigned int priority, unsigned int bytes)
+{
+	struct ove_audio_graph g;
+	struct ove_audio_device_cfg cfg = base_cfg;
+	cfg.thread_priority = priority;
+	cfg.thread_stack_size = bytes;
+	CHECK(ove_audio_graph_init(&g, 128) == OVE_OK);
+	CHECK(ove_audio_device_sink(&g, &cfg, "sink") == OVE_ERR_INVALID_PARAM);
+	CHECK(g.node_count == 0 && ove_audio_owner == NULL && ove_audio_directions == 0);
+	CHECK(driver_sink_graph() == NULL);
+	ove_audio_graph_deinit(&g);
+}
+
+static void test_invalid_worker(void)
+{
+	check_invalid_worker(32, 0);
+	check_invalid_worker(UINT_MAX, 0);
+	check_invalid_worker(0, UINT_MAX);
+}
 
 static void fill_graph(struct ove_audio_graph *g)
 {
@@ -101,9 +122,12 @@ static void test_order(audio_factory_fn first, audio_factory_fn second)
 	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
 	CHECK(ove_audio_graph_init(&b, 128) == OVE_OK);
 
-	CHECK(first(&a, &base_cfg, "one") == 0);
+	struct ove_audio_device_cfg src = base_cfg;
+	src.thread_priority = UINT_MAX;
+	src.thread_stack_size = UINT_MAX;
+	CHECK(first(&a, src_idx == 0 ? &src : &base_cfg, "one") == 0);
 	CHECK(second(&b, &other, "other") == OVE_ERR_BUSY);
-	CHECK(second(&a, &base_cfg, "two") == 1);
+	CHECK(second(&a, src_idx == 1 ? &src : &base_cfg, "two") == 1);
 	CHECK(first(&a, &other, "dup") == OVE_ERR_BUSY);
 	CHECK(second(&a, &other, "dup") == OVE_ERR_BUSY);
 	CHECK(first(&b, &other, "other") == OVE_ERR_BUSY);

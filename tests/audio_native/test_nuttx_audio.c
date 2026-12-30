@@ -76,14 +76,31 @@ static void test_nuttx_defaults(void)
 	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
 	CHECK(ove_audio_device_sink(&a, &cfg, "sink") == 0);
 	CHECK(g_sink_ctx.num_buffers == MAX_NUM_BUFFERS);
+	CHECK(g_sink_ctx.thread_priority == 200 && g_sink_ctx.thread_stack_size == 4096);
 	CHECK(g_sink_ctx.record_fd == -1 && g_sink_ctx.play_fd == -1);
 	CHECK(g_sink_ctx.audio_mq == (mqd_t)-1);
 	ove_audio_graph_deinit(&a);
 	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
 }
 
+static void check_worker(unsigned int priority, unsigned int native)
+{
+	struct ove_audio_graph g;
+	struct ove_audio_device_cfg cfg = base_cfg;
+	cfg.thread_priority = priority;
+	cfg.thread_stack_size = 4097;
+	CHECK(ove_audio_graph_init(&g, 128) == OVE_OK);
+	CHECK(ove_audio_device_sink(&g, &cfg, "sink") == 0);
+	CHECK(g_sink_ctx.thread_priority == native);
+	CHECK(g_sink_ctx.thread_stack_size == 4104);
+	ove_audio_graph_deinit(&g);
+}
+
 int main(void)
 {
+	test_invalid_worker();
+	check_worker(1, 52);
+	check_worker(31, 240);
 	test_nuttx_defaults();
 	run_common_admission_tests();
 	return failures != 0;

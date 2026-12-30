@@ -121,6 +121,7 @@ pub const Graph = struct {
     /// precedence; hardware-specific configuration errors may be reported
     /// after admission. Keep the graph address fixed and serialize control
     /// calls from registration through deinit. Stopping retains ownership.
+    /// Native I2S sources ignore both worker settings.
     pub fn deviceSource(
         self: *Graph,
         cfg: *const c.struct_ove_audio_device_cfg,
@@ -140,6 +141,10 @@ pub const Graph = struct {
     /// precedence; hardware-specific configuration errors may be reported
     /// after admission. Keep the graph address fixed and serialize control
     /// calls from registration through deinit. Stopping retains ownership.
+    /// Native I2S sinks use `thread_priority` on the oveRTOS scale (1 to 31)
+    /// and `thread_stack_size` as a minimum allocation in bytes. Zero selects
+    /// the backend default for each. Invalid priorities and stack requests
+    /// beyond fixed capacity or native limits fail before ownership checks.
     pub fn deviceSink(
         self: *Graph,
         cfg: *const c.struct_ove_audio_device_cfg,

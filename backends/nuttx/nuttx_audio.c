@@ -12,6 +12,10 @@
 #include "ove_nuttx_priority.h"
 
 #include <nuttx/config.h>
+#ifdef CONFIG_TLS_ALIGNED
+#include <nuttx/tls.h>
+#endif
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -694,6 +698,28 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
+	/* ARM rounds the stack top down to eight bytes. Reserve room for
+	 * the guard that pthread_create adds before the aligned TLS cap. */
+	unsigned int stack = cfg->thread_stack_size;
+	if (stack < DEFAULT_AUDIO_STACK)
+		stack = DEFAULT_AUDIO_STACK;
+#ifdef CONFIG_PTHREAD_STACK_MIN
+	if (stack < CONFIG_PTHREAD_STACK_MIN)
+		stack = CONFIG_PTHREAD_STACK_MIN;
+#endif
+	unsigned int limit = INT_MAX;
+#ifdef CONFIG_TLS_ALIGNED
+	if (TLS_MAXSTACK < limit)
+		limit = TLS_MAXSTACK;
+#endif
+#if defined(CONFIG_PTHREAD_GUARDSIZE_DEFAULT) && CONFIG_PTHREAD_GUARDSIZE_DEFAULT > 0
+	if (limit < CONFIG_PTHREAD_GUARDSIZE_DEFAULT)
+		return OVE_ERR_INVALID_PARAM;
+	limit -= CONFIG_PTHREAD_GUARDSIZE_DEFAULT;
+#endif
+	if (cfg->thread_priority > OVE_PRIO_MAX || stack > (limit & ~7u))
+		return OVE_ERR_INVALID_PARAM;
+
 	struct nuttx_sink_ctx *ctx = &g_sink_ctx;
 	int idx = ove_audio_owner_add(g, &nuttx_sink_ops, ctx, name, name_len, OVE_AUDIO_NODE_SINK);
 	if (idx < 0) {
@@ -708,9 +734,10 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	if (ctx->num_buffers > MAX_NUM_BUFFERS) {
 		ctx->num_buffers = MAX_NUM_BUFFERS;
 	}
-	ctx->thread_priority = cfg->thread_priority ? cfg->thread_priority : DEFAULT_AUDIO_PRIORITY;
-	ctx->thread_stack_size = cfg->thread_stack_size ? cfg->thread_stack_size
-							: DEFAULT_AUDIO_STACK;
+	ctx->thread_priority = cfg->thread_priority
+				       ? ove_nuttx_map_priority((ove_prio_t)cfg->thread_priority)
+				       : DEFAULT_AUDIO_PRIORITY;
+	ctx->thread_stack_size = (stack + 7u) & ~7u;
 	ctx->record_fd = -1;
 	ctx->play_fd = -1;
 	ctx->audio_mq = (mqd_t)-1;

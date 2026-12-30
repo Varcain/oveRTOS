@@ -190,7 +190,7 @@ static void test_zephyr_init_and_rate_mismatch(void)
 	stub_i2s_configure_rc = 0;
 	CHECK(ove_audio_device_source(&a, &cfg16, "src") == 0);
 	CHECK(g_i2s_rate == 16000 && g_input_device == 1);
-	int prio_calls_after_src = stub_prio_set_calls;
+	CHECK(stub_prio_set_calls == 0);
 
 	/* Rate mismatch on second claim rolls back only the sink bit. */
 	CHECK(ove_audio_device_sink(&a, &cfg48, "sink") == OVE_ERR_INVALID_PARAM);
@@ -200,17 +200,27 @@ static void test_zephyr_init_and_rate_mismatch(void)
 	CHECK(ove_audio_device_sink(&b, &cfg16, "other") == OVE_ERR_BUSY);
 	CHECK(ove_audio_device_sink(&b, &cfg48, "other") == OVE_ERR_BUSY);
 
+	cfg16.thread_priority = 31;
+	cfg16.thread_stack_size = DEFAULT_AUDIO_STACK;
+	inject_add_fail = 1;
+	CHECK(ove_audio_device_sink(&a, &cfg16, "sink") == OVE_ERR_IO);
+	CHECK(stub_prio_set_calls == 0);
+
 	/* Retrying sink at matching rate succeeds. */
 	CHECK(ove_audio_device_sink(&a, &cfg16, "sink") == 1);
 	CHECK(g_zephyr_sink_ctx.graph == &a);
+	CHECK(stub_prio_set_calls == 1 && zephyr_audio_thread->prio == 0);
 	ove_audio_graph_deinit(&a);
 	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
 
 	/* After full destroy, wrong rate fails and releases; same rate succeeds. */
 	CHECK(ove_audio_device_source(&b, &cfg48, "wrong") == OVE_ERR_INVALID_PARAM);
 	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
-	CHECK(g_input_device == 1 && stub_prio_set_calls == prio_calls_after_src);
-	CHECK(ove_audio_device_source(&b, &cfg16, "ok") == 0);
+	CHECK(g_input_device == 1 && stub_prio_set_calls == 1);
+	CHECK(ove_audio_device_sink(&b, &base_cfg, "sink") == 0);
+	CHECK(stub_prio_set_calls == 2 && zephyr_audio_thread->prio == 11);
+	CHECK(ove_audio_device_source(&b, &cfg16, "ok") == 1);
+	CHECK(stub_prio_set_calls == 2 && zephyr_audio_thread->prio == 11);
 	ove_audio_graph_deinit(&b);
 
 	/* Source insertion failure leaves input selector and priority untouched. */
@@ -226,6 +236,10 @@ static void test_zephyr_init_and_rate_mismatch(void)
 
 int main(void)
 {
+	stub_i2s_configure_rc = -EIO;
+	test_invalid_worker();
+	check_invalid_worker(0, DEFAULT_AUDIO_STACK + 1);
+	stub_i2s_configure_rc = 0;
 	test_zephyr_init_and_rate_mismatch();
 	run_common_admission_tests();
 	return failures != 0;

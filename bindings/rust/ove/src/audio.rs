@@ -412,6 +412,8 @@ impl Graph {
     /// configuration errors may be reported after admission.  Stopping retains
     /// ownership until the graph is dropped.
     ///
+    /// Native I2S sources ignore both worker settings.
+    ///
     /// Registration requires a pinned graph.
     /// ```compile_fail
     /// fn register(graph: &mut ove::audio::Graph) {
@@ -462,6 +464,11 @@ impl Graph {
     /// non-idle state, and graph capacity take precedence; hardware-specific
     /// configuration errors may be reported after admission.  Stopping retains
     /// ownership until the graph is dropped.
+    ///
+    /// Native I2S sinks use `thread_priority` on the oveRTOS scale (1 to 31)
+    /// and `thread_stack_size` as a minimum allocation in bytes. Zero selects
+    /// the backend default for each. Invalid priorities and stack requests
+    /// beyond fixed capacity or native limits fail before ownership checks.
     ///
     /// Registration requires a pinned graph.
     /// ```compile_fail

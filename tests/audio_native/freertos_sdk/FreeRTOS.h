@@ -23,7 +23,9 @@ typedef struct {
 #define configMAX_PRIORITIES 32u
 #define configMINIMAL_STACK_SIZE 128u
 #define tskIDLE_PRIORITY 0u
-#define portUSING_MPU_WRAPPERS 0
+#define configSTACK_DEPTH_TYPE uint32_t
+#define portUSING_MPU_WRAPPERS 1
+#define portPRIVILEGE_BIT 0x80000000u
 #define pdFALSE ((BaseType_t)0)
 #define pdTRUE ((BaseType_t)1)
 #define pdPASS ((BaseType_t)1)
