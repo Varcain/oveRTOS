@@ -88,6 +88,8 @@ struct nuttx_sink_ctx {
 	mqd_t audio_mq;
 	pthread_t audio_tid;
 	bool thread_started;
+	bool rec_reserved;
+	bool play_reserved;
 	bool rec_mq_registered;
 	bool play_mq_registered;
 	volatile bool running; /* cleared by stop: no buffer is queued again */
@@ -486,13 +488,19 @@ static void nuttx_sink_release(struct nuttx_sink_ctx *sc)
 	}
 
 	if (sc->record_fd >= 0) {
-		ioctl(sc->record_fd, AUDIOIOC_RELEASE, 0);
+		if (sc->rec_reserved) {
+			ioctl(sc->record_fd, AUDIOIOC_RELEASE, 0);
+			sc->rec_reserved = false;
+		}
 		close(sc->record_fd);
 		sc->record_fd = -1;
 	}
 
 	if (sc->play_fd >= 0) {
-		ioctl(sc->play_fd, AUDIOIOC_RELEASE, 0);
+		if (sc->play_reserved) {
+			ioctl(sc->play_fd, AUDIOIOC_RELEASE, 0);
+			sc->play_reserved = false;
+		}
 		close(sc->play_fd);
 		sc->play_fd = -1;
 	}
@@ -500,11 +508,16 @@ static void nuttx_sink_release(struct nuttx_sink_ctx *sc)
 
 static int nuttx_sink_start(void *ctx)
 {
+#ifdef CONFIG_AUDIO_MULTI_SESSION
+	/* Multi-session drivers require session pointers throughout the stream. */
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
 	struct nuttx_sink_ctx *sc = (struct nuttx_sink_ctx *)ctx;
 	struct audio_caps_desc_s cap_desc;
 	struct mq_attr mq_attr_s;
 	pthread_attr_t attr;
-	struct sched_param param;
+	struct sched_param param = {0};
+	int error = OVE_ERR_IO;
 	int ret;
 
 	/* Open record device */
@@ -518,13 +531,17 @@ static int nuttx_sink_start(void *ctx)
 
 	sc->play_fd = open(AUDIO_PLAY_PATH, O_WRONLY);
 	if (sc->play_fd < 0) {
-		close(sc->record_fd);
-		sc->record_fd = -1;
-		return OVE_ERR_NOT_SUPPORTED;
+		error = OVE_ERR_NOT_SUPPORTED;
+		goto fail;
 	}
 
-	ioctl(sc->record_fd, AUDIOIOC_RESERVE, 0);
-	ioctl(sc->play_fd, AUDIOIOC_RESERVE, 0);
+	/* Single-session RELEASE can tear down another caller's reservation. */
+	if (ioctl(sc->record_fd, AUDIOIOC_RESERVE, 0) < 0)
+		goto fail;
+	sc->rec_reserved = true;
+	if (ioctl(sc->play_fd, AUDIOIOC_RESERVE, 0) < 0)
+		goto fail;
+	sc->play_reserved = true;
 
 	/* Configure recording */
 
@@ -535,10 +552,8 @@ static int nuttx_sink_start(void *ctx)
 	cap_desc.caps.ac_controls.hw[0] = (uint16_t)sc->fmt.sample_rate;
 	cap_desc.caps.ac_controls.b[2] = (uint8_t)(BYTES_PER_SAMPLE * 8);
 
-	ret = ioctl(sc->record_fd, AUDIOIOC_CONFIGURE, (unsigned long)&cap_desc);
-	if (ret < 0) {
-		printf("NuttX: failed to configure audio input: %d\n", errno);
-	}
+	if (ioctl(sc->record_fd, AUDIOIOC_CONFIGURE, (unsigned long)&cap_desc) < 0)
+		goto fail;
 
 	/* Configure playback */
 
@@ -549,10 +564,8 @@ static int nuttx_sink_start(void *ctx)
 	cap_desc.caps.ac_controls.hw[0] = (uint16_t)sc->fmt.sample_rate;
 	cap_desc.caps.ac_controls.b[2] = (uint8_t)(BYTES_PER_SAMPLE * 8);
 
-	ret = ioctl(sc->play_fd, AUDIOIOC_CONFIGURE, (unsigned long)&cap_desc);
-	if (ret < 0) {
-		printf("NuttX: failed to configure audio output: %d\n", errno);
-	}
+	if (ioctl(sc->play_fd, AUDIOIOC_CONFIGURE, (unsigned long)&cap_desc) < 0)
+		goto fail;
 
 	/* Create message queue */
 
@@ -564,25 +577,31 @@ static int nuttx_sink_start(void *ctx)
 	mq_attr_s.mq_curmsgs = 0;
 	mq_attr_s.mq_flags = 0;
 
-	sc->audio_mq = mq_open(AUDIO_MQ_NAME, O_RDWR | O_CREAT, 0644, &mq_attr_s);
+	sc->audio_mq = mq_open(AUDIO_MQ_NAME, O_RDWR | O_CREAT | O_EXCL, 0644, &mq_attr_s);
 	if (sc->audio_mq == (mqd_t)-1) {
-		nuttx_sink_release(sc);
-		return OVE_ERR_NOT_SUPPORTED;
+		error = OVE_ERR_NOT_SUPPORTED;
+		goto fail;
 	}
 
-	sc->rec_mq_registered =
-		ioctl(sc->record_fd, AUDIOIOC_REGISTERMQ, (unsigned long)sc->audio_mq) >= 0;
-	sc->play_mq_registered =
-		ioctl(sc->play_fd, AUDIOIOC_REGISTERMQ, (unsigned long)sc->audio_mq) >= 0;
+	if (ioctl(sc->record_fd, AUDIOIOC_REGISTERMQ, (unsigned long)sc->audio_mq) < 0)
+		goto fail;
+	sc->rec_mq_registered = true;
+	if (ioctl(sc->play_fd, AUDIOIOC_REGISTERMQ, (unsigned long)sc->audio_mq) < 0)
+		goto fail;
+	sc->play_mq_registered = true;
 
 	/* Spawn audio pthread */
 
-	pthread_attr_init(&attr);
-	pthread_attr_setstacksize(&attr, sc->thread_stack_size);
+	if (pthread_attr_init(&attr) != 0)
+		goto fail;
 	param.sched_priority = (int)sc->thread_priority;
-	pthread_attr_setschedparam(&attr, &param);
-	pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
-	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
+	if (pthread_attr_setstacksize(&attr, sc->thread_stack_size) != 0 ||
+	    pthread_attr_setschedparam(&attr, &param) != 0 ||
+	    pthread_attr_setschedpolicy(&attr, SCHED_FIFO) != 0 ||
+	    pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) != 0) {
+		pthread_attr_destroy(&attr);
+		goto fail;
+	}
 
 	sc->running = true;
 	ret = pthread_create(&sc->audio_tid, &attr, audio_thread_fn, sc);
@@ -590,13 +609,17 @@ static int nuttx_sink_start(void *ctx)
 
 	if (ret != 0) {
 		sc->running = false;
-		nuttx_sink_release(sc);
-		return OVE_ERR_NO_MEMORY;
+		error = OVE_ERR_NO_MEMORY;
+		goto fail;
 	}
 	sc->thread_started = true;
 
 	pthread_setname_np(sc->audio_tid, CONFIG_OVE_APP_NAME "_audio");
 	return OVE_OK;
+
+fail:
+	nuttx_sink_release(sc);
+	return error;
 }
 
 /* Has the audio pthread stop the devices, collect the buffers they hand
