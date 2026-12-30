@@ -135,7 +135,9 @@ class Response
  *
  * Serialize requests on each client and finish them before destruction.
  * With `CONFIG_OVE_ZERO_HEAP` the handle points into the wrapper's inline
- * storage, so the client cannot move.
+ * storage, so the client cannot move. This includes the response buffer
+ * and, with `CONFIG_OVE_NET_TLS`, the TLS session. Prefer a static client
+ * on small stacks.
  *
  * @note Non-copyable.  Move-only when heap allocation is enabled.
  */

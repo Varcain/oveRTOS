@@ -3796,7 +3796,7 @@ const _: () = {
         [core::mem::offset_of!(ove_http_response_t, headers_len) - 32usize];
 };
 unsafe extern "C" {
-    #[doc = " @brief Initialise an HTTP client from caller-supplied storage.\n\n Keep the storage at a fixed address and exclusive to this client until\n deinitialisation. Serialize requests and cleanup on each client.\n\n @param[out] client  Handle written on success.\n @param[in]  storage Caller-allocated storage.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise an HTTP client from caller-supplied storage.\n\n Keep the storage at a fixed address and exclusive to this client until\n deinitialisation. Serialize requests and cleanup on each client.\n In zero-heap builds the storage includes the response buffer and, with\n @c CONFIG_OVE_NET_TLS, the TLS session. Use static storage on small stacks.\n\n @param[out] client  Handle written on success.\n @param[in]  storage Caller-allocated storage.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_http_client_init(
         client: *mut ove_http_client_t,
         storage: *mut ove_http_client_storage_t,

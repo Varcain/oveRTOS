@@ -84,8 +84,9 @@ pub struct Header<'a> {
 
 /// Storage for one client at a time. Empty in heap mode.
 ///
-/// Use [`Client::create`] with local storage or [`crate::http_client!`]
-/// for an implicit static slot in zero-heap mode.
+/// Zero-heap storage includes the response buffer and, with
+/// `CONFIG_OVE_NET_TLS`, the TLS session. On small stacks prefer the
+/// static slot in [`crate::http_client!`] to local storage with [`Client::create`].
 pub struct ClientStorage {
     #[cfg(zero_heap)]
     raw: UnsafeCell<bindings::ove_http_client_storage_t>,

@@ -245,11 +245,13 @@ fn testUdp() void {
 
 // -- 5. HTTP client ---------------------------------------------------------
 
+var http_client: ove.net_http.Client = undefined;
+
 fn testHttp() void {
     std.log.info("=== HTTP Client ===", .{});
 
     testCase("http_client_init");
-    var client: ove.net_http.Client = undefined;
+    const client = &http_client;
     client.init() catch |e| {
         failCase("http_client_init", errCode(e));
         return;

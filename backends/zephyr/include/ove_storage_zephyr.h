@@ -291,6 +291,9 @@ struct ove_http_client {
 	int use_tls;
 #ifdef CONFIG_OVE_ZERO_HEAP
 	char _resp_buf[CONFIG_OVE_NET_HTTP_MAX_RESPONSE];
+#ifdef CONFIG_OVE_NET_TLS
+	ove_tls_storage_t tls_storage;
+#endif
 #endif
 };
 

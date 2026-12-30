@@ -92,7 +92,9 @@ pub const Response = struct {
 /// defer resp.destroy();
 /// ```
 ///
-/// Zero-heap mode (two-phase init):
+/// A zero-heap client embeds the response buffer and, with
+/// `CONFIG_OVE_NET_TLS`, the TLS session. On small stacks declare
+/// `http` at file scope and initialise it in the worker.
 ///
 /// ```zig
 /// var http: ove.net_http.Client = undefined;
@@ -187,7 +189,7 @@ const ZeroHeapClient = struct {
     tracker: pin.Tracker,
 
     pub fn init(self: *Client) Error!void {
-        self.storage = std.mem.zeroes(c.ove_http_client_storage_t);
+        // The native initializer clears the entire storage in place.
         self.handle = null;
         self.tracker = .{};
         try err.fromCode(c.ove_http_client_init(&self.handle, &self.storage));

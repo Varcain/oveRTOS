@@ -403,13 +403,18 @@ request on the same client or deinitialising it. Even a failed request can
 overwrite the previous bytes. In heap builds, each response owns its
 buffers and can outlive the client.
 
+In zero-heap builds each client reserves `CONFIG_OVE_NET_HTTP_MAX_RESPONSE`
+bytes plus TLS session storage when `CONFIG_OVE_NET_TLS` is enabled, even
+for plain HTTP. Use static storage on small stacks. Budget stack space
+for the handshake itself and measure peak usage with your target configuration.
+
 Call `ove_http_response_free` after each successful request, before reusing
 the response variable.
 
 <!-- ove:body -->
 ```c
 ove_http_client_t client;
-ove_http_client_storage_t storage;
+static ove_http_client_storage_t storage;
 if (ove_http_client_init(&client, &storage) != OVE_OK)
     return;
 
@@ -686,7 +691,7 @@ When `CONFIG_OVE_ZERO_HEAP` is enabled, the entire networking stack operates wit
 
 - **lwIP** (FreeRTOS): Uses static memory pools for PCBs, packet buffers, and ARP entries
 - **mbedTLS**: Uses `MBEDTLS_MEMORY_BUFFER_ALLOC_C` with a static buffer (`CONFIG_OVE_NET_TLS_HEAP_SIZE`)
-- **HTTP client**: Response buffer embedded in the client storage struct
+- **HTTP client**: Embedded response buffer and, with `CONFIG_OVE_NET_TLS`, TLS session storage
 - **MQTT client**: Socket storage, and with `CONFIG_OVE_NET_TLS` the TLS session's mbedTLS contexts (~2.1 KB on a Cortex-M7), embedded in the client struct
 - **All sockets**: Use `_init()`/`_deinit()` with caller-supplied `ove_*_storage_t`
 

@@ -75,6 +75,8 @@ typedef struct {
  *
  * Keep the storage at a fixed address and exclusive to this client until
  * deinitialisation. Serialize requests and cleanup on each client.
+ * In zero-heap builds the storage includes the response buffer and, with
+ * @c CONFIG_OVE_NET_TLS, the TLS session. Use static storage on small stacks.
  *
  * @param[out] client  Handle written on success.
  * @param[in]  storage Caller-allocated storage.

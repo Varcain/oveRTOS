@@ -258,7 +258,12 @@ int ove_http_request_ex(ove_http_client_t client, ove_http_method_t method, cons
 
 		/* TLS handshake if HTTPS */
 #ifdef CONFIG_OVE_NET_TLS
-	ove_tls_storage_t tls_storage;
+#ifdef CONFIG_OVE_ZERO_HEAP
+	ove_tls_storage_t *tls_storage = &c->tls_storage;
+#else
+	ove_tls_storage_t local_tls;
+	ove_tls_storage_t *tls_storage = &local_tls;
+#endif
 	ove_tls_t tls = NULL;
 	if (use_tls) {
 		/* Secure by default: refuse HTTPS unless the caller installed a
@@ -268,7 +273,7 @@ int ove_http_request_ex(ove_http_client_t client, ove_http_method_t method, cons
 			ret = OVE_ERR_INVALID_PARAM;
 			goto cleanup_sock;
 		}
-		ret = ove_tls_init(&tls, &tls_storage);
+		ret = ove_tls_init(&tls, tls_storage);
 		if (ret != OVE_OK)
 			goto cleanup_sock;
 		ove_tls_config_t tls_cfg = {
