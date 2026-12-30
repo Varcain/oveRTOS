@@ -39,6 +39,17 @@ static int observe_write(void)
 	return 1;
 }
 
+static int observe_wait(pthread_cond_t *cond, pthread_mutex_t *mutex);
+static pthread_cond_t *notified;
+
+static int observe_broadcast(pthread_cond_t *cond)
+{
+	notified = cond;
+	return 0;
+}
+
+#define pthread_cond_wait observe_wait
+#define pthread_cond_broadcast observe_broadcast
 #define free(p) observe_free(p)
 #define pthread_join observe_join
 #define write(fd, ptr, len) observe_write()
@@ -53,13 +64,96 @@ static int observe_write(void)
 		}                                               \
 	} while (0)
 
+static int waits, release_during_wait, reuse, failed;
+
+static void empty_entry(void *arg)
+{
+	(void)arg;
+}
+
+static void finish_worker(void)
+{
+	thread_wrapper(target);
+	tls_current = NULL;
+}
+
+/* Simulate a spurious wake, then run the worker and optionally the owner
+ * before the scheduler reacquires the registry lock. */
+static int observe_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
+{
+	if (mutex != &thread_list_lock || ++waits > 2) {
+		fprintf(stderr, "unexpected scheduler wait\n");
+		exit(1);
+	}
+	if (waits == 1)
+		return 0;
+
+	pthread_mutex_unlock(mutex);
+	finish_worker();
+	CHECK(notified == cond);
+	if (release_during_wait) {
+#ifndef CONFIG_OVE_ZERO_HEAP
+		CHECK(ove_thread_destroy(target) == OVE_OK);
+		CHECK(handle_frees == 1);
+#else
+		CHECK(ove_thread_deinit(target) == OVE_OK);
+#endif
+		CHECK(!first_thread);
+		if (reuse) {
+			*target = (struct ove_thread){
+				.generation = 2, .started = 1, .state = OVE_THREAD_STATE_RUNNING};
+			_register_thread(target);
+		}
+	}
+	pthread_mutex_lock(mutex);
+	return 0;
+}
+
+static int scheduler(const char *scenario)
+{
+	struct ove_thread t = {.generation = 1,
+			       .started = 1,
+			       .entry = empty_entry,
+			       .state = OVE_THREAD_STATE_READY};
+	target = &t;
+	_register_thread(target);
+	int destructor = !strcmp(scenario, "destructor");
+	int finished = destructor || !strcmp(scenario, "finished");
+	reuse = !strcmp(scenario, "reuse");
+	release_during_wait = reuse || !strcmp(scenario, "release");
+	if (destructor) {
+		/* A pthread key destructor still runs with the worker's TLS. */
+		thread_wrapper(target);
+		CHECK(ove_thread_get_self() == target);
+		ove_thread_sleep_ms(1);
+		CHECK(ove_thread_get_state(target) == OVE_THREAD_STATE_TERMINATED);
+		CHECK(ove_thread_deinit(target) == OVE_ERR_WOULD_BLOCK);
+		tls_current = NULL;
+	} else if (finished) {
+		finish_worker();
+	}
+	ove_thread_start_scheduler();
+	CHECK(waits == (finished ? 0 : 2));
+	if (release_during_wait) {
+		CHECK(first_thread == (reuse ? target : NULL));
+		if (reuse)
+			CHECK(t.generation == 2 && t.state == OVE_THREAD_STATE_RUNNING);
+	} else {
+		CHECK(!joins && first_thread == target && t.state == OVE_THREAD_STATE_TERMINATED);
+		CHECK(ove_thread_deinit(target) == OVE_OK);
+	}
+	CHECK(joins == 1 && closes == 2);
+	return failed;
+}
+
 int main(int argc, char **argv)
 {
 	int (*release)(ove_thread_t) = ove_thread_deinit;
 	int heap = 0;
-	int failed = 0;
 	if (argc != 2)
 		return 2;
+	if (!strncmp(argv[1], "scheduler_", 10))
+		return scheduler(argv[1] + 10);
 #ifndef CONFIG_OVE_ZERO_HEAP
 	if (!strcmp(argv[1], "destroy")) {
 		release = ove_thread_destroy;

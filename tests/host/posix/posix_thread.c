@@ -64,7 +64,11 @@ static void publish_state(struct ove_thread *t, int state)
 
 static void set_state(struct ove_thread *t, int state)
 {
-	ove_trace_emit_state((uintptr_t)t, __atomic_load_n(&t->state, __ATOMIC_RELAXED), state);
+	/* pthread key destructors can still call blocking APIs after entry completion. */
+	int previous = __atomic_load_n(&t->state, __ATOMIC_RELAXED);
+	if (previous == OVE_THREAD_STATE_TERMINATED)
+		return;
+	ove_trace_emit_state((uintptr_t)t, previous, state);
 	publish_state(t, state);
 }
 
@@ -138,35 +142,41 @@ static void _snapshot_final_stack_headroom(struct ove_thread *t)
  * ove_thread_list(). */
 struct ove_thread *ove_backend_thread_registry_head;
 static pthread_mutex_t thread_list_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t first_finished = PTHREAD_COND_INITIALIZER;
 
 void ove_backend_thread_registry_lock(void)
 {
-	pthread_mutex_lock(&thread_list_lock);
+	if (pthread_mutex_lock(&thread_list_lock) != 0)
+		__builtin_trap();
 }
 
 void ove_backend_thread_registry_unlock(void)
 {
-	pthread_mutex_unlock(&thread_list_lock);
+	if (pthread_mutex_unlock(&thread_list_lock) != 0)
+		__builtin_trap();
 }
 
 /* first_thread is kept under the same lock: threads create and destroy
  * other threads concurrently. */
 static void _register_thread(struct ove_thread *t)
 {
-	pthread_mutex_lock(&thread_list_lock);
+	ove_backend_thread_registry_lock();
 	ove_thread_registry_add(t);
 	if (first_thread == NULL)
 		first_thread = t;
-	pthread_mutex_unlock(&thread_list_lock);
+	ove_backend_thread_registry_unlock();
 }
 
 static void _unregister_thread(struct ove_thread *t)
 {
-	pthread_mutex_lock(&thread_list_lock);
+	ove_backend_thread_registry_lock();
 	ove_thread_registry_remove(t);
-	if (first_thread == t)
+	if (first_thread == t) {
 		first_thread = NULL;
-	pthread_mutex_unlock(&thread_list_lock);
+		if (pthread_cond_broadcast(&first_finished) != 0)
+			__builtin_trap();
+	}
+	ove_backend_thread_registry_unlock();
 }
 
 enum { IDLE, REQUESTED, PARKED, WAKING, CLOSED };
@@ -248,14 +258,9 @@ static int cancel_suspend(struct ove_thread *t, int next)
 	return OVE_OK;
 }
 
-static void *thread_wrapper(void *arg)
+static void finish_thread(void *arg)
 {
 	struct ove_thread *t = arg;
-	__atomic_store_n(&tls_current, t, __ATOMIC_RELEASE);
-	set_state(t, OVE_THREAD_STATE_RUNNING);
-	/* SIGUSR1 may already have arrived before TLS was published. */
-	park_if_requested(t);
-	t->entry(t->arg);
 	__atomic_store_n(&t->suspend_state, CLOSED, __ATOMIC_RELEASE);
 	/* A foreign thread cannot scan a live pthread stack without racing its
 	 * ordinary stack writes. Capture the final high-water mark on the owner,
@@ -265,6 +270,25 @@ static void *thread_wrapper(void *arg)
 			     OVE_THREAD_STATE_TERMINATED);
 	_snapshot_final_stack_headroom(t);
 	publish_state(t, OVE_THREAD_STATE_TERMINATED);
+	/* Serialize notification with the scheduler's check and wait. A worker
+	 * that finishes before registration already has the terminal state. */
+	ove_backend_thread_registry_lock();
+	if (first_thread == t && pthread_cond_broadcast(&first_finished) != 0)
+		__builtin_trap();
+	ove_backend_thread_registry_unlock();
+}
+
+static void *thread_wrapper(void *arg)
+{
+	struct ove_thread *t = arg;
+	__atomic_store_n(&tls_current, t, __ATOMIC_RELEASE);
+	set_state(t, OVE_THREAD_STATE_RUNNING);
+	/* Also publish completion when the entry calls pthread_exit. */
+	pthread_cleanup_push(finish_thread, t);
+	/* SIGUSR1 may already have arrived before TLS was published. */
+	park_if_requested(t);
+	t->entry(t->arg);
+	pthread_cleanup_pop(1);
 	return NULL;
 }
 
@@ -536,25 +560,32 @@ static void sigint_handler(int sig)
 	_exit(0);
 }
 
+static void unlock_registry(void *unused)
+{
+	(void)unused;
+	ove_backend_thread_registry_unlock();
+}
+
 void ove_thread_start_scheduler(void)
 {
-	/* Allow Ctrl-C to terminate the process cleanly.  Without this,
-	 * SIGINT interrupts pthread_join but the spawned threads keep the
-	 * process alive because they are blocked in sleep/recv loops.
-	 * signal() may return SIG_ERR; we don't propagate that here because
-	 * a missing handler just falls back to the default SIGINT behaviour
-	 * (process termination), which is what we want anyway. */
+	if (tls_current)
+		return;
+	/* Allow Ctrl-C to terminate the process while waiting. */
 	(void)signal(SIGINT, sigint_handler);
 
-	/* Block the main thread by joining the first app thread.
-	 * POSIX threads run immediately, but the caller (ove_app_run)
-	 * needs to block here to keep the process alive. */
-	pthread_mutex_lock(&thread_list_lock);
-	struct ove_thread *first = first_thread;
-	pthread_mutex_unlock(&thread_list_lock);
-	if (first != NULL) {
-		pthread_join(first->tid, NULL);
+	/* Only the owner joins. Keep the generation across waits because the
+	 * owner may release and reuse the storage before we reacquire the lock.
+	 * Cancellation also reacquires the lock before running cleanup. */
+	ove_backend_thread_registry_lock();
+	pthread_cleanup_push(unlock_registry, NULL);
+	uint32_t generation = first_thread ? first_thread->generation : 0;
+	while (first_thread && first_thread->generation == generation &&
+	       __atomic_load_n(&first_thread->state, __ATOMIC_ACQUIRE) !=
+		       OVE_THREAD_STATE_TERMINATED) {
+		if (pthread_cond_wait(&first_finished, &thread_list_lock) != 0)
+			__builtin_trap();
 	}
+	pthread_cleanup_pop(1);
 }
 
 int ove_thread_suspend(ove_thread_t handle)
