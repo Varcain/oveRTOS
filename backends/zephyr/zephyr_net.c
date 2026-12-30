@@ -21,29 +21,18 @@
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/net_mgmt.h>
 #include <zephyr/net/dns_resolve.h>
+#include <zephyr/sys/fdtable.h>
 #include <errno.h>
 #include <string.h>
 
 /* ---------- helpers ---------- */
 
-/* ns -> Zephyr struct zsock_timeval with fast path: <4.29 sec inputs
- * use 32-bit divides (single-cycle UDIV on Cortex-M), >4.29 sec fall
- * back to a 64-bit divide. */
-static inline void ove_ns_to_zsock_timeval(uint64_t ns, struct zsock_timeval *tv)
-{
-	if (ns <= (uint64_t)UINT32_MAX) {
-		uint32_t n = (uint32_t)ns;
-		tv->tv_sec = (time_t)(n / 1000000000u);
-		tv->tv_usec = (suseconds_t)((n % 1000000000u) / 1000u);
-	} else {
-		tv->tv_sec = (time_t)(ns / 1000000000ULL);
-		tv->tv_usec = (suseconds_t)((ns % 1000000000ULL) / 1000ULL);
-	}
-}
-
 static int zephyr_errno_to_ove(int err)
 {
 	switch (err) {
+	case ENOTCONN:
+	case EPIPE:
+		return OVE_ERR_NET_CLOSED;
 	case ECONNREFUSED:
 		return OVE_ERR_NET_REFUSED;
 	case ENETUNREACH: /* fall through */
@@ -464,24 +453,109 @@ int ove_socket_listen(ove_socket_t sock, int backlog)
 	return OVE_OK;
 }
 
+/* Empty-queue EOF can wake just one poller or race with poll registration.
+ * Recheck periodically even for infinite waits, sharing one finite budget
+ * across timeouts and readiness consumed by another thread. */
+static int wait_slice_ms(int64_t start, uint64_t timeout_ns)
+{
+	const int slice = 100;
+	if (ove_timeout_is_forever(timeout_ns))
+		return slice;
+	uint64_t budget = timeout_ns ? (timeout_ns - 1) / 1000000 + 1 : 0;
+	uint64_t elapsed = k_uptime_get() - start;
+	return elapsed >= budget ? 0 : (int)MIN(budget - elapsed, (uint64_t)slice);
+}
+
+static int poll_readable(int fd, int ms, bool *ready, bool *hung_up)
+{
+	struct zsock_pollfd pfd = {.fd = fd, .events = ZSOCK_POLLIN};
+	if (zsock_poll(&pfd, 1, ms) < 0)
+		return zephyr_errno_to_ove(errno);
+	if (pfd.revents & ZSOCK_POLLNVAL)
+		return OVE_ERR_NOT_SUPPORTED;
+	if (pfd.revents & ZSOCK_POLLERR) {
+		int err = 0;
+		socklen_t len = sizeof(err);
+		if (zsock_getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0)
+			return zephyr_errno_to_ove(errno);
+		return err ? zephyr_errno_to_ove(err) : OVE_ERR_IO;
+	}
+	if (ready)
+		*ready = (pfd.revents & ZSOCK_POLLIN) != 0;
+	if (pfd.revents & ZSOCK_POLLHUP) {
+		/* Only receive may drain queued data after hangup. */
+		if (!hung_up || !(pfd.revents & ZSOCK_POLLIN))
+			return OVE_ERR_NET_CLOSED;
+		*hung_up = true;
+	}
+	return OVE_OK;
+}
+
+static int wait_readable(int fd, int64_t start, uint64_t timeout_ns, bool *hung_up)
+{
+	int ms = wait_slice_ms(start, timeout_ns);
+	return ms ? poll_readable(fd, ms, NULL, hung_up) : OVE_ERR_TIMEOUT;
+}
+
+static bool would_block(int err)
+{
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+	if (err == EWOULDBLOCK)
+		return true;
+#endif
+	return err == EAGAIN;
+}
+
+/* Native accept ignores SO_RCVTIMEO. Only accept drains the listener FIFO,
+ * so recheck it under the recursive descriptor lock before entering accept.
+ * Changing O_NONBLOCK here could overwrite a concurrent socket error. */
+static int accept_probe(int listener, int *fd)
+{
+	bool ready;
+	int rc = poll_readable(listener, 0, &ready, NULL);
+	if (rc != OVE_OK)
+		return rc;
+	if (ready) {
+		*fd = zsock_accept(listener, NULL, NULL);
+		if (*fd >= 0)
+			return OVE_OK;
+		if (!would_block(errno))
+			return zephyr_errno_to_ove(errno);
+	}
+	int flags = zsock_fcntl(listener, ZVFS_F_GETFL, 0);
+	if (flags < 0)
+		return zephyr_errno_to_ove(errno);
+	return (flags & ZVFS_O_NONBLOCK) ? OVE_ERR_TIMEOUT : OVE_OK;
+}
+
 int ove_socket_accept(ove_socket_t sock, ove_socket_t *client, ove_socket_storage_t *client_storage,
 		      uint64_t timeout_ns)
 {
 	if (!sock || !client || !client_storage)
 		return OVE_ERR_INVALID_PARAM;
 
-	/* Bound the accept wait via SO_RCVTIMEO. */
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct zsock_timeval tv;
-		ove_ns_to_zsock_timeval(timeout_ns, &tv);
-		zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	}
-
-	int fd = zsock_accept(sock->fd, NULL, NULL);
-	if (fd < 0) {
-		if (errno == EAGAIN)
-			return OVE_ERR_TIMEOUT;
+	int64_t start = k_uptime_get();
+	const struct fd_op_vtable *vtable;
+	struct k_mutex *lock;
+	if (!zvfs_get_fd_obj_and_vtable(sock->fd, &vtable, &lock))
 		return zephyr_errno_to_ove(errno);
+	int fd = -1;
+	for (;;) {
+		int ms = wait_slice_ms(start, timeout_ns);
+		if (k_mutex_lock(lock, ms ? K_MSEC(ms) : K_NO_WAIT) != 0) {
+			if (!ms)
+				return OVE_ERR_TIMEOUT;
+			continue;
+		}
+		int rc = accept_probe(sock->fd, &fd);
+		k_mutex_unlock(lock);
+		if (rc != OVE_OK)
+			return rc;
+		if (fd >= 0)
+			break;
+		rc = wait_readable(sock->fd, start, timeout_ns, NULL);
+		if (rc != OVE_OK)
+			return rc;
 	}
 	struct ove_socket *cs = (struct ove_socket *)client_storage;
 	cs->fd = fd;
@@ -518,33 +592,47 @@ int ove_socket_send(ove_socket_t sock, const void *data, size_t len, size_t *sen
 	return OVE_OK;
 }
 
-int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
+static int receive(ove_socket_t sock, void *buf, size_t len, size_t *received, ove_sockaddr_t *src,
+		   uint64_t timeout_ns)
 {
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
-	if (timeout_ns != 0) {
-		/* A zero timeval clears the previous timeout and waits forever. */
-		struct zsock_timeval tv = {0};
-		if (!ove_timeout_is_forever(timeout_ns)) {
-			uint64_t us = (timeout_ns - 1) / 1000 + 1;
-			tv.tv_sec = (time_t)(us / 1000000);
-			tv.tv_usec = (suseconds_t)(us % 1000000);
-		}
-		int rc = zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-		if (rc < 0)
+	int64_t start = k_uptime_get();
+	struct sockaddr_in sin;
+	ssize_t n;
+	bool hung_up = false;
+	for (;;) {
+		socklen_t slen = sizeof(sin);
+		n = src ? zsock_recvfrom(sock->fd, buf, len, ZSOCK_MSG_DONTWAIT,
+					 (struct sockaddr *)&sin, &slen)
+			: zsock_recv(sock->fd, buf, len, ZSOCK_MSG_DONTWAIT);
+		if (n >= 0)
+			break;
+		if (!timeout_ns || !would_block(errno))
 			return zephyr_errno_to_ove(errno);
-	}
-	ssize_t n = zsock_recv(sock->fd, buf, len, timeout_ns == 0 ? ZSOCK_MSG_DONTWAIT : 0);
-	if (n < 0) {
-		if (errno == EAGAIN)
+		if (hung_up)
+			return OVE_ERR_NET_CLOSED;
+		int flags = zsock_fcntl(sock->fd, ZVFS_F_GETFL, 0);
+		if (flags < 0)
+			return zephyr_errno_to_ove(errno);
+		if (flags & ZVFS_O_NONBLOCK)
 			return OVE_ERR_TIMEOUT;
-		return zephyr_errno_to_ove(errno);
+		int rc = wait_readable(sock->fd, start, timeout_ns, &hung_up);
+		if (rc != OVE_OK)
+			return rc;
 	}
 	if (n == 0)
 		return OVE_ERR_NET_CLOSED;
 	if (received)
 		*received = (size_t)n;
+	if (src)
+		zephyr_to_sockaddr(&sin, src);
 	return OVE_OK;
+}
+
+int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
+{
+	return receive(sock, buf, len, received, NULL, timeout_ns);
 }
 
 int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *sent,
@@ -703,28 +791,7 @@ int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, o
 int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *received,
 			ove_sockaddr_t *src, uint64_t timeout_ns)
 {
-	if (!sock || !buf)
-		return OVE_ERR_INVALID_PARAM;
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct zsock_timeval tv;
-		ove_ns_to_zsock_timeval(timeout_ns, &tv);
-		zsock_setsockopt(sock->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	}
-	struct sockaddr_in sin;
-	socklen_t slen = sizeof(sin);
-	ssize_t n = zsock_recvfrom(sock->fd, buf, len, 0, (struct sockaddr *)&sin, &slen);
-	if (n < 0) {
-		if (errno == EAGAIN)
-			return OVE_ERR_TIMEOUT;
-		return zephyr_errno_to_ove(errno);
-	}
-	if (n == 0)
-		return OVE_ERR_NET_CLOSED;
-	if (received)
-		*received = (size_t)n;
-	if (src)
-		zephyr_to_sockaddr(&sin, src);
-	return OVE_OK;
+	return receive(sock, buf, len, received, src, timeout_ns);
 }
 
 /* ---------- Non-blocking readiness (drives the Linux-personality park/retry) ---------- */
