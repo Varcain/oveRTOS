@@ -651,6 +651,24 @@ The language bindings provide networking wrappers with these type mappings:
 | HTTP client cleanup | `ove_http_client_deinit` / `ove_http_client_destroy` | Destructor | `Drop` | `defer client.deinit()` |
 | HTTP response cleanup | `ove_http_response_free` | Destructor | Heap buffers freed on drop | `defer resp.destroy()` |
 
+### Rust blocking sockets and interfaces
+
+Use mutable bindings in both heap modes. For example, with an `Address`
+named `peer` and a `Duration` named `timeout`:
+
+```rust
+let mut stream = ove::net::TcpStream::new()?;
+stream.connect(&peer, timeout)?;
+stream.send_all(b"hello")?;
+```
+
+`send_all` retries partial sends and returns `Error::NetClosed` if a send
+writes zero bytes while data remains. An empty buffer succeeds immediately.
+
+`NetIf`, `TcpStream` and `UdpSocket` are `Send` but not `Sync`. Move the owner
+to another thread or use a mutex to serialize calls. A TLS session borrows
+its stream exclusively until close or drop.
+
 ### Zig TCP streams
 
 Both heap modes support an explicit allocator or a caller-owned slot.

@@ -196,7 +196,7 @@ impl<'a> Session<'a> {
         }
         // SAFETY: the exclusive borrow keeps the inline socket stable
         // through Drop, including cleanup after a failed handshake.
-        let rc = unsafe { bindings::ove_tls_handshake(self.handle, sock.tls_handle(), &c) };
+        let rc = unsafe { bindings::ove_tls_handshake(self.handle, sock.handle(), &c) };
         Error::from_code(rc)?;
         Ok(self)
     }

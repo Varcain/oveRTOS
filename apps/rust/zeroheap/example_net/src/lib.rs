@@ -70,7 +70,7 @@ fn test_netif_init() {
     log::info!("=== Network Interface ===");
 
     test("netif_init");
-    let netif = match ove::net::NetIf::new() {
+    let mut netif = match ove::net::NetIf::new() {
         Ok(n) => {
             pass("netif_init");
             n
@@ -148,7 +148,7 @@ fn test_tcp() {
     log::info!("=== TCP Socket ===");
 
     test("socket_open TCP");
-    let sock = match ove::net::TcpStream::new() {
+    let mut sock = match ove::net::TcpStream::new() {
         Ok(s) => {
             pass("socket_open TCP");
             s
@@ -241,7 +241,7 @@ fn test_udp() {
     log::info!("=== UDP Socket ===");
 
     test("socket_open UDP");
-    let sock = match ove::net::UdpSocket::new() {
+    let mut sock = match ove::net::UdpSocket::new() {
         Ok(s) => {
             pass("socket_open UDP");
             s

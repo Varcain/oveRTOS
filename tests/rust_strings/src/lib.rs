@@ -46,6 +46,51 @@ mod tests {
     }
 
     #[test]
+    fn move_network_owners_with_live_sockets() {
+        use ove::net::{Address, NetIf, NetIfConfig, TcpStream, UdpSocket};
+
+        let timeout = Duration::from_secs(5);
+        let local = |port| Address::ipv4(127, 0, 0, 1, port);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let datagrams = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        datagrams.set_read_timeout(Some(timeout)).unwrap();
+
+        let mut interface = NetIf::new().unwrap();
+        interface.up(&NetIfConfig::new()).unwrap();
+        let mut tcp = TcpStream::new().unwrap();
+        tcp.connect(&local(listener.local_addr().unwrap().port()), timeout)
+            .unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(timeout)).unwrap();
+        let mut udp = UdpSocket::new().unwrap();
+        udp.bind(&local(0)).unwrap();
+        let destination = local(datagrams.local_addr().unwrap().port());
+
+        let worker = std::thread::spawn(move || {
+            tcp.send_all(b"x").unwrap();
+            let mut buf = [0];
+            assert_eq!(tcp.recv(&mut buf, timeout).unwrap(), 1);
+            assert_eq!(&buf, b"y");
+            assert_eq!(udp.send_to(b"a", &destination).unwrap(), 1);
+            let (len, from) = udp.recv_from(&mut buf, timeout).unwrap();
+            assert_eq!(len, 1);
+            assert_eq!(from.port(), destination.port());
+            assert_eq!(&buf, b"b");
+            interface.down();
+        });
+        let mut buf = [0];
+        peer.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"x");
+        peer.write_all(b"y").unwrap();
+        let (len, source) = datagrams.recv_from(&mut buf).unwrap();
+        assert_eq!(len, 1);
+        assert_eq!(&buf, b"a");
+        datagrams.send_to(b"b", source).unwrap();
+        worker.join().unwrap();
+        assert_eq!(peer.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
     fn http_client_response_lifetimes() {
         use ove::net_http::{Client, ClientStorage, Method};
 

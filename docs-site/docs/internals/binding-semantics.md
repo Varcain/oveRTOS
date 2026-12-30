@@ -1082,6 +1082,20 @@ layouts.
 
 ---
 
+## Rust blocking network ownership
+
+Use `let mut` for `ove::net::{NetIf, TcpStream, UdpSocket}` and pass
+`&mut` through helpers, including address queries and sends. Each native
+call derives its handle from the owner's current inline storage. The
+owner can move between calls in either heap mode. A live TLS session
+keeps its exclusive stream borrow through cleanup.
+
+All three owners are `Send` but not `Sync`. Coordinate access to the same
+physical interface across distinct owners. A mutable borrow only protects
+one wrapper. TCP `send_all` returns `Error::NetClosed` on zero progress.
+
+---
+
 ## Zig TCP ownership
 
 Replace heap `TcpStream.create()` with `TcpStream.init(allocator)` and

@@ -7,8 +7,9 @@
 //! Blocking BSD-style networking primitives for oveRTOS.
 //!
 //! Provides safe wrappers for sockets (TCP and UDP), network interface
-//! management, DNS resolution, and socket addresses. All types use
-//! inline storage and implement `Send + Sync`.
+//! management, DNS resolution, and socket addresses. [`NetIf`], [`TcpStream`]
+//! and [`UdpSocket`] own inline storage in both heap modes. They are `Send`
+//! but not `Sync`. Native operations require exclusive access.
 //!
 //! Each backend uses its native TCP/IP stack:
 //!
@@ -82,7 +83,9 @@
 //! INCLUDE_vTaskSuspend=1 for indefinite waiting. Other engines use their
 //! own DNS timeout policies.
 
+use core::cell::Cell;
 use core::fmt;
+use core::marker::PhantomData;
 
 use crate::bindings;
 use crate::error::{Error, Result};
@@ -223,18 +226,30 @@ impl Default for NetIfConfig {
 
 /// RAII wrapper around a network interface.
 ///
-/// Uses inline storage so no heap/zero-heap split is needed.
-/// The handle is derived from `&self.storage` at each use to avoid
-/// dangling self-referential pointers after Rust moves the struct.
+/// Native calls borrow the owner exclusively and derive the handle from
+/// its current location. Move the owner between calls or guard it with
+/// a mutex to serialize access across threads.
+///
+/// ```compile_fail,E0277
+/// fn shared<T: Sync>() {}
+/// shared::<ove::net::NetIf>();
+/// ```
+///
+/// ```compile_fail,E0596
+/// fn use_shared(owner: &ove::net::NetIf) {
+///     owner.down();
+/// }
+/// ```
 pub struct NetIf {
     storage: bindings::ove_netif_storage_t,
     init: bool,
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl NetIf {
     /// Derive the C handle from inline storage.
-    fn handle(&self) -> bindings::ove_netif_t {
-        &self.storage as *const _ as bindings::ove_netif_t
+    fn handle(&mut self) -> bindings::ove_netif_t {
+        core::ptr::addr_of_mut!(self.storage).cast()
     }
 
     /// Initialise a network interface using inline storage.
@@ -245,6 +260,7 @@ impl NetIf {
         let mut netif = Self {
             storage: unsafe { core::mem::zeroed() },
             init: false,
+            _not_sync: PhantomData,
         };
         let mut handle: bindings::ove_netif_t = core::ptr::null_mut();
         let rc = unsafe { bindings::ove_netif_init(&mut handle, &mut netif.storage) };
@@ -258,13 +274,13 @@ impl NetIf {
     /// # Errors
     /// Returns an error if the RTOS cannot bring the interface up (e.g.
     /// invalid configuration or hardware failure).
-    pub fn up(&self, cfg: &NetIfConfig) -> Result<()> {
+    pub fn up(&mut self, cfg: &NetIfConfig) -> Result<()> {
         let rc = unsafe { bindings::ove_netif_up(self.handle(), &cfg.0) };
         Error::from_code(rc)
     }
 
     /// Tear down the network interface.
-    pub fn down(&self) {
+    pub fn down(&mut self) {
         unsafe { bindings::ove_netif_down(self.handle()) }
     }
 
@@ -274,7 +290,7 @@ impl NetIf {
     ///
     /// # Errors
     /// Returns an error if the RTOS cannot retrieve the addresses.
-    pub fn get_addr(&self) -> Result<(Address, Address, Address)> {
+    pub fn get_addr(&mut self) -> Result<(Address, Address, Address)> {
         let mut ip = core::mem::MaybeUninit::<bindings::ove_sockaddr_t>::zeroed();
         let mut gw = core::mem::MaybeUninit::<bindings::ove_sockaddr_t>::zeroed();
         let mut nm = core::mem::MaybeUninit::<bindings::ove_sockaddr_t>::zeroed();
@@ -300,7 +316,7 @@ impl NetIf {
 impl fmt::Debug for NetIf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NetIf")
-            .field("handle", &format_args!("{:p}", self.handle()))
+            .field("handle", &format_args!("{:p}", &self.storage))
             .finish()
     }
 }
@@ -314,34 +330,35 @@ impl Drop for NetIf {
     }
 }
 
-// SAFETY: Wraps a ove handle backed by inline storage. The RTOS net calls are
-// thread-safe. Create/destroy are single-threaded (lifecycle guarantee).
-unsafe impl Send for NetIf {}
-unsafe impl Sync for NetIf {}
-
 // ---------------------------------------------------------------------------
 // TcpStream
 // ---------------------------------------------------------------------------
 
 /// RAII wrapper around a TCP (stream) socket.
 ///
-/// Uses inline storage for the socket backend, so no heap/zero-heap split is
-/// needed.  The handle is derived from `&self.storage` at each call to
-/// avoid dangling self-referential pointers after Rust moves the struct.
+/// Native calls borrow the owner exclusively and derive the handle from
+/// its current location. Move the owner between calls or guard it with
+/// a mutex to serialize access across threads.
+///
+/// ```compile_fail,E0277
+/// fn shared<T: Sync>() {}
+/// shared::<ove::net::TcpStream>();
+/// ```
+///
+/// ```compile_fail,E0596
+/// fn use_shared(owner: &ove::net::TcpStream) {
+///     owner.send(b"x");
+/// }
+/// ```
 pub struct TcpStream {
     storage: bindings::ove_socket_storage_t,
     open: bool,
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl TcpStream {
     /// Derive the C handle from inline storage.
-    pub(crate) fn handle(&self) -> bindings::ove_socket_t {
-        &self.storage as *const _ as bindings::ove_socket_t
-    }
-
-    /// Derive the retained TLS pointer from the exclusive stream borrow.
-    #[cfg(has_net_tls)]
-    pub(crate) fn tls_handle(&mut self) -> bindings::ove_socket_t {
+    pub(crate) fn handle(&mut self) -> bindings::ove_socket_t {
         core::ptr::addr_of_mut!(self.storage).cast()
     }
 
@@ -353,6 +370,7 @@ impl TcpStream {
         let mut sock = Self {
             storage: unsafe { core::mem::zeroed() },
             open: false,
+            _not_sync: PhantomData,
         };
         let mut handle: bindings::ove_socket_t = core::ptr::null_mut();
         let rc = unsafe {
@@ -372,7 +390,7 @@ impl TcpStream {
     ///
     /// # Errors
     /// Returns an error if the connection fails or times out.
-    pub fn connect(&self, addr: &Address, timeout: core::time::Duration) -> Result<()> {
+    pub fn connect(&mut self, addr: &Address, timeout: core::time::Duration) -> Result<()> {
         let rc = unsafe {
             bindings::ove_socket_connect(
                 self.handle(),
@@ -389,7 +407,7 @@ impl TcpStream {
     ///
     /// # Errors
     /// Returns an error if the send fails.
-    pub fn send(&self, data: &[u8]) -> Result<usize> {
+    pub fn send(&mut self, data: &[u8]) -> Result<usize> {
         let mut sent: usize = 0;
         let rc = unsafe {
             bindings::ove_socket_send(
@@ -411,11 +429,16 @@ impl TcpStream {
     /// the unsent tail themselves.
     ///
     /// # Errors
-    /// Returns the first error from [`send`](Self::send).
-    pub fn send_all(&self, data: &[u8]) -> Result<()> {
+    /// Returns the first error from [`send`](Self::send) or [`Error::NetClosed`]
+    /// if a send returns zero while data remains.
+    pub fn send_all(&mut self, data: &[u8]) -> Result<()> {
         let mut total = 0;
         while total < data.len() {
-            total += self.send(&data[total..])?;
+            let sent = self.send(&data[total..])?;
+            if sent == 0 {
+                return Err(Error::NetClosed);
+            }
+            total += sent;
         }
         Ok(())
     }
@@ -426,7 +449,7 @@ impl TcpStream {
     ///
     /// # Errors
     /// Returns an error if the receive fails or times out.
-    pub fn recv(&self, buf: &mut [u8], timeout: core::time::Duration) -> Result<usize> {
+    pub fn recv(&mut self, buf: &mut [u8], timeout: core::time::Duration) -> Result<usize> {
         let mut received: usize = 0;
         let rc = unsafe {
             bindings::ove_socket_recv(
@@ -445,7 +468,7 @@ impl TcpStream {
 impl fmt::Debug for TcpStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TcpStream")
-            .field("handle", &format_args!("{:p}", self.handle()))
+            .field("handle", &format_args!("{:p}", &self.storage))
             .field("open", &self.open)
             .finish_non_exhaustive()
     }
@@ -459,29 +482,36 @@ impl Drop for TcpStream {
     }
 }
 
-// SAFETY: Wraps a ove handle backed by inline storage. The RTOS socket calls
-// are thread-safe. Open/close are single-threaded (lifecycle guarantee).
-unsafe impl Send for TcpStream {}
-unsafe impl Sync for TcpStream {}
-
 // ---------------------------------------------------------------------------
 // UdpSocket
 // ---------------------------------------------------------------------------
 
 /// RAII wrapper around a UDP (datagram) socket.
 ///
-/// Uses inline storage for the socket backend, so no heap/zero-heap split is
-/// needed.  The handle is derived from `&self.storage` at each call to
-/// avoid dangling self-referential pointers after Rust moves the struct.
+/// Native calls borrow the owner exclusively and derive the handle from
+/// its current location. Move the owner between calls or guard it with
+/// a mutex to serialize access across threads.
+///
+/// ```compile_fail,E0277
+/// fn shared<T: Sync>() {}
+/// shared::<ove::net::UdpSocket>();
+/// ```
+///
+/// ```compile_fail,E0596
+/// fn use_shared(owner: &ove::net::UdpSocket) {
+///     owner.bind(&ove::net::Address::default());
+/// }
+/// ```
 pub struct UdpSocket {
     storage: bindings::ove_socket_storage_t,
     open: bool,
+    _not_sync: PhantomData<Cell<()>>,
 }
 
 impl UdpSocket {
     /// Derive the C handle from inline storage.
-    fn handle(&self) -> bindings::ove_socket_t {
-        &self.storage as *const _ as bindings::ove_socket_t
+    fn handle(&mut self) -> bindings::ove_socket_t {
+        core::ptr::addr_of_mut!(self.storage).cast()
     }
 
     /// Open a new UDP socket.
@@ -492,6 +522,7 @@ impl UdpSocket {
         let mut sock = Self {
             storage: unsafe { core::mem::zeroed() },
             open: false,
+            _not_sync: PhantomData,
         };
         let mut handle: bindings::ove_socket_t = core::ptr::null_mut();
         let rc = unsafe {
@@ -511,7 +542,7 @@ impl UdpSocket {
     ///
     /// # Errors
     /// Returns an error if the bind fails (e.g. address already in use).
-    pub fn bind(&self, addr: &Address) -> Result<()> {
+    pub fn bind(&mut self, addr: &Address) -> Result<()> {
         let rc = unsafe { bindings::ove_socket_bind(self.handle(), addr.as_ptr()) };
         Error::from_code(rc)
     }
@@ -522,7 +553,7 @@ impl UdpSocket {
     ///
     /// # Errors
     /// Returns an error if the send fails.
-    pub fn send_to(&self, data: &[u8], dest: &Address) -> Result<usize> {
+    pub fn send_to(&mut self, data: &[u8], dest: &Address) -> Result<usize> {
         let mut sent: usize = 0;
         let rc = unsafe {
             bindings::ove_socket_sendto(
@@ -544,7 +575,7 @@ impl UdpSocket {
     /// # Errors
     /// Returns an error if the receive fails or times out.
     pub fn recv_from(
-        &self,
+        &mut self,
         buf: &mut [u8],
         timeout: core::time::Duration,
     ) -> Result<(usize, Address)> {
@@ -568,7 +599,7 @@ impl UdpSocket {
 impl fmt::Debug for UdpSocket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UdpSocket")
-            .field("handle", &format_args!("{:p}", self.handle()))
+            .field("handle", &format_args!("{:p}", &self.storage))
             .field("open", &self.open)
             .finish_non_exhaustive()
     }
@@ -581,11 +612,6 @@ impl Drop for UdpSocket {
         }
     }
 }
-
-// SAFETY: Wraps a ove handle backed by inline storage. The RTOS socket calls
-// are thread-safe. Open/close are single-threaded (lifecycle guarantee).
-unsafe impl Send for UdpSocket {}
-unsafe impl Sync for UdpSocket {}
 
 // ---------------------------------------------------------------------------
 // DNS
@@ -608,4 +634,50 @@ pub fn dns_resolve(hostname: &core::ffi::CStr, timeout: core::time::Duration) ->
     };
     Error::from_code(rc)?;
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_socket_open(
+        out: &mut bindings::ove_socket_t,
+        storage: *mut bindings::ove_socket_storage_t,
+        _: bindings::ove_af_t,
+        _: bindings::ove_sock_type_t,
+    ) -> i32 {
+        *out = storage.cast();
+        0
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_socket_close(_: bindings::ove_socket_t) {}
+
+    #[unsafe(no_mangle)]
+    extern "C" fn ove_socket_send(
+        _: bindings::ove_socket_t,
+        _: *const core::ffi::c_void,
+        len: usize,
+        sent: &mut usize,
+    ) -> i32 {
+        // Finish on any unexpected retry so a regression cannot hang the test.
+        *sent = match CALLS.fetch_add(1, Ordering::Relaxed) {
+            0 => 1,
+            1 => 0,
+            _ => len,
+        };
+        0
+    }
+
+    #[test]
+    fn send_all_stops_on_zero_progress_after_partial_send() {
+        let mut socket = TcpStream::new().unwrap();
+        assert_eq!(socket.send_all(b""), Ok(()));
+        assert_eq!(socket.send_all(b"ab"), Err(Error::NetClosed));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+    }
 }
