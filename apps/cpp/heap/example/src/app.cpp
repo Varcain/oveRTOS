@@ -26,6 +26,7 @@
 
 #include <ove/ove.hpp>
 #include <ove/lvgl.hpp>
+#include <atomic>
 #include <memory>
 
 namespace lv = ove::lvgl;
@@ -48,11 +49,13 @@ static void ui_timer_cb(ove_timer_t, void *);
 static std::unique_ptr<ove::Queue<uint32_t, 8>> counter_queue;
 static std::unique_ptr<ove::Mutex> value_mutex;
 static std::unique_ptr<ove::Timer> ui_timer;
-static std::unique_ptr<ove::Thread<4096>> gfx_thread;
+static std::unique_ptr<ove::Thread<5120>> gfx_thread;
 static std::unique_ptr<ove::Thread<4096>> prod_thread;
 static std::unique_ptr<ove::Thread<4096>> cons_thread;
 
 static uint32_t last_value = 0;
+static_assert(std::atomic<bool>::is_always_lock_free);
+static std::atomic<bool> ui_pending{false};
 
 static lv::Label count_label{nullptr};
 static lv::Bar bar{nullptr};
@@ -150,13 +153,11 @@ static void create_ui()
 
 static void ui_timer_cb(ove_timer_t, void *)
 {
-	uint32_t val;
-	{
-		ove::LockGuard lock(*value_mutex);
-		val = last_value;
-	}
+	ui_pending.store(true, std::memory_order_relaxed);
+}
 
-	lv::LvglGuard guard;
+static void update_ui(uint32_t val)
+{
 	if (count_label)
 		count_label.text_fmt("Count: %u", val);
 	if (bar)
@@ -168,6 +169,13 @@ static void graphics_thread(ove::stop_token st)
 	uint64_t last_us = ove::time::get_us().value_or(0);
 
 	while (!st.stop_requested()) {
+		const bool update = ui_pending.exchange(false, std::memory_order_relaxed);
+		uint32_t val = 0;
+		if (update) {
+			ove::LockGuard lock(*value_mutex);
+			val = last_value;
+		}
+
 		uint64_t now_us = ove::time::get_us().value_or(last_us);
 		uint32_t elapsed_ms = static_cast<uint32_t>((now_us - last_us) / 1000);
 		last_us = now_us;
@@ -175,6 +183,8 @@ static void graphics_thread(ove::stop_token st)
 		{
 			lv::LvglGuard guard;
 			lv::tick(elapsed_ms);
+			if (update)
+				update_ui(val);
 			lv::handler();
 		}
 		ove::this_thread::sleep_ms(33);
@@ -207,7 +217,7 @@ OVE_MAIN()
 	}
 
 	gfx_thread =
-		std::make_unique<ove::Thread<4096>>(graphics_thread, OVE_PRIO_HIGH, "graphics");
+		std::make_unique<ove::Thread<5120>>(graphics_thread, OVE_PRIO_HIGH, "graphics");
 	prod_thread =
 		std::make_unique<ove::Thread<4096>>(producer_thread, OVE_PRIO_NORMAL, "producer");
 	cons_thread =

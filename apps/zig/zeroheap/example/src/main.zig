@@ -44,9 +44,9 @@ const lvgl = ove.lvgl;
 // substrate `_init` paths see those addresses and run there.  The
 // libc-malloc wrapper is never touched.
 //
-// Three Thread(4096) backings dominate this arena. Budget for each
-// target's stack alignment, reserved bytes and thread control block,
-// plus the queue, timer and allocator padding.
+// One Thread(5120) and two Thread(4096) backings dominate this arena.
+// Include stack alignment, reserved bytes and thread control blocks
+// along with the queue, timer and allocator padding.
 // ---------------------------------------------------------------------------
 var arena_bytes: [64 * 1024]u8 = undefined;
 var fba: std.heap.FixedBufferAllocator = undefined;
@@ -67,10 +67,11 @@ const app_title = switch (ove.target.current_rtos) {
 
 var queue: Queue(u32, 8) = undefined;
 var ui_timer: Timer = undefined;
-var graphics_thread: Thread(4096) = undefined;
+var graphics_thread: Thread(5120) = undefined;
 var producer_thread: Thread(4096) = undefined;
 var consumer_thread: Thread(4096) = undefined;
 
+var ui_pending: std.atomic.Value(bool) = .init(false);
 var last_value: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 
 var counter_label: ?lvgl.Label = null;
@@ -78,7 +79,7 @@ var bar: ?lvgl.Bar = null;
 
 // Counter label text buffer — caller-owned, pinned via `textStatic` so
 // LVGL stores the pointer rather than copying into its pool.  Updated
-// in place by the timer callback under the LVGL lock.
+// in place by the graphics thread under the LVGL lock.
 var count_buf: [24:0]u8 = std.mem.zeroes([24:0]u8);
 
 // ---------------------------------------------------------------------------
@@ -100,7 +101,7 @@ fn createUi() void {
         .alignTo(lvgl.ALIGN_TOP_MID, 0, 16);
 
     // Pin the counter label to our caller-owned buffer.  After
-    // createUi() the timer callback only rewrites `count_buf` in
+    // createUi() the graphics thread only rewrites `count_buf` in
     // place — the label's text pointer stays valid and LVGL just
     // re-renders without allocating.
     @memcpy(count_buf[0..8], "Count: 0");
@@ -120,10 +121,11 @@ fn createUi() void {
 }
 
 fn uiTimerCallback() void {
-    const val = last_value.load(.acquire);
+    ui_pending.store(true, .monotonic);
+}
 
-    const guard = lvgl.lock();
-    defer guard.deinit();
+fn updateUi() void {
+    const val = last_value.load(.acquire);
 
     // Refresh count_buf in place; LVGL stored its address once at
     // createUi() time via `textStatic` — `textStatic` again with the
@@ -150,6 +152,7 @@ fn graphicsEntry() void {
             const guard = lvgl.lock();
             defer guard.deinit();
             lvgl.tick(elapsed_ms);
+            if (ui_pending.swap(false, .monotonic)) updateUi();
             lvgl.handler();
         }
         ove.thread.sleepMs(33);
@@ -220,7 +223,7 @@ fn appMain() void {
     }
     std.log.info("LVGL widgets created", .{});
 
-    graphics_thread = ove.Thread(4096).spawn(allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
+    graphics_thread = ove.Thread(5120).spawn(allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
         std.log.err("Failed to spawn graphics", .{});
         return;
     };

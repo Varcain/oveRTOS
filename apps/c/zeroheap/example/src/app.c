@@ -78,7 +78,7 @@ OVE_THREAD_DEFINE_STATIC(consumer_thread_handle, 4096, consumer_thread, NULL, OV
 			 "consumer");
 
 /* Reserve storage now and launch graphics only once the UI is ready. */
-OVE_THREAD_DEFINE(graphics_storage, 4096);
+OVE_THREAD_DEFINE(graphics_storage, 5120);
 
 /* --- Producer thread: generates incrementing counter values --- */
 

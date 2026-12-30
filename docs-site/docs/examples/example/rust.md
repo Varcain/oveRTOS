@@ -6,6 +6,11 @@ Both `no_std` examples initialize LVGL, create the widgets under the LVGL lock,
 then start the UI timer. If LVGL initialization or timer startup fails,
 `app_main` returns before spawning the graphics, producer or consumer thread.
 
+The timer callback only sets an `AtomicBool`. Each frame the graphics
+worker consumes pending requests with `UI_PENDING.swap(false, Ordering::Relaxed)`.
+On a refresh it reads the atomic counter and updates both widgets under
+the LVGL lock.
+
 These workers don't poll for stop requests. Dropping a local `JoinHandle`
 requests a stop and can block waiting for the worker to exit. The heap example
 detaches all three workers before calling `ove::run()`. The zero-heap example
@@ -14,13 +19,13 @@ keeps their handles in static cells.
 ## Heap mode — channel endpoints and closures
 
 The producer and consumer each take ownership of one channel endpoint.
-The consumer also captures a clone of the shared counter. This excerpt
-omits the graphics worker and UI helper definitions.
+The consumer captures a clone of the shared counter. The graphics worker
+takes the original `Arc`. This excerpt omits the UI helper definitions.
 
 ```rust
 #![cfg_attr(not(feature = "std"), no_std)]
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use ove::heap::Arc;
 use ove::{channel, lvgl, InitCell, Priority, Thread, Timer};
 
@@ -29,7 +34,11 @@ use ove::{channel, lvgl, InitCell, Priority, Thread, Timer};
 use ove_allocator as _;
 
 static UI_TIMER: InitCell<Timer> = InitCell::new();
-static LAST_VALUE: AtomicU32 = AtomicU32::new(0);
+static UI_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn ui_timer_cb() {
+    UI_PENDING.store(true, Ordering::Relaxed);
+}
 
 #[ove::main]
 fn app_main() {
@@ -82,10 +91,7 @@ fn app_main() {
         .stack_size(4096)
         .spawn(move |_stop| loop {
             match rx.recv() {
-                Ok(v) => {
-                    lv.store(v, Ordering::Relaxed);
-                    LAST_VALUE.store(v, Ordering::Relaxed);
-                }
+                Ok(v) => lv.store(v, Ordering::Relaxed),
                 Err(channel::RecvError::Disconnected) => break,
                 Err(channel::RecvError::Backend(error)) => {
                     log::error!("Receive failed: {error}");
@@ -95,9 +101,32 @@ fn app_main() {
         })
         .expect("consumer spawn");
 
+    let graphics = Thread::builder()
+        .name(c"graphics")
+        .priority(Priority::High)
+        .stack_size(5120)
+        .spawn(move |_tok| {
+            let mut last_us = ove::time::get_us().unwrap_or(0);
+            loop {
+                let now_us = ove::time::get_us().unwrap_or(last_us);
+                let elapsed_ms = ((now_us - last_us) / 1000) as u32;
+                last_us = now_us;
+                {
+                    let _g = lvgl::lock();
+                    lvgl::tick(elapsed_ms);
+                    if UI_PENDING.swap(false, Ordering::Relaxed) {
+                        update_ui(last_value.load(Ordering::Relaxed));
+                    }
+                    lvgl::handler();
+                }
+                Thread::sleep_ms(33);
+            }
+        })
+        .expect("graphics spawn");
+
     producer.detach();
     consumer.detach();
-    core::mem::forget(last_value); // Keep the original Arc for the app lifetime.
+    graphics.detach();
     ove::run();
 }
 ```

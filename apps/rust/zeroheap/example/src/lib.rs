@@ -31,7 +31,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use ove::lvgl::{self, Bar, BufferedLabel, Color, Label, Layout, Styleable, TextStorage};
 use ove::{InitCell, JoinHandle, Priority, Queue, Thread, Timer};
 
@@ -55,6 +55,7 @@ ove::shared!(QUEUE: Queue<u32, 8>);
 ove::shared!(UI_TIMER: Timer);
 ove::shared!(COUNTER_LABEL: BufferedLabel<24>);
 ove::shared!(BAR: Bar);
+static UI_PENDING: AtomicBool = AtomicBool::new(false);
 static LAST_VALUE: AtomicU32 = AtomicU32::new(0);
 
 static COUNT_TEXT: TextStorage<24> = TextStorage::new();
@@ -105,9 +106,10 @@ fn create_ui() {
 }
 
 fn ui_timer_cb() {
-    let val = LAST_VALUE.load(Ordering::Relaxed);
+    UI_PENDING.store(true, Ordering::Relaxed);
+}
 
-    let _g = lvgl::lock();
+fn update_ui(val: u32) {
     if let Some(label) = COUNTER_LABEL.try_get() {
         label
             .set_text_fmt(format_args!("Count: {val}"))
@@ -133,6 +135,9 @@ fn graphics_entry() {
         {
             let _g = lvgl::lock();
             lvgl::tick(elapsed_ms);
+            if UI_PENDING.swap(false, Ordering::Relaxed) {
+                update_ui(LAST_VALUE.load(Ordering::Relaxed));
+            }
             lvgl::handler();
         }
         Thread::sleep_ms(33);
@@ -209,7 +214,7 @@ fn app_main() {
         "graphics",
         graphics_entry,
         Priority::High,
-        4096
+        5120
     ));
     PROD_THREAD.init(ove::thread!(
         "producer",

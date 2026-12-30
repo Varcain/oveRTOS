@@ -115,6 +115,11 @@ lv::Label::create(scr)
 
 ## Entry point
 
+In both modes the timer callback sets a lock-free `std::atomic<bool>`.
+The graphics thread uses `exchange(false, std::memory_order_relaxed)` to
+consume pending requests. It copies the counter under `ove::LockGuard` and
+releases the mutex before taking `lv::LvglGuard` to update both widgets.
+
 The zero-heap example uses a local static so the graphics thread starts
 after the UI guard releases the lock.
 
@@ -127,7 +132,7 @@ OVE_MAIN()
         return;
     { lv::LvglGuard g; create_ui(); }
 
-    static ove::Thread<4096> gfx_thread(graphics_thread, OVE_PRIO_HIGH, "graphics");
+    static ove::Thread<5120> gfx_thread(graphics_thread, OVE_PRIO_HIGH, "graphics");
 
     if (auto r = ui_timer.start(); !r) {
         OVE_LOG_ERR("UI timer start failed: %d", static_cast<int>(r.error()));

@@ -4,23 +4,31 @@ The basic example demonstrates oveRTOS core APIs using a producer-consumer patte
 
 ## What it does
 
-Both C examples use three threads and a periodic timer.
+All eight examples use three threads and a periodic timer.
 
 ```mermaid
 graph LR
     P[Producer Thread] -->|queue_send| Q[(Queue 8 slots)]
     Q -->|queue_receive| C[Consumer Thread]
-    C -->|mutex| S[Shared State]
+    C -->|store| S[Shared Counter]
     T[UI Timer 200ms] -->|atomic flag| G[Graphics Thread]
-    S -->|mutex| G
+    S -->|load| G
     G -->|30 fps| D[LVGL Display]
 ```
 
 1. **Producer** — increments a counter every 500 ms, sends to a fixed-size queue
-2. **Consumer** — blocks on the queue, stores latest value behind a mutex
+2. **Consumer** — blocks on the queue, stores the latest value
 3. **Graphics** (optional) — drives LVGL display at ~30 fps with title, counter label, and progress bar
 
-Every 200 ms the timer requests a refresh. The graphics thread combines pending requests into one update, reads the latest counter under the mutex and releases it before taking the LVGL lock.
+Every 200 ms the timer sets an atomic flag. The graphics thread clears it
+once per frame, combining pending requests into one update. C and C++ read
+the counter under a mutex and release it before locking LVGL. Rust and Zig
+read an atomic counter. Every frame runs the LVGL tick and handler, even
+when no refresh is pending.
+
+The graphics thread uses a 5,120-byte stack to leave room for widget
+formatting, LVGL rendering and interrupt handling. The producer and
+consumer each use 4,096 bytes.
 
 ## Language implementations
 

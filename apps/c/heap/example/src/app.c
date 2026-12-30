@@ -260,7 +260,7 @@ void ove_main(void)
 	ove_lvgl_unlock();
 
 	ret = ove_thread_create(&graphics_thread_handle, "graphics", graphics_thread, NULL,
-				OVE_PRIO_HIGH, 4096);
+				OVE_PRIO_HIGH, 5120);
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("Failed to spawn graphics: %d", ret);
 		goto cleanup_mutex;

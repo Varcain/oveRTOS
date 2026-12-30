@@ -22,7 +22,7 @@ const app_allocator = ove.allocators.c_allocator;
 // Keep the owners at file scope and initialize them in appMain.
 var queue: ?ove.Queue(u32, 8) = null;
 var ui_timer: ?ove.Timer = null;
-var graphics_thread: ?ove.Thread(4096) = null;
+var graphics_thread: ?ove.Thread(5120) = null;
 var producer_thread: ?ove.Thread(4096) = null;
 var consumer_thread: ?ove.Thread(4096) = null;
 var last_value: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
@@ -89,6 +89,11 @@ fn consumerEntry() void {
 
 ## Entry point — thread and timer callbacks
 
+In both modes `uiTimerCallback` only sets a `std.atomic.Value(bool)` flag.
+When `ui_pending.swap(false, .monotonic)` returns true, the graphics thread
+reads the atomic counter and updates both widgets under the LVGL lock.
+A formatting error skips that update and the frame still runs the handler.
+
 `Thread(N).spawn` and `Timer.create` take a compile-time callback returning
 `void`. Pass `.{}` for no context or `.{&ctx}` for one pointer context.
 Zig checks that it can coerce the argument to the declared pointer type before
@@ -111,7 +116,7 @@ fn appMain() void {
         defer guard.deinit();
         createUi();
     }
-    graphics_thread = ove.Thread(4096).spawn(
+    graphics_thread = ove.Thread(5120).spawn(
         app_allocator,
         .{ .name = "graphics", .priority = .high },
         graphicsEntry, .{},

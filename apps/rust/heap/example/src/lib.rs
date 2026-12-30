@@ -18,17 +18,15 @@
 //!     [`Sender`](ove::channel::Sender) / [`Receiver`](ove::channel::Receiver)
 //!     halves — the refcount + half-closed detection is the
 //!     "MPMC channel" pattern other languages get out of the box.
-//!   - Other shared state (counters, atomics) is wrapped in `Arc<T>`;
-//!     threads are spawned via `Thread::spawn_with(...)` taking a
-//!     `FnOnce` closure so each captures its own clone.
+//!   - The consumer and graphics closures share an `Arc<AtomicU32>`.
+//!     The timer only sets a static refresh flag.
 //!   - This exercises the full alloc stack on the target: Box (closure
-//!     boxing inside `spawn_with`), Arc (refcounted shared ownership),
+//!     boxing inside `spawn`), Arc (refcounted shared ownership),
 //!     and the `ove-allocator` crate's libc-malloc-backed
 //!     `#[global_allocator]` on no_std bare-metal builds.
 //!
-//! Pair with `apps/rust/zeroheap/example/` which uses caller-supplied
-//! `static mut` storage with the explicit `from_static` API and no
-//! alloc / Arc / Box.
+//! Compare with `apps/rust/zeroheap/example/`, which uses static storage
+//! and a static atomic counter.
 //!
 //! LVGL operates from its own builtin TLSF pool (LV_MEM_SIZE).  In heap
 //! mode the pool is allowed to grow via LV_MEM_POOL_EXPAND_SIZE; widgets
@@ -39,7 +37,7 @@
 // Install the libc-malloc-backed `#[global_allocator]`.
 use ove_allocator as _;
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ove::channel;
 use ove::heap::Arc;
@@ -59,15 +57,10 @@ const APP_TITLE: &str = "oveRTOS(Zephyr) Rust Demo";
 #[cfg(not(any(rtos_freertos, rtos_nuttx, rtos_zephyr)))]
 const APP_TITLE: &str = "oveRTOS Rust Demo";
 
-// LVGL widgets and the timer cannot be captured into closures spawned
-// before they're created (chicken-and-egg with create_ui), so we still
-// keep the timer/UI references in `InitCell` slots for the timer
-// callback to reach them.  Everything spawn-by-Arc lives in `app_main`
-// locals and is moved into the closures.
 static UI_TIMER: InitCell<Timer> = InitCell::new();
 static COUNTER_LABEL: InitCell<Label> = InitCell::new();
 static BAR: InitCell<Bar> = InitCell::new();
-static LAST_VALUE: AtomicU32 = AtomicU32::new(0);
+static UI_PENDING: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // LVGL UI
@@ -105,9 +98,10 @@ fn create_ui() {
 }
 
 fn ui_timer_cb() {
-    let val = LAST_VALUE.load(Ordering::Relaxed);
+    UI_PENDING.store(true, Ordering::Relaxed);
+}
 
-    let _g = lvgl::lock();
+fn update_ui(val: u32) {
     if let Some(label) = COUNTER_LABEL.try_get() {
         label
             .set_text_fmt(format_args!("Count: {}", val))
@@ -119,7 +113,7 @@ fn ui_timer_cb() {
 }
 
 // ---------------------------------------------------------------------------
-// App entry point — heap mode uses Arc + spawn_with closure capture.
+// App entry point — heap mode uses Arc and move closures.
 // ---------------------------------------------------------------------------
 
 #[ove::main]
@@ -187,7 +181,6 @@ fn app_main() {
                 match rx.recv() {
                     Ok(val) => {
                         lv.store(val, Ordering::Relaxed);
-                        LAST_VALUE.store(val, Ordering::Relaxed);
                         if val % 5 == 0 {
                             log::info!("Consumer: count = {}", val);
                         }
@@ -208,7 +201,7 @@ fn app_main() {
     let graphics = Thread::builder()
         .name(c"graphics")
         .priority(Priority::High)
-        .stack_size(4096)
+        .stack_size(5120)
         .spawn(move |_tok| {
             let mut last_us = ove::time::get_us().unwrap_or(0);
             loop {
@@ -218,6 +211,9 @@ fn app_main() {
                 {
                     let _g = lvgl::lock();
                     lvgl::tick(elapsed_ms);
+                    if UI_PENDING.swap(false, Ordering::Relaxed) {
+                        update_ui(last_value.load(Ordering::Relaxed));
+                    }
                     lvgl::handler();
                 }
                 Thread::sleep_ms(33);
@@ -233,9 +229,6 @@ fn app_main() {
     producer.detach();
     consumer.detach();
     graphics.detach();
-    // Leak the original `last_value` Arc so the shared counter lives for
-    // the program lifetime (the consumer holds a clone regardless).
-    core::mem::forget(last_value);
 
     log::info!("Rust example (heap mode): ready");
 

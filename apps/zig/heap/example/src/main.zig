@@ -52,10 +52,11 @@ const app_title = switch (ove.target.current_rtos) {
 
 var queue: ?Queue(u32, 8) = null;
 var ui_timer: ?Timer = null;
-var graphics_thread: ?Thread(4096) = null;
+var graphics_thread: ?Thread(5120) = null;
 var producer_thread: ?Thread(4096) = null;
 var consumer_thread: ?Thread(4096) = null;
 
+var ui_pending: std.atomic.Value(bool) = .init(false);
 var last_value: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 
 var counter_label: ?lvgl.Label = null;
@@ -95,17 +96,18 @@ fn createUi() void {
 }
 
 fn uiTimerCallback() void {
-    const val = last_value.load(.acquire);
+    ui_pending.store(true, .monotonic);
+}
 
-    const guard = lvgl.lock();
-    defer guard.deinit();
+fn updateUi() void {
+    const val = last_value.load(.acquire);
 
     // Heap-mode label text: lv_label_set_text duplicates the buffer
     // into LVGL's pool on every call.  We can format on the stack and
     // let LVGL own the copy.
     var buf: [24]u8 = undefined;
     _ = std.fmt.bufPrint(&buf, "Count: {d}\x00", .{val}) catch |e| {
-        std.log.err("ui timer fmt: {}", .{e});
+        std.log.err("UI count format: {}", .{e});
         return;
     };
     if (counter_label) |*label| _ = label.text(@ptrCast(&buf));
@@ -128,6 +130,7 @@ fn graphicsEntry() void {
             const guard = lvgl.lock();
             defer guard.deinit();
             lvgl.tick(elapsed_ms);
+            if (ui_pending.swap(false, .monotonic)) updateUi();
             lvgl.handler();
         }
         ove.thread.sleepMs(33);
@@ -196,7 +199,7 @@ fn appMain() void {
     }
     std.log.info("LVGL widgets created", .{});
 
-    graphics_thread = Thread(4096).spawn(app_allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
+    graphics_thread = Thread(5120).spawn(app_allocator, .{ .name = "graphics", .priority = .high }, graphicsEntry, .{}) catch {
         std.log.err("Failed to spawn graphics", .{});
         return;
     };
