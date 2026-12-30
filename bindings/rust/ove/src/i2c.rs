@@ -21,7 +21,9 @@
 //!
 //! Timeouts are honoured only by the FreeRTOS STM32 driver, in whole
 //! milliseconds rounded down; Zephyr and NuttX ignore them. After validation,
-//! synchronous calls wait without a timeout for other transfers through the same handle.
+//! synchronous calls wait without a timeout for each other on the same handle.
+//! If a synchronous call and a raw async submission contend on that handle,
+//! the native layer reports `OVE_ERR_BUS_BUSY` to the second caller.
 //!
 //! Seven-bit addresses (0..127) and independent TX/RX byte counts are validated
 //! before bus effects. Trait transactions validate the address even for an

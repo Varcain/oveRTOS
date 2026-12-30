@@ -6,8 +6,10 @@
 
 //! SPI master driver — full-duplex `transfer`, with explicit CS descriptor
 //! and per-call timeout. Only the FreeRTOS STM32 driver honours the timeout,
-//! in whole milliseconds rounded down; Zephyr and NuttX ignore it. Every call
-//! first waits, with no timeout, for synchronous transfers through the same handle.
+//! in whole milliseconds rounded down; Zephyr and NuttX ignore it. Synchronous
+//! calls wait without a timeout for each other on the same handle. If a
+//! synchronous call and a raw async submission contend, the second reports
+//! `error.BusBusy`.
 //! Native counts are bytes; 16-bit mode requires even counts and u16-aligned
 //! buffers. Native TX/RX spans must be disjoint or exactly identical in-place.
 //! The supplied software CS and same-handle lock span a sequence; native

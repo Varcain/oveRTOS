@@ -42,6 +42,7 @@ enum {
 	SPI_CLOSING = 8,
 	SPI_DESTROY = 16,
 	SPI_COMPLETING = 32,
+	SPI_SYNC = 64,
 };
 #endif
 
@@ -161,6 +162,30 @@ void ove_spi_destroy(ove_spi_t spi)
 
 /* ── Operations ──────────────────────────────────────────────────── */
 
+static int spi_begin_sync(ove_spi_t spi)
+{
+	int ret = ove_mutex_lock(spi->bus_mtx, OVE_WAIT_FOREVER);
+	if (ret != OVE_OK)
+		return ret;
+#ifdef CONFIG_OVE_ASYNC
+	int idle = 0;
+	if (!__atomic_compare_exchange_n(&spi->async_busy, &idle, SPI_SYNC, 0, __ATOMIC_ACQ_REL,
+					 __ATOMIC_ACQUIRE)) {
+		ove_mutex_unlock(spi->bus_mtx);
+		return OVE_ERR_BUS_BUSY;
+	}
+#endif
+	return OVE_OK;
+}
+
+static void spi_end_sync(ove_spi_t spi)
+{
+#ifdef CONFIG_OVE_ASYNC
+	__atomic_store_n(&spi->async_busy, 0, __ATOMIC_RELEASE);
+#endif
+	ove_mutex_unlock(spi->bus_mtx);
+}
+
 static int spi_validate_transfer(ove_spi_t spi, const void *tx, void *rx, size_t len,
 				 int asynchronous)
 {
@@ -188,13 +213,15 @@ int ove_spi_transfer(ove_spi_t spi, const struct ove_spi_cs *cs, const void *tx,
 	if (ret != OVE_OK)
 		return ret;
 
-	OVE_LOCK_INFINITE(spi->bus_mtx);
+	ret = spi_begin_sync(spi);
+	if (ret != OVE_OK)
+		return ret;
 	cs_assert(cs);
 
 	ret = ove_hal_spi_transfer(spi, tx, rx, len, timeout_ns);
 
 	cs_deassert(cs);
-	ove_mutex_unlock(spi->bus_mtx);
+	spi_end_sync(spi);
 
 	return ret;
 }
@@ -228,7 +255,9 @@ int ove_spi_transfer_seq(ove_spi_t spi, const struct ove_spi_cs *cs,
 			return ret;
 	}
 
-	OVE_LOCK_INFINITE(spi->bus_mtx);
+	ret = spi_begin_sync(spi);
+	if (ret != OVE_OK)
+		return ret;
 	cs_assert(cs);
 
 	for (i = 0; i < num_xfers; i++) {
@@ -240,7 +269,7 @@ int ove_spi_transfer_seq(ove_spi_t spi, const struct ove_spi_cs *cs,
 	}
 
 	cs_deassert(cs);
-	ove_mutex_unlock(spi->bus_mtx);
+	spi_end_sync(spi);
 
 	return ret;
 }

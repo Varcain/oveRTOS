@@ -32,10 +32,11 @@
 //! ```
 //!
 //! Calls block in thread context. One sequence holds the supplied software
-//! chip select and the mutex for its ove handle. Reserve/coordinate the
-//! physical bus separately from other handles and native users, including
-//! asynchronous operations. Native hardware selection/controller locks may
-//! end between segments on NuttX/Zephyr. Unequal slices use up to two native
+//! chip select and the mutex that serializes synchronous calls on its handle.
+//! If a synchronous call and a raw async submission contend on that handle,
+//! the native layer reports `OVE_ERR_BUS_BUSY` to the second caller. Coordinate
+//! other handles and native users separately. Native hardware selection and
+//! controller locks may end between segments on NuttX/Zephyr. Unequal slices use up to two native
 //! segments; each has its own timeout. Only STM32 FreeRTOS honors timeouts,
 //! rounded down to milliseconds. Read filler is backend-defined and may
 //! contain the initial RX contents. These APIs do not establish async

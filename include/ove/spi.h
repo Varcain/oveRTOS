@@ -28,8 +28,8 @@
  * Timeouts: only the FreeRTOS STM32 driver honours @c timeout_ns, rounded
  * down to whole milliseconds (submillisecond values give a zero HAL wait budget).
  * Zephyr and NuttX ignore it and rely on their drivers' own timeouts.  On
- * every engine the call first waits, with no timeout, for the bus lock held
- * by another synchronous transfer through the same ove handle.
+ * every engine synchronous calls wait without a timeout for the bus lock
+ * held by another synchronous transfer through the same handle.
  *
  * Transfer counts are bytes in both 8-bit and 16-bit modes. In 16-bit mode
  * every nonempty count must be even and every non-NULL buffer must be aligned
@@ -39,10 +39,13 @@
  * checked before software CS or transfer state changes; all nonempty sequence
  * records are checked first. The caller supplies the full valid memory spans.
  *
- * Locking excludes other synchronous calls through the same ove handle.
- * Coordinate synchronous and asynchronous use: async does not take that mutex.
- * A sequence retains its supplied software CS across segments; native hardware CS and native-global
- * controller locking may end between segments (notably on NuttX and Zephyr).
+ * The mutex serializes synchronous calls. Async submissions skip the mutex. If a
+ * synchronous transfer and an async operation contend on the same handle,
+ * the second returns @c OVE_ERR_BUS_BUSY. Async work holds the handle through
+ * provider retirement and releases it before callback dispatch.
+ * A sequence retains its supplied software CS across segments.
+ * Native hardware CS and controller locking may end between segments
+ * on NuttX and Zephyr.
  * Independently initialized handles and native driver users need external
  * coordination. Keep the handle's configuration stable during each call.
  *

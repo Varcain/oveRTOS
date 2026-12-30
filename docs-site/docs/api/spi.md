@@ -4,7 +4,7 @@ Header: `ove/spi.h` | Kconfig: `CONFIG_OVE_SPI` | Selects: `OVE_SYNC`, `OVE_GPIO
 
 ## Overview
 
-SPI master driver with configurable clock/mode, thread-safe bus locking, and portable chip-select management via GPIO. Only the FreeRTOS STM32 driver honours `timeout_ns`, in whole milliseconds rounded down (submillisecond values give a zero HAL wait budget); Zephyr and NuttX ignore it and rely on their drivers' own timeouts. Every call first waits, with no timeout, for the bus lock held by another synchronous transfer through the same ove handle. In `ove_spi_transfer_seq()` the timeout applies to each segment, not the whole sequence.
+SPI master driver with configurable clock/mode, thread-safe bus locking, and portable chip-select management via GPIO. Only the FreeRTOS STM32 driver honours `timeout_ns`, in whole milliseconds rounded down (submillisecond values give a zero HAL wait budget); Zephyr and NuttX ignore it and rely on their drivers' own timeouts. Each validated synchronous call waits, with no timeout, for the bus lock held by another synchronous transfer through the same ove handle. In `ove_spi_transfer_seq()` the timeout applies to each segment, not the whole sequence.
 
 ## Configuration
 
@@ -14,11 +14,14 @@ count. TX/RX buffers may be disjoint or exactly identical for in-place transfers
 partial overlap is rejected. All nonempty sequence records are validated before
 software CS or transfer state changes. Zero-length records are skipped.
 
-The mutex serializes synchronous calls through one ove handle. Coordinate
-synchronous and async use separately: async does not take that mutex. A sequence retains its supplied
-software CS, while native hardware CS and controller locking may end between
-segments on NuttX and Zephyr. Coordinate other handles and native driver users
-externally. Read-only transmit filler is backend-defined: it may be zero, all
+Async submissions skip the mutex. If synchronous and async operations
+contend on the same handle, the second returns `OVE_ERR_BUS_BUSY` before any
+transfer. Async ownership lasts through provider retirement and ends before
+callback dispatch. Quiesce synchronous callers before closing the handle.
+
+A sequence retains its supplied software CS. Native hardware CS and
+controller locking may end between segments on NuttX and Zephyr.
+Coordinate other handles and native driver users externally. Read-only transmit filler is backend-defined: it may be zero, all
 ones, or the initial RX contents. Supply explicit TX data when it matters.
 
 The STM32 FreeRTOS synchronous adapter splits large requests into whole-frame

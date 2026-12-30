@@ -27,13 +27,13 @@ namespace ove
  * @brief RAII wrapper around an oveRTOS SPI bus controller.
  *
  * Timeouts are honoured only by the FreeRTOS STM32 driver, in whole
- * milliseconds rounded down; Zephyr and NuttX ignore them.  Every call first
- * waits, with no timeout, for synchronous transfers through the same handle (see the
- * timeout note on @ref ove_spi). Counts are bytes; 16-bit mode requires even
- * counts and uint16_t-aligned buffers. Raw buffers must cover the full count
- * and be disjoint or exactly identical for in-place operation. The mutex
- * serializes one ove handle; supplied software CS spans a sequence, while
- * native hardware CS/controller locking may end between segments.
+ * milliseconds rounded down; Zephyr and NuttX ignore them.  Synchronous calls
+ * wait without a timeout for each other on the same handle. If a synchronous
+ * call and a raw async submission contend, the second reports Error::BusBusy.
+ * Counts are bytes. In 16-bit mode, counts must be even and buffers must
+ * be uint16_t-aligned. Raw buffers must cover the full count and be disjoint
+ * or exactly identical for in-place operation. Supplied software CS spans a
+ * sequence. Native hardware CS and locking may end between segments.
  *
  * Async use through handle() follows the C retention contract: final callbacks
  * run in task context after native submission/provider accesses retire. Keep

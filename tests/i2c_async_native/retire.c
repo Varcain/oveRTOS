@@ -14,7 +14,9 @@
 /* A missing retirement entrypoint is used only by the parent comparison. */
 extern void ove_i2c_async_retired(ove_i2c_t i2c) __attribute__((weak));
 enum { DELAYED, INLINE_GATE, REJECT_GATE, INLINE_COMPLETE };
-static unsigned mode;
+static unsigned mode, sync_calls;
+static int probe_sync;
+static void *submit(void *arg);
 static atomic_uint callbacks, closes, frees, submissions, depth, overlap;
 static atomic_int completion_result;
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -50,6 +52,7 @@ static void reset(void)
 	reinit_storage = NULL;
 	atomic_store(&close_returned, 0);
 	mode = DELAYED;
+	sync_calls = probe_sync = 0;
 	allocation = NULL;
 }
 void *i2c_test_malloc(size_t size)
@@ -117,6 +120,18 @@ int ove_hal_i2c_validate_transfer(ove_i2c_t i2c, size_t tx_len, size_t rx_len, i
 	(void)asynchronous;
 	return OVE_OK;
 }
+static int sync_transfer(void)
+{
+	++sync_calls;
+	if (probe_sync) {
+		int rc;
+		submit(&rc);
+		assert_int_equal(rc, OVE_ERR_BUS_BUSY);
+		assert_null(active->pending_cb);
+		assert_null(active->pending_ud);
+	}
+	return OVE_ERR_IO;
+}
 int ove_hal_i2c_write(ove_i2c_t i2c, uint16_t addr, const void *data, size_t len, uint64_t timeout)
 {
 	(void)i2c;
@@ -124,7 +139,7 @@ int ove_hal_i2c_write(ove_i2c_t i2c, uint16_t addr, const void *data, size_t len
 	(void)data;
 	(void)len;
 	(void)timeout;
-	return OVE_ERR_NOT_SUPPORTED;
+	return sync_transfer();
 }
 int ove_hal_i2c_read(ove_i2c_t i2c, uint16_t addr, void *data, size_t len, uint64_t timeout)
 {
@@ -133,7 +148,7 @@ int ove_hal_i2c_read(ove_i2c_t i2c, uint16_t addr, void *data, size_t len, uint6
 	(void)data;
 	(void)len;
 	(void)timeout;
-	return OVE_ERR_NOT_SUPPORTED;
+	return sync_transfer();
 }
 int ove_hal_i2c_write_read(ove_i2c_t i2c, uint16_t addr, const void *tx, size_t tx_len, void *rx,
 			   size_t rx_len, uint64_t timeout)
@@ -145,7 +160,7 @@ int ove_hal_i2c_write_read(ove_i2c_t i2c, uint16_t addr, const void *tx, size_t 
 	(void)rx;
 	(void)rx_len;
 	(void)timeout;
-	return OVE_ERR_NOT_SUPPORTED;
+	return sync_transfer();
 }
 int ove_hal_i2c_async_prepare(void)
 {
@@ -325,6 +340,52 @@ static void test_prepare_failure_does_not_publish_operation(void **state)
 	assert_int_equal(result, OVE_ERR_NO_MEMORY);
 	assert_int_equal(atomic_load(&submissions), 0);
 	assert_int_equal(atomic_load(&callbacks), 0);
+}
+static void test_async_blocks_sync(void **state)
+{
+	(void)state;
+	reset();
+	ove_i2c_storage_t storage;
+	init(&storage);
+	unsigned char byte = 0, data;
+	int rc;
+	submit(&rc);
+	assert_int_equal(rc, OVE_OK);
+	assert_int_equal(ove_i2c_write(active, 0x43, &byte, 1, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(ove_i2c_read(active, 0x43, &byte, 1, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(ove_i2c_write_read(active, 0x43, &byte, 1, &data, 1, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(ove_i2c_reg_write(active, 0x43, 1, &byte, 1, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(ove_i2c_reg_read(active, 0x43, 1, &byte, 1, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(ove_i2c_probe(active, 0x43, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(sync_calls, 0);
+	ove_i2c_async_complete(active, OVE_OK);
+	assert_int_equal(atomic_load(&callbacks), 1);
+	ove_i2c_deinit(active);
+}
+static void test_sync_blocks_async(void **state)
+{
+	(void)state;
+	reset();
+	ove_i2c_storage_t storage;
+	init(&storage);
+	unsigned char byte = 0, data;
+	int rc;
+	probe_sync = 1;
+	assert_int_equal(ove_i2c_write(active, 0x43, &byte, 1, 0), OVE_ERR_IO);
+	assert_int_equal(ove_i2c_read(active, 0x43, &byte, 1, 0), OVE_ERR_IO);
+	assert_int_equal(ove_i2c_write_read(active, 0x43, &byte, 1, &data, 1, 0), OVE_ERR_IO);
+	assert_int_equal(ove_i2c_reg_write(active, 0x43, 1, &byte, 1, 0), OVE_ERR_IO);
+	assert_int_equal(ove_i2c_reg_read(active, 0x43, 1, &byte, 1, 0), OVE_ERR_IO);
+	assert_int_equal(ove_i2c_probe(active, 0x43, 0), OVE_ERR_IO);
+	probe_sync = 0;
+	assert_int_equal(sync_calls, 6);
+	assert_int_equal(atomic_load(&submissions), 0);
+	assert_int_equal(atomic_load(&callbacks), 0);
+	submit(&rc);
+	assert_int_equal(rc, OVE_OK);
+	ove_i2c_async_complete(active, OVE_OK);
+	assert_int_equal(atomic_load(&callbacks), 1);
+	ove_i2c_deinit(active);
 }
 static void test_busy_preserves_pending_metadata(void **state)
 {
@@ -653,6 +714,8 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_rejection_with_close_releases_without_notification),
 		cmocka_unit_test(test_reentrant_submit_waits_for_provider_access),
 		cmocka_unit_test(test_prepare_failure_does_not_publish_operation),
+		cmocka_unit_test(test_async_blocks_sync),
+		cmocka_unit_test(test_sync_blocks_async),
 		cmocka_unit_test(test_busy_preserves_pending_metadata),
 		cmocka_unit_test(test_inactive_completion_does_not_replay),
 		cmocka_unit_test(test_callback_can_deinit_and_reinitialize),

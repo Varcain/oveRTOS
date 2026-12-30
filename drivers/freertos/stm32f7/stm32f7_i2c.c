@@ -235,7 +235,7 @@ static int sync_claim(struct ove_i2c *i2c)
 	int running = scheduler_running();
 	UBaseType_t saved = taskENTER_CRITICAL_FROM_ISR();
 #ifdef CONFIG_OVE_ASYNC
-	busy = __atomic_load_n(&i2c->async_busy, __ATOMIC_ACQUIRE);
+	busy = __atomic_load_n(&i2c->async_busy, __ATOMIC_ACQUIRE) & OVE_I2C_ASYNC_ACTIVE;
 #endif
 	if (!busy && running)
 		i2c->waiter = xTaskGetCurrentTaskHandle();
@@ -633,7 +633,7 @@ static void i2c_done(I2C_HandleTypeDef *hi2c, int result)
 		return;
 	}
 #ifdef CONFIG_OVE_ASYNC
-	if (!__atomic_load_n(&i2c->async_busy, __ATOMIC_ACQUIRE))
+	if (!(__atomic_load_n(&i2c->async_busy, __ATOMIC_ACQUIRE) & OVE_I2C_ASYNC_ACTIVE))
 		return;
 	if (result == OVE_OK && i2c->async_rx != NULL) {
 		void *rx = i2c->async_rx;

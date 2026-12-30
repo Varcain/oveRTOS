@@ -14,7 +14,10 @@
 /* A missing retirement entrypoint is used only by the parent comparison. */
 extern void ove_spi_async_retired(ove_spi_t spi) __attribute__((weak));
 enum { DELAYED, INLINE_GATE, REJECT_GATE, INLINE_COMPLETE };
-static unsigned mode;
+static unsigned mode, sync_calls;
+static int probe_sync;
+static void *submit(void *arg);
+static atomic_uint cs_changes;
 static atomic_uint callbacks, closes, frees, submissions, depth, overlap, selected;
 static atomic_int completion_result;
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -52,6 +55,8 @@ static void reset(void)
 	reinit_storage = NULL;
 	atomic_store(&close_returned, 0);
 	mode = DELAYED;
+	sync_calls = probe_sync = 0;
+	atomic_store(&cs_changes, 0);
 	allocation = NULL;
 }
 void *spi_test_malloc(size_t size)
@@ -69,10 +74,28 @@ void spi_test_free(void *pointer)
 		allocation = NULL;
 	}
 }
+static int sync_transfer(void)
+{
+	++sync_calls;
+	if (probe_sync) {
+		int rc;
+		submit(&rc);
+		assert_int_equal(rc, OVE_ERR_BUS_BUSY);
+		assert_null(active->pending_cb);
+		assert_null(active->pending_ud);
+	}
+	return sync_calls == 3 ? OVE_ERR_IO : OVE_OK;
+}
 int ove_gpio_set(unsigned int port, unsigned int pin, int value)
 {
 	assert_int_equal(port, 2);
 	assert_int_equal(pin, 7);
+	atomic_fetch_add(&cs_changes, 1);
+	if (value && probe_sync) {
+		int rc;
+		submit(&rc);
+		assert_int_equal(rc, OVE_ERR_BUS_BUSY);
+	}
 	atomic_store(&selected, !value);
 	return OVE_OK;
 }
@@ -128,7 +151,7 @@ int ove_hal_spi_transfer(ove_spi_t spi, const void *write, void *read, size_t le
 	(void)read;
 	(void)len;
 	(void)timeout;
-	return OVE_ERR_NOT_SUPPORTED;
+	return sync_transfer();
 }
 int ove_hal_spi_async_prepare(void)
 {
@@ -297,6 +320,50 @@ static void test_prepare_failure_does_not_publish_operation(void **state)
 	assert_int_equal(result, OVE_ERR_NO_MEMORY);
 	assert_int_equal(atomic_load(&submissions), 0);
 	assert_int_equal(atomic_load(&callbacks), 0);
+}
+static void test_async_blocks_sync(void **state)
+{
+	(void)state;
+	reset();
+	ove_spi_storage_t storage;
+	init(&storage);
+	unsigned char byte = 0;
+	const struct ove_spi_xfer seq[] = {{&byte, NULL, 1}, {NULL, &byte, 1}};
+	int rc;
+	submit(&rc);
+	assert_int_equal(rc, OVE_OK);
+	assert_int_equal(ove_spi_transfer(active, &cs, &byte, NULL, 1, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(ove_spi_transfer_seq(active, &cs, seq, 2, 0), OVE_ERR_BUS_BUSY);
+	assert_int_equal(sync_calls, 0);
+	assert_int_equal(atomic_load(&cs_changes), 1);
+	assert_true(atomic_load(&selected));
+	ove_spi_async_complete(active, OVE_OK);
+	assert_int_equal(atomic_load(&callbacks), 1);
+	ove_spi_deinit(active);
+}
+static void test_sync_blocks_async(void **state)
+{
+	(void)state;
+	reset();
+	ove_spi_storage_t storage;
+	init(&storage);
+	unsigned char byte = 0;
+	const struct ove_spi_xfer seq[] = {{&byte, NULL, 1}, {NULL, &byte, 1}};
+	int rc;
+	probe_sync = 1;
+	assert_int_equal(ove_spi_transfer(active, &cs, &byte, NULL, 1, 0), OVE_OK);
+	assert_int_equal(ove_spi_transfer_seq(active, &cs, seq, 2, 0), OVE_ERR_IO);
+	probe_sync = 0;
+	assert_int_equal(sync_calls, 3);
+	assert_int_equal(atomic_load(&submissions), 0);
+	assert_int_equal(atomic_load(&callbacks), 0);
+	assert_int_equal(atomic_load(&cs_changes), 4);
+	assert_null(storage.pending_cs);
+	submit(&rc);
+	assert_int_equal(rc, OVE_OK);
+	ove_spi_async_complete(active, OVE_OK);
+	assert_int_equal(atomic_load(&callbacks), 1);
+	ove_spi_deinit(active);
 }
 static void test_busy_preserves_pending_metadata(void **state)
 {
@@ -603,6 +670,8 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_rejection_with_close_releases_without_notification),
 		cmocka_unit_test(test_reentrant_submit_waits_for_provider_access),
 		cmocka_unit_test(test_prepare_failure_does_not_publish_operation),
+		cmocka_unit_test(test_async_blocks_sync),
+		cmocka_unit_test(test_sync_blocks_async),
 		cmocka_unit_test(test_busy_preserves_pending_metadata),
 		cmocka_unit_test(test_inactive_completion_does_not_replay),
 		cmocka_unit_test(test_callback_can_deinit_and_reinitialize),

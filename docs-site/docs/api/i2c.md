@@ -6,6 +6,10 @@ Header: `ove/i2c.h` | Kconfig: `CONFIG_OVE_I2C` | Selects: `OVE_SYNC`
 
 I2C master driver with configurable bus speed, thread-safe bus locking, register-level convenience functions, and device probing. All addresses are 7-bit. Only the FreeRTOS STM32 driver honours `timeout_ns`, in whole milliseconds rounded down (anything under 1 ms times out at once); Zephyr and NuttX ignore it and rely on their drivers' own timeouts. After validation, synchronous calls wait without a timeout for the bus lock held by another synchronous transfer through the same handle. A transfer the FreeRTOS STM32 driver abandons on a timeout or an error leaves the bus released. Before the scheduler starts, that driver refuses `ove_i2c_write_read()` with more than two bytes to write (`OVE_ERR_NOT_SUPPORTED`): it runs on interrupts, which FreeRTOS keeps masked until then. `ove_i2c_write_read()` with nothing to write is a plain read.
 
+Async submissions skip the mutex. If synchronous and async operations
+contend on the same handle, the second returns `OVE_ERR_BUS_BUSY` before any
+transfer. Async ownership lasts through provider retirement and ends before
+callback dispatch. Quiesce synchronous callers before closing the handle.
 
 Addresses above `0x7f` return `OVE_ERR_INVALID_PARAM` before locking, I/O or async
 publication. TX and RX have independent byte counts. STM32 FreeRTOS accepts up

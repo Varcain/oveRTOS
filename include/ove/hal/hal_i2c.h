@@ -110,6 +110,11 @@ int ove_hal_i2c_read(ove_i2c_t i2c, uint16_t addr, void *buf, size_t len, uint64
 int ove_hal_i2c_write_read(ove_i2c_t i2c, uint16_t addr, const void *tx, size_t tx_len, void *rx,
 			   size_t rx_len, uint64_t timeout_ns);
 
+#ifdef CONFIG_OVE_ASYNC
+/* Only this bit of async_busy identifies an active async operation. */
+#define OVE_I2C_ASYNC_ACTIVE 1
+#endif
+
 /** Establish the permanent task-context retirement service before admission.
  * Thread context only.
  * Failure retains no operation; retrying preparation is permitted.

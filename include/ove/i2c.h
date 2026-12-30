@@ -55,7 +55,10 @@
  * Zephyr and NuttX ignore @c timeout_ns
  * and rely on their drivers' own timeouts. After validation, each synchronous
  * call waits, with no timeout, for the bus lock held by another synchronous
- * transfer through the same handle.
+ * transfer through the same handle. Async submissions skip the mutex. If a
+ * synchronous transfer and an async operation contend on the same handle,
+ * the second returns @c OVE_ERR_BUS_BUSY. Async work holds the handle through
+ * provider retirement and releases it before callback dispatch.
  *
  * @note Requires @c CONFIG_OVE_I2C.  When the option is disabled every
  *       function is replaced by a no-op stub that returns

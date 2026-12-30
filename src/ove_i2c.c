@@ -42,12 +42,13 @@ static int i2c_validate_transfer(ove_i2c_t i2c, uint16_t addr, size_t tx_len, si
 
 #ifdef CONFIG_OVE_ASYNC
 enum {
-	I2C_ACTIVE = 1,
+	I2C_ACTIVE = OVE_I2C_ASYNC_ACTIVE,
 	I2C_SUBMITTING = 2,
 	I2C_RESULT = 4,
 	I2C_CLOSING = 8,
 	I2C_DESTROY = 16,
 	I2C_COMPLETING = 32,
+	I2C_SYNC = 64,
 };
 #endif
 
@@ -162,6 +163,30 @@ void ove_i2c_destroy(ove_i2c_t i2c)
 
 /* ── Operations ──────────────────────────────────────────────────── */
 
+static int i2c_begin_sync(ove_i2c_t i2c)
+{
+	int ret = ove_mutex_lock(i2c->bus_mtx, OVE_WAIT_FOREVER);
+	if (ret != OVE_OK)
+		return ret;
+#ifdef CONFIG_OVE_ASYNC
+	int idle = 0;
+	if (!__atomic_compare_exchange_n(&i2c->async_busy, &idle, I2C_SYNC, 0, __ATOMIC_ACQ_REL,
+					 __ATOMIC_ACQUIRE)) {
+		ove_mutex_unlock(i2c->bus_mtx);
+		return OVE_ERR_BUS_BUSY;
+	}
+#endif
+	return OVE_OK;
+}
+
+static void i2c_end_sync(ove_i2c_t i2c)
+{
+#ifdef CONFIG_OVE_ASYNC
+	__atomic_store_n(&i2c->async_busy, 0, __ATOMIC_RELEASE);
+#endif
+	ove_mutex_unlock(i2c->bus_mtx);
+}
+
 int ove_i2c_write(ove_i2c_t i2c, uint16_t addr, const void *data, size_t len, uint64_t timeout_ns)
 {
 	int ret;
@@ -173,9 +198,11 @@ int ove_i2c_write(ove_i2c_t i2c, uint16_t addr, const void *data, size_t len, ui
 	if (ret != OVE_OK)
 		return ret;
 
-	OVE_LOCK_INFINITE(i2c->bus_mtx);
+	ret = i2c_begin_sync(i2c);
+	if (ret != OVE_OK)
+		return ret;
 	ret = ove_hal_i2c_write(i2c, addr, data, len, timeout_ns);
-	ove_mutex_unlock(i2c->bus_mtx);
+	i2c_end_sync(i2c);
 
 	return ret;
 }
@@ -191,9 +218,11 @@ int ove_i2c_read(ove_i2c_t i2c, uint16_t addr, void *buf, size_t len, uint64_t t
 	if (ret != OVE_OK)
 		return ret;
 
-	OVE_LOCK_INFINITE(i2c->bus_mtx);
+	ret = i2c_begin_sync(i2c);
+	if (ret != OVE_OK)
+		return ret;
 	ret = ove_hal_i2c_read(i2c, addr, buf, len, timeout_ns);
-	ove_mutex_unlock(i2c->bus_mtx);
+	i2c_end_sync(i2c);
 
 	return ret;
 }
@@ -212,12 +241,14 @@ int ove_i2c_write_read(ove_i2c_t i2c, uint16_t addr, const void *tx, size_t tx_l
 
 	/* Nothing to write is a plain read on every engine, rather than a
 	 * zero-length write each backend treats its own way. */
-	OVE_LOCK_INFINITE(i2c->bus_mtx);
+	ret = i2c_begin_sync(i2c);
+	if (ret != OVE_OK)
+		return ret;
 	if (tx_len == 0)
 		ret = ove_hal_i2c_read(i2c, addr, rx, rx_len, timeout_ns);
 	else
 		ret = ove_hal_i2c_write_read(i2c, addr, tx, tx_len, rx, rx_len, timeout_ns);
-	ove_mutex_unlock(i2c->bus_mtx);
+	i2c_end_sync(i2c);
 
 	return ret;
 }
@@ -243,9 +274,11 @@ int ove_i2c_reg_write(ove_i2c_t i2c, uint16_t addr, uint8_t reg, const void *dat
 	if (len > 0)
 		memcpy(&buf[1], data, len);
 
-	OVE_LOCK_INFINITE(i2c->bus_mtx);
+	ret = i2c_begin_sync(i2c);
+	if (ret != OVE_OK)
+		return ret;
 	ret = ove_hal_i2c_write(i2c, addr, buf, 1 + len, timeout_ns);
-	ove_mutex_unlock(i2c->bus_mtx);
+	i2c_end_sync(i2c);
 
 	return ret;
 }
@@ -262,9 +295,11 @@ int ove_i2c_reg_read(ove_i2c_t i2c, uint16_t addr, uint8_t reg, void *buf, size_
 	if (ret != OVE_OK)
 		return ret;
 
-	OVE_LOCK_INFINITE(i2c->bus_mtx);
+	ret = i2c_begin_sync(i2c);
+	if (ret != OVE_OK)
+		return ret;
 	ret = ove_hal_i2c_write_read(i2c, addr, &reg, 1, buf, len, timeout_ns);
-	ove_mutex_unlock(i2c->bus_mtx);
+	i2c_end_sync(i2c);
 
 	return ret;
 }
@@ -282,9 +317,11 @@ int ove_i2c_probe(ove_i2c_t i2c, uint16_t addr, uint64_t timeout_ns)
 	if (ret != OVE_OK)
 		return ret;
 
-	OVE_LOCK_INFINITE(i2c->bus_mtx);
+	ret = i2c_begin_sync(i2c);
+	if (ret != OVE_OK)
+		return ret;
 	ret = ove_hal_i2c_write(i2c, addr, NULL, 0, timeout_ns);
-	ove_mutex_unlock(i2c->bus_mtx);
+	i2c_end_sync(i2c);
 
 	return ret;
 }
