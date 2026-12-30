@@ -38,7 +38,8 @@ MAX_QSPI=$((16 * 1024 * 1024))
 
 command -v "$OPENOCD" >/dev/null 2>&1 || { echo "not found: $OPENOCD" >&2; exit 1; }
 
-LEN=$(stat -c%s "$CPIO")
+CPIO_REAL=$(realpath -- "$CPIO")
+LEN=$(stat -c%s "$CPIO_REAL")
 if [ "$LEN" -gt "$MAX_QSPI" ]; then
 	echo "rootfs too large for QSPI: $LEN > $MAX_QSPI" >&2
 	exit 1
@@ -46,7 +47,6 @@ fi
 
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
-CPIO_REAL=$(realpath "$CPIO")
 CPIO_OPENOCD="$TMPDIR/rootfs.cpio"
 ln -s "$CPIO_REAL" "$CPIO_OPENOCD"
 
