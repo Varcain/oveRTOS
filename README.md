@@ -69,13 +69,18 @@ Every binding lowers to the same FFI symbols. Per-call wrapper overhead is bench
 
 ### C++23 — RAII, `Result<T>`, std-composable
 
-Built with `-std=c++23`. Fallible operations return `ove::Result<T>` (an alias for `std::expected<T, ove::Error>`); forever-blocking forms return `void` and abort on substrate failure. `ove::Mutex` satisfies the `Lockable` named requirement and composes directly with `std::lock_guard` / `std::scoped_lock`.
+Built with `-std=c++23`. Check `ove::Result<T>` (an alias for `std::expected<T, ove::Error>`) even on blocking queue and stream transfers. `ove::Mutex` satisfies the `Lockable` named requirement and composes directly with `std::lock_guard` / `std::scoped_lock`.
+
+Direct construction of queues, streams, threads, network interfaces, sockets and listeners calls `OVE_STATIC_INIT_ASSERT` on startup failure and aborts if the hook returns, even in release builds. For recovery in either heap mode, construct with `ove::defer_init` and check the result of `queue.init()`, `stream.init(trigger)`, `thread.start(...)`, `iface.init()` or `open()` on a socket or listener.
 
 **Heap** — kernel objects allocated by `_create()` under the hood; the wrapper itself lives on the heap via `std::make_unique`. The `unique_ptr` destructors at shutdown invoke `ove_*_destroy` and free the wrapper.
 
 ```cpp
 #include <ove/ove.hpp>
+#include <chrono>
 #include <memory>
+#include <mutex>
+#include <stdint.h>
 using namespace std::chrono_literals;
 
 /* Pointer holders are file-scope so the C-callback thread entries can
@@ -101,9 +106,13 @@ static void producer_fn(void *)
 
 static void consumer_fn(void *)
 {
-    uint32_t v;
     while (true) {
-        counter_queue->receive(v);                     // forever-blocking, void
+        auto received = counter_queue->receive();      // Result<uint32_t>
+        if (!received) {
+            OVE_LOG_ERR("consumer: receive failed");
+            return;
+        }
+        const uint32_t v = *received;
         {
             std::lock_guard<ove::Mutex> g(*value_mutex);
             last_value = v;
@@ -127,10 +136,11 @@ void ove_main()
 }
 ```
 
-**Zero-heap** — same wrappers, file-scope objects: the wrapper class carries the kernel-object storage (and thread stack) inline as members; the constructors run during static init and call `ove_*_init()` with pointers into those members. No heap, no `operator new`. Move/copy are deleted on every wrapper in zero-heap mode so each instance is structurally pinned to its file-scope address.
+**Zero-heap** — the file-scope objects below hold kernel storage and thread stacks inline. Their constructors run during static initialization. These objects cannot be copied or moved, so their storage stays at a fixed address.
 
 ```cpp
 #include <ove/ove.hpp>
+#include <stdint.h>
 
 static ove::Queue<uint32_t, 8> counter_queue;
 static ove::Mutex              value_mutex;
@@ -147,7 +157,7 @@ static ove::Thread<4096> cons_thread(consumer_fn, nullptr,
 void ove_main() { ove::run(); }
 ```
 
-**Other std-mirror conveniences:** `ove::stop_token` / `ove::stop_source` for cooperative cancellation, `ove::Error` round-tripping through `std::error_code`, and `Result<T>` returns on every payload-bearing call (`http_client.get(...)` → `Result<Response>`, `ove::dns::resolve(...)` → `Result<Address>`, `ove::sntp::get_utc()` → `Result<uint32_t>`).
+**Other std-mirror conveniences** include `ove::stop_token` / `ove::stop_source` for cooperative cancellation, `ove::Error` round-tripping through `std::error_code`, and typed results (`http_client.get(...)` → `Result<Response>`, `ove::dns::resolve(...)` → `Result<Address>`, `ove::sntp::get_utc()` → `Result<uint32_t>`).
 
 ### Rust — `no_std`, errors-as-values
 

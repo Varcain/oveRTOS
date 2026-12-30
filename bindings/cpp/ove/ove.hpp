@@ -35,11 +35,14 @@
  *   - Mark dtors and move operations `noexcept`.  No `throw` anywhere.
  *   - Mark error-returning calls `[[nodiscard]]`.  Lift the substrate's
  *     `int rc` into a `Result<T>` (see @ref error.hpp) via
- *     @ref from_rc / @ref from_rc(int, T&&).  Forever-blocking
- *     primitives that cannot meaningfully fail at runtime (e.g.
- *     @ref Mutex::lock, @ref Queue::send) abort via
- *     @c OVE_STATIC_INIT_ASSERT instead — failure there means a stale
- *     handle, which is a programming error.
+ *     @ref from_rc / @ref from_rc(int, T&&).  Blocking queue and
+ *     stream transfers also return checked results.  Check the byte
+ *     count on stream success, which can be short or zero.
+ *   - @ref Mutex::lock calls @c OVE_STATIC_INIT_ASSERT on failure and
+ *     aborts if the hook returns, even in release builds.  The same
+ *     applies to direct construction of queues, streams, threads,
+ *     network interfaces, sockets and listeners.  For checked startup
+ *     in place, construct these owners with @c ove::defer_init.
  *
  * @section build Build profile
  *

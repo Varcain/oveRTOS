@@ -1,5 +1,5 @@
 PROJECT_NAME           = "oveRTOS C++ API"
-PROJECT_BRIEF          = "C++20 RAII wrappers for the oveRTOS C API"
+PROJECT_BRIEF          = "C++23 RAII wrappers for the oveRTOS C API"
 INPUT                  = bindings/cpp/ove docs-site/doxygen/doxygen-cpp-mainpage.md
 USE_MDFILE_AS_MAINPAGE = docs-site/doxygen/doxygen-cpp-mainpage.md
 RECURSIVE              = YES

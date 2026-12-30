@@ -144,7 +144,7 @@ No manual `_create()` / `_destroy()` — C++ constructors and destructors handle
 
 | C++ API | C Equivalent | Purpose |
 |---------|-------------|---------|
-| `ove::Queue<T, N>` | `ove_queue_create` | Typed fixed-size queue, `Result<void>` returns |
+| `ove::Queue<T, N>` | `ove_queue_create` | Blocking `send(item)` and `receive(out)` return `Result<void>`, while `receive()` returns `Result<T>` |
 | `ove::Mutex` | `ove_mutex_create` | RAII mutex, satisfies `std::Lockable` |
 | `ove::Thread<N>` | `ove_thread_create` | Thread with compile-time stack, `jthread`-style cancel |
 | `ove::Timer` | `ove_timer_create` | Periodic callback timer |

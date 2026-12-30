@@ -1,7 +1,7 @@
 # oveRTOS C++ API Reference {#mainpage}
 
 C++23 RAII wrappers for the oveRTOS embedded RTOS framework.
-These wrappers provide type-safe, move-only handles with automatic resource
+These wrappers provide type-safe handles with automatic resource
 cleanup, compile-time stack sizing, `Result<T>` (`std::expected`-based)
 error handling, and fluent LVGL widget builders.
 
@@ -15,7 +15,7 @@ Include every module at once with the umbrella header:
 
 ## Error handling
 
-Every fallible operation returns `ove::Result<T>` — an alias for
+Checked operations return `ove::Result<T>` — an alias for
 `std::expected<T, ove::Error>`. The error side is a typed
 `enum class ove::Error` mirroring every substrate `OVE_ERR_*`
 constant, and round-trips through `std::error_code` via the
@@ -35,10 +35,44 @@ auto sent = sock.send(buf, len);  // Result<size_t>
 if (sent && *sent == len) { /* fully sent */ }
 ```
 
-Forever-blocking forms (`lock()`, `send()` without a timeout, …)
-return `void` and abort via `OVE_STATIC_INIT_ASSERT` on substrate
-failure — a substrate error in an indefinite wait is treated as a
-programming error rather than a recoverable condition.
+Check blocking transfers even when the wait has no deadline.
+
+- On a queue, `send(item)` and `receive(out)` return `Result<void>`. Read
+  `out` only on success. Use `receive()` for a `Result<T>` when `T` supports
+  nonthrowing default and move construction.
+- On a stream, `send(std::span<const std::byte>)` and
+  `receive(std::span<std::byte>)` return `Result<size_t>`. Check the byte
+  count on success. A transfer can be short or return zero bytes.
+
+`ove::Mutex::lock()` returns `void`. On failure it calls
+`OVE_STATIC_INIT_ASSERT` and aborts if the hook returns, even with `NDEBUG`.
+
+### Resource startup
+
+Direct construction of the owners below follows the same failure policy
+as `Mutex::lock()`. For recoverable startup in either heap mode, construct
+an empty owner with `ove::defer_init` and check the `Result<void>` from
+the corresponding operation before use.
+
+| Owner | Checked startup in place |
+|-------|--------------------------|
+| `ove::Queue<T, N>` | `queue.init()` |
+| `ove::Stream<N>` | `stream.init(trigger)` |
+| `ove::Thread<N>` | `thread.start(entry, ctx, prio, name)` |
+| `ove::NetIf` | `iface.init()` |
+| `ove::TcpSocket`, `ove::UdpSocket`, `ove::TcpListener` | `socket.open()` or `listener.open()` |
+
+For an incoming connection, pass an unopened client to a listening socket.
+
+```cpp
+ove::TcpSocket client{ove::defer_init};
+if (auto status = listener.accept(client); !status)
+    return status;
+```
+
+An empty owner can retry after startup failure. Starting a live owner
+returns `Error::Busy` and preserves its handle. Serialize startup, moves
+and teardown with all other access to the owner.
 
 ## Wrapper Classes
 
@@ -46,7 +80,7 @@ programming error rather than a recoverable condition.
 
 | Class | Header | Description |
 |-------|--------|-------------|
-| `ove::Thread<StackSize>` | `ove/thread.hpp` | Compile-time stack-sized thread with move semantics |
+| `ove::Thread<StackSize>` | `ove/thread.hpp` | Thread with compile-time stack size |
 | `ove::Mutex` | `ove/sync.hpp` | Non-recursive mutex |
 | `ove::RecursiveMutex` | `ove/sync.hpp` | Recursive mutex |
 | `ove::Semaphore` | `ove/sync.hpp` | Counting semaphore |
@@ -91,7 +125,7 @@ programming error rather than a recoverable condition.
 
 | Class / namespace | Header | Description |
 |-------|--------|-------------|
-| `ove::net::` | `ove/net.hpp` | Sockets, addresses, DNS helpers |
+| `ove::NetIf`, `ove::TcpSocket`, `ove::UdpSocket`, `ove::TcpListener` | `ove/net.hpp` | Network interface, sockets and TCP listener |
 | `ove::tls::` | `ove/net_tls.hpp` | TLS session wrapper (mbedTLS) |
 | `ove::http::Client` | `ove/net_http.hpp` | HTTP/1.1 client |
 | `ove::mqtt::Client` | `ove/net_mqtt.hpp` | MQTT 3.1.1 client |
@@ -125,9 +159,9 @@ When `CONFIG_OVE_LVGL` is enabled, `ove/lvgl.hpp` provides:
 ## Design Principles
 
 - **RAII**: All kernel objects are released in destructors. No manual `_destroy()` calls needed.
-- **Move-only**: Handles are non-copyable, preventing double-free.
+- **Ownership** — The owners listed under Resource startup are non-copyable. Only heap builds support moving them.
 - **Compile-time configuration**: Template parameters encode stack sizes and queue depths.
-- **`Result<T>` everywhere**: Fallible operations return `std::expected`-based results with a typed `Error` enum — no magic-number return codes, no out-parameters for byte counts or response objects.
+- **Typed errors** — `Result<T>` carries a value or an `ove::Error`. Some calls, including timed stream transfers, write counts through output parameters.
 - **std-composability**: `ove::Mutex` satisfies the `Lockable` requirement (composes with `std::lock_guard`, `std::scoped_lock`); `ove::stop_token` / `ove::stop_source` mirror their `std::` counterparts; `ove::this_thread::*` mirrors `std::this_thread::*`.
 - **[Minimal overhead](https://varcain.github.io/oveRTOS/benchmarks/)**: Wrappers inline to the underlying C API; per-op cost is benchmarked across all bindings on every commit.
 

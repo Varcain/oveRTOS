@@ -44,6 +44,7 @@ namespace ove
 struct defer_init_t {
 	explicit constexpr defer_init_t() = default;
 };
+/** Pass this tag to defer resource startup until a checked call. */
 inline constexpr defer_init_t defer_init{};
 
 /* ------------------------------------------------------------------ */
