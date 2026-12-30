@@ -214,7 +214,8 @@ OVE_NODISCARD int ove_audio_graph_connect(struct ove_audio_graph *g, unsigned in
  * this buffer instead of calling @c calloc, and @ref ove_audio_graph_deinit
  * will not free it.  This is the only way to build a graph under
  * @c CONFIG_OVE_ZERO_HEAP.  Use @ref OVE_AUDIO_GRAPH_STORAGE_BYTES to size
- * the backing array.
+ * the backing array. Build checks the base address for two-byte alignment
+ * with S16 outputs only and four-byte alignment with any S32 or F32 output.
  *
  * @param[in] g        Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @param[in] storage  Pointer to caller-owned memory (≥ @p size bytes).
@@ -331,6 +332,11 @@ int ove_audio_graph_destroy(struct ove_audio_graph *g);
  * returns @c OVE_ERR_INVALID_PARAM before configuring that node.
  * Earlier callbacks may run again when you connect the input and retry.
  * Callback errors propagate unchanged.
+ *
+ * Build packs S32 and F32 outputs before S16 outputs without padding.
+ * Unknown output formats or insufficient storage alignment return
+ * @c OVE_ERR_INVALID_PARAM. Size overflow returns @c OVE_ERR_NO_MEMORY.
+ * These failures leave the graph idle and do not clear caller storage.
  *
  * @param[in] g  Graph instance in the @c OVE_AUDIO_GRAPH_IDLE state.
  * @return 0 on success, negative error code on failure (e.g. cycle

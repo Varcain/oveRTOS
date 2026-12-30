@@ -167,6 +167,10 @@ class Graph
 	/// Finalize the graph topology.
 	/// Reaching a processor or sink without an input connection returns
 	/// Error::InvalidParam before configuring that node.
+	/// Build packs S32/F32 outputs before S16 without padding. Unknown
+	/// formats or misaligned storage return Error::InvalidParam. Align
+	/// storage to four bytes for S32/F32 or two bytes for S16 alone.
+	/// Size overflow returns Error::NoMemory.
 	[[nodiscard]] Result<void> build() noexcept
 	{
 		if (!initialized_)

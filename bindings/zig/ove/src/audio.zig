@@ -88,6 +88,10 @@ pub const Graph = struct {
 
     /// Reaching a processor or sink without an input connection returns
     /// error.InvalidParam before configuring that node.
+    /// Build packs S32/F32 outputs before S16 without padding. Unknown
+    /// formats or misaligned storage return error.InvalidParam. Align
+    /// storage to four bytes for S32/F32 or two bytes for S16 alone.
+    /// Size overflow returns error.OutOfMemory.
     pub fn build(self: *Graph) Error!void {
         self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_build(&self.raw));

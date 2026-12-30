@@ -360,6 +360,114 @@ OVE_NODISCARD static int add_chain(struct ove_audio_graph *g)
 	return r;
 }
 
+static int configure_test_format(void *ctx, const struct ove_audio_fmt *in,
+				 struct ove_audio_fmt *out)
+{
+	(void)in;
+	*out = *(struct ove_audio_fmt *)ctx;
+	return OVE_OK;
+}
+
+static const struct ove_audio_node_ops test_format_ops = {
+	.configure = configure_test_format,
+	.process = mock_process,
+};
+
+static void add_mixed_chain(void)
+{
+	static struct ove_audio_fmt fmt = {
+		.sample_rate = 48000,
+		.channels = 1,
+		.sample_fmt = OVE_AUDIO_FMT_F32,
+	};
+	int src =
+		ove_audio_graph_add_node(&g, &mock_source_ops, NULL, "src", OVE_AUDIO_NODE_SOURCE);
+	int conv = ove_audio_graph_add_node(&g, &test_format_ops, &fmt, "to-f32",
+					    OVE_AUDIO_NODE_PROCESSOR);
+	int sink = ove_audio_graph_add_node(&g, &mock_sink_ops, NULL, "sink", OVE_AUDIO_NODE_SINK);
+	OVE_TEST_ASSERT_OK(ove_audio_graph_connect(&g, src, conv));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_connect(&g, conv, sink));
+}
+
+static void test_graph_build_mixed_alignment(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(graph_init(&g, 3));
+	add_mixed_chain();
+	OVE_TEST_ASSERT_OK(ove_audio_graph_build(&g));
+	uintptr_t s16 = (uintptr_t)g.buffers[0].data;
+	uintptr_t f32 = (uintptr_t)g.buffers[1].data;
+	ove_audio_graph_deinit(&g);
+	assert_int_equal(s16 % _Alignof(int16_t), 0);
+	assert_int_equal(f32 % _Alignof(float), 0);
+	assert_true(s16 + 6 <= f32 || f32 + 12 <= s16);
+}
+
+static void test_graph_build_storage_alignment(void **state)
+{
+	(void)state;
+	_Alignas(4) uint8_t buf[20];
+	memset(buf, 0xa5, sizeof(buf));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_init(&g, 3));
+	add_mixed_chain();
+	OVE_TEST_ASSERT_OK(ove_audio_graph_set_buf_storage(&g, buf + 2, 18));
+	assert_int_equal(ove_audio_graph_build(&g), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_IDLE);
+	for (size_t i = 0; i < sizeof(buf); i++)
+		assert_int_equal(buf[i], 0xa5);
+
+	/* Three mono frames fit exactly when the wider output comes first. */
+	OVE_TEST_ASSERT_OK(ove_audio_graph_set_buf_storage(&g, buf, 18));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_build(&g));
+	assert_ptr_equal(g.buffers[1].data, buf);
+	assert_ptr_equal(g.buffers[0].data, buf + 12);
+	ove_audio_graph_deinit(&g);
+
+	OVE_TEST_ASSERT_OK(ove_audio_graph_init(&g, 3));
+	OVE_TEST_ASSERT_OK(add_chain(&g));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_set_buf_storage(&g, buf + 1, 12));
+	assert_int_equal(ove_audio_graph_build(&g), OVE_ERR_INVALID_PARAM);
+	OVE_TEST_ASSERT_OK(ove_audio_graph_set_buf_storage(&g, buf + 2, 12));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_build(&g));
+	ove_audio_graph_deinit(&g);
+}
+
+static void check_invalid_output(unsigned int frames, struct ove_audio_fmt fmt, int expected)
+{
+	_Alignas(4) uint8_t buf[4] = {0};
+	OVE_TEST_ASSERT_OK(ove_audio_graph_init(&g, frames));
+	OVE_TEST_ASSERT_OK(ove_audio_graph_set_buf_storage(&g, buf, sizeof(buf)));
+	assert_int_equal(ove_audio_graph_add_node(&g, &test_format_ops, &fmt, "src",
+						  OVE_AUDIO_NODE_SOURCE),
+			 0);
+	assert_int_equal(ove_audio_graph_build(&g), expected);
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_IDLE);
+	assert_null(g.buffers[0].data);
+	ove_audio_graph_deinit(&g);
+}
+
+static void test_graph_build_unknown_format(void **state)
+{
+	(void)state;
+	struct ove_audio_fmt fmt = {
+		.sample_rate = 48000,
+		.channels = 1,
+		.sample_fmt = OVE_AUDIO_SAMPLE_FMT_MAX_ENUM,
+	};
+	check_invalid_output(1, fmt, OVE_ERR_INVALID_PARAM);
+}
+
+static void test_graph_build_size_overflow(void **state)
+{
+	(void)state;
+	struct ove_audio_fmt fmt = {
+		.sample_rate = 48000,
+		.channels = 1U << 31,
+		.sample_fmt = OVE_AUDIO_FMT_S32,
+	};
+	check_invalid_output(1U << 31, fmt, OVE_ERR_NO_MEMORY);
+}
+
 static void test_graph_build_storage_too_small(void **state)
 {
 	(void)state;
@@ -1752,6 +1860,10 @@ int test_audio_run(void)
 		cmocka_unit_test_setup(test_graph_build_simple, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_missing_sink_input, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_missing_processor_input, audio_setup),
+		cmocka_unit_test_setup(test_graph_build_mixed_alignment, audio_setup),
+		cmocka_unit_test_setup(test_graph_build_storage_alignment, audio_setup),
+		cmocka_unit_test_setup(test_graph_build_unknown_format, audio_setup),
+		cmocka_unit_test_setup(test_graph_build_size_overflow, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_storage_too_small, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_without_storage, audio_setup),
 		cmocka_unit_test_setup(test_graph_build_cycle_rejected, audio_setup),

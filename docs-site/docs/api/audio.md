@@ -27,7 +27,7 @@ outlive it. Use `raw()` only to borrow an initialized graph under the C
 synchronization rules. Leave initialization and teardown to the wrapper.
 Zero-heap graphs with identical `create` template arguments share storage.
 For overlapping lifetimes use `init()` and attach separate buffers with
-`ove_audio_graph_set_buf_storage()`.
+`ove_audio_graph_set_buf_storage()`. Align each pool to four bytes to support all formats.
 
 ## Zig graph ownership
 
@@ -43,7 +43,7 @@ context valid through their final use, including any destroy callback.
 Reserve a separate buffer pool for each graph using `setBufStorage` and
 keep it in place through teardown. Zero-heap graphs that need intermediate
 buffers require this storage before `build()`. Heap builds can allocate
-the buffers during `build()` if you omit it.
+the buffers during `build()` if you omit it. Declare the pool with `align(4)` to support all formats.
 
 ## Rust graph migration
 
@@ -70,7 +70,7 @@ previous graph finishes dropping. Stopping the graph keeps its buffer.
 Forgetting the graph reserves it permanently. Use separate expansions
 for simultaneous graphs. Heap builds allow repeated independent calls.
 In both modes `Graph::new_with_storage` rejects an empty slice or a base
-address that lacks four-byte alignment with `Error::InvalidParam`.
+address that lacks four-byte alignment with `Error::InvalidParam`, even for S16-only graphs.
 
 Both `Graph::add_processor` and `graph_add_processor` now require
 `T: AudioProcessor + Send` and still take `&'static mut T`. The callback runs
@@ -291,7 +291,19 @@ int add_my_node(void *my_ctx)
 
 ## Buffer Storage and Zero-Heap Mode
 
-The graph holds one intermediate audio buffer per non-sink node. In heap mode the buffers are allocated by `ove_audio_graph_build()`; in zero-heap mode the caller must supply storage before `build()`:
+The graph holds one intermediate buffer per non-sink node. Build packs
+S32 and F32 outputs before S16 outputs without padding. Sum the output
+byte counts to size the pool exactly. Execution order stays unchanged.
+
+Align the pool to four bytes for any S32 or F32 output. Two bytes suffice
+for S16 alone at the C API. Build returns `OVE_ERR_INVALID_PARAM` for an
+unknown output format or insufficient alignment and `OVE_ERR_NO_MEMORY`
+for size overflow or too little storage. The graph stays idle on these
+errors and build leaves the pool untouched. Attach corrected storage and
+retry if needed.
+
+Heap builds allocate the pool if omitted. In zero-heap mode supply storage
+before calling `build()`.
 
 ```c
 /* Compile-time storage upper bound. */

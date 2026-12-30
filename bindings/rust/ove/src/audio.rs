@@ -190,6 +190,11 @@ pub unsafe fn graph_connect(
 /// Reaching a processor or sink without an input connection returns
 /// [`Error::InvalidParam`] before configuring that node. Also reports
 /// callback errors, format mismatches, cycles, or OOM.
+/// Build packs S32/F32 outputs before S16 without padding. Unknown output
+/// formats or misaligned storage return [`Error::InvalidParam`]. Raw storage
+/// requires four-byte alignment for S32/F32 or two bytes for S16 alone.
+/// [`Graph::new_with_storage`] always requires four-byte alignment.
+/// Size overflow returns [`Error::NoMemory`].
 pub unsafe fn graph_build(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_build(graph) };
     Error::from_code(rc)

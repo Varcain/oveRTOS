@@ -11,10 +11,7 @@
 
 /* ── Helpers ────────────────────────────────────────────────────── */
 
-/* Returns uint64_t (not size_t/unsigned int) so the product can't wrap before
- * the caller's `bs > SIZE_MAX - total_size` overflow guard runs — on a 32-bit
- * target size_t is the same width as the multiply, so an unsigned-int product
- * would silently truncate a pathological frames/channels config. */
+/* Build has already checked that each negotiated output fits in size_t. */
 static uint64_t buf_byte_size(const struct ove_audio_fmt *fmt, unsigned int frames)
 {
 	return (uint64_t)frames * fmt->channels * ove_audio_sample_size(fmt->sample_fmt);
@@ -243,8 +240,9 @@ int ove_audio_graph_build(struct ove_audio_graph *g)
 	/* Validate non-sink nodes produced valid output formats */
 	for (unsigned int i = 0; i < g->node_count; i++) {
 		if (g->nodes[i].type != OVE_AUDIO_NODE_SINK) {
-			if (g->nodes[i].out_fmt.channels == 0 ||
-			    g->nodes[i].out_fmt.sample_rate == 0)
+			const struct ove_audio_fmt *fmt = &g->nodes[i].out_fmt;
+			unsigned int width = ove_audio_sample_size(fmt->sample_fmt);
+			if (!fmt->channels || !fmt->sample_rate || (width != 2 && width != 4))
 				return OVE_ERR_INVALID_PARAM;
 		}
 	}
@@ -263,22 +261,30 @@ int ove_audio_graph_build(struct ove_audio_graph *g)
 	size_t total_size = 0;
 	size_t offsets[OVE_AUDIO_GRAPH_MAX_NODES] = {0};
 
-	for (unsigned int i = 0; i < g->node_count; i++) {
-		offsets[i] = total_size;
-		if (g->nodes[i].type != OVE_AUDIO_NODE_SINK) {
-			uint64_t bs = buf_byte_size(&g->nodes[i].out_fmt, g->frames_per_period);
-			/* Overflow check: reject pathological configs before calloc.
-			 * bs is uint64_t so the comparison catches a product that
-			 * exceeds size_t on a 32-bit target. */
-			if (bs > (uint64_t)(SIZE_MAX - total_size))
+	/* Pack S32/F32 before S16 so odd sample counts need no padding. */
+	size_t alignment = 2;
+	for (size_t width = 4; width >= 2; width /= 2) {
+		for (unsigned int i = 0; i < g->node_count; i++) {
+			const struct ove_audio_node *node = &g->nodes[i];
+			if (node->type == OVE_AUDIO_NODE_SINK ||
+			    ove_audio_sample_size(node->out_fmt.sample_fmt) != width)
+				continue;
+
+			if (width > alignment)
+				alignment = width;
+			uint64_t samples = (uint64_t)g->frames_per_period * node->out_fmt.channels;
+			if (samples > (SIZE_MAX - total_size) / width)
 				return OVE_ERR_NO_MEMORY;
-			total_size += (size_t)bs;
+			offsets[i] = total_size;
+			total_size += (size_t)samples * width;
 		}
 	}
 
 	if (total_size > 0) {
 		if (g->buf_storage_size > 0) {
 			/* Caller-provided storage (required under CONFIG_OVE_ZERO_HEAP). */
+			if ((uintptr_t)g->buf_storage % alignment)
+				return OVE_ERR_INVALID_PARAM;
 			if (g->buf_storage_size < total_size)
 				return OVE_ERR_NO_MEMORY;
 			memset(g->buf_storage, 0, total_size);
