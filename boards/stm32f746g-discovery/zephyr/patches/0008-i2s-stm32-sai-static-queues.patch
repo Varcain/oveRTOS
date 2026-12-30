@@ -1,0 +1,42 @@
+drivers/i2s: embed STM32 SAI queue storage in each stream
+
+The driver allocates its stream queue at startup even though it also
+defines a separate unused queue for each instance. This prevents SAI
+initialization when the kernel heap is disabled. Give each stream its
+own buffer at the configured capacity and drop the unused queues.
+
+diff --git a/drivers/i2s/i2s_stm32_sai.c b/drivers/i2s/i2s_stm32_sai.c
+--- a/drivers/i2s/i2s_stm32_sai.c
++++ b/drivers/i2s/i2s_stm32_sai.c
+@@ -91,4 +91,5 @@ struct stream {
+
+-	int32_t state;
+-	struct k_msgq queue;
++	int32_t state;
++	struct k_msgq queue;
++	char queue_buffer[sizeof(struct queue_item) * CONFIG_I2S_STM32_SAI_BLOCK_COUNT];
+
+@@ -439,8 +440,4 @@ static int i2s_stm32_sai_initialize(const struct device *dev)
+
+-	ret = k_msgq_alloc_init(&dev_data->stream.queue, sizeof(struct queue_item),
+-				CONFIG_I2S_STM32_SAI_BLOCK_COUNT);
+-	if (ret < 0) {
+-		LOG_ERR("k_msgq_alloc_init(): <FAILED>");
+-		return ret;
+-	}
++	k_msgq_init(&dev_data->stream.queue, dev_data->stream.queue_buffer,
++		    sizeof(struct queue_item), CONFIG_I2S_STM32_SAI_BLOCK_COUNT);
+
+@@ -983,9 +980,6 @@
+                                                                                                    \
+-	DEVICE_DT_INST_DEFINE(index, &i2s_stm32_sai_initialize, NULL, &sai_data_##index,           \
+-			      &sai_config_##index, POST_KERNEL, CONFIG_I2S_INIT_PRIORITY,          \
+-			      &i2s_stm32_driver_api);                                              \
+-                                                                                                   \
+-	K_MSGQ_DEFINE(queue_##index, sizeof(struct queue_item), CONFIG_I2S_STM32_SAI_BLOCK_COUNT,  \
+-		      4);
++	DEVICE_DT_INST_DEFINE(index, &i2s_stm32_sai_initialize, NULL, &sai_data_##index,           \
++			      &sai_config_##index, POST_KERNEL, CONFIG_I2S_INIT_PRIORITY,          \
++			      &i2s_stm32_driver_api);
+
+ DT_INST_FOREACH_STATUS_OKAY(I2S_STM32_SAI_INIT)
