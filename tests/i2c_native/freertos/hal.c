@@ -21,6 +21,7 @@ bool ove_is_in_isr(void)
 
 unsigned i2c_hal_calls;
 bool i2c_pending_tx;
+void (*i2c_polled_hook)(void);
 uint16_t i2c_hal_address, i2c_hal_sizes[2];
 uint32_t i2c_hal_frames[2];
 static HAL_StatusTypeDef record(I2C_HandleTypeDef *handle, uint16_t address, uint16_t size,
@@ -61,6 +62,8 @@ HAL_StatusTypeDef HAL_I2C_Master_Transmit(I2C_HandleTypeDef *handle, uint16_t ad
 {
 	(void)data;
 	(void)timeout;
+	if (i2c_polled_hook)
+		i2c_polled_hook();
 	return record(handle, address, size, 0);
 }
 HAL_StatusTypeDef HAL_I2C_Master_Receive(I2C_HandleTypeDef *handle, uint16_t address, uint8_t *data,

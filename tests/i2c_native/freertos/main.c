@@ -10,6 +10,7 @@
 
 extern unsigned i2c_hal_calls;
 extern bool i2c_pending_tx;
+extern void (*i2c_polled_hook)(void);
 extern uint16_t i2c_hal_address, i2c_hal_sizes[2];
 extern uint32_t i2c_hal_frames[2];
 static unsigned locks, callbacks, failures;
@@ -94,6 +95,34 @@ static void check_budgets(void)
 	}
 	check(0, "missing tick rate expectations");
 }
+static void during_write(void)
+{
+	int result = ove_hal_i2c_write_read_async(&storage, 0x50, tx, 1, NULL, 0);
+	check(result == OVE_ERR_BUS_BUSY, "polled write excludes direct async submission");
+	xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+}
+static void check_notification(uint32_t expected, const char *name)
+{
+	uint32_t value;
+	check(xTaskNotifyWait(0, UINT32_MAX, &value, 0) == pdTRUE && value == expected, name);
+}
+static void check_polled_notifications(void)
+{
+	TaskHandle_t self = xTaskGetCurrentTaskHandle();
+	xTaskNotify(self, 0x1234, eSetValueWithOverwrite);
+	check(ove_i2c_write_read(&storage, 0x1a, tx, 2, rx, 2, OVE_WAIT_FOREVER) == OVE_OK,
+	      "codec register read");
+	check_notification(0x1234, "register read preserves pending value");
+
+	xTaskNotify(self, 0, eNoAction);
+	check(ove_i2c_read(&storage, 0x50, rx, 1, OVE_WAIT_FOREVER) == OVE_OK, "plain read");
+	check_notification(0, "plain read preserves zero-valued wake");
+
+	i2c_polled_hook = during_write;
+	check(ove_i2c_write(&storage, 0x1a, tx, 4, OVE_WAIT_FOREVER) == OVE_OK, "codec write");
+	i2c_polled_hook = NULL;
+	check_notification(1, "write preserves notification received during transfer");
+}
 static void run(void *argument)
 {
 	(void)argument;
@@ -167,6 +196,7 @@ static void run(void *argument)
 		      memcmp(&storage, &snapshot, sizeof(storage)) == 0,
 	      "direct HAL async rejects invalid address before phase publication");
 	check_budgets();
+	check_polled_notifications();
 	ove_mutex_deinit(storage.bus_mtx);
 	printf("ARM I2C native counts: failures=%u\n", failures);
 	semihosting_exit(failures != 0);

@@ -215,34 +215,30 @@ static void i2c_reset(struct ove_i2c *i2c)
 	irq_enable(i2c->instance, 1);
 }
 
-/* Before the scheduler starts there is no task to claim the peripheral
- * for or to notify, and FreeRTOS keeps interrupts masked from its first
- * object on (the bus mutex is one), so only the polled transfers can run;
- * the caller is then the only thread there is. */
+/* Before the scheduler starts there is no task to notify.  FreeRTOS keeps
+ * interrupts masked after creating the bus mutex, so only polled transfers
+ * can run. */
 static int scheduler_running(void)
 {
 	return xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED;
 }
 
-/* Claims the peripheral for a blocking call, or refuses while an
- * asynchronous transfer is in flight.  Publishing the caller as the waiter
- * is the claim, and also routes the completion interrupts to it.  The check
- * and the claim are one critical section, as is the asynchronous side's
- * (which may run in an interrupt), so the two cannot both win. */
-static int sync_claim(struct ove_i2c *i2c)
+/* Check and claim under the same mask as asynchronous submission.  A
+ * polled call has no task to wake, so the controller's own address marks
+ * it busy without borrowing the caller's notification slot. */
+static int sync_claim(struct ove_i2c *i2c, TaskHandle_t waiter)
 {
 	int busy = 0;
-	int running = scheduler_running();
 	UBaseType_t saved = taskENTER_CRITICAL_FROM_ISR();
 #ifdef CONFIG_OVE_ASYNC
 	busy = __atomic_load_n(&i2c->async_busy, __ATOMIC_ACQUIRE) & OVE_I2C_ASYNC_ACTIVE;
 #endif
-	if (!busy && running)
-		i2c->waiter = xTaskGetCurrentTaskHandle();
+	if (!busy)
+		i2c->waiter = waiter ? (void *)waiter : i2c;
 	taskEXIT_CRITICAL_FROM_ISR(saved);
 	if (busy)
 		return OVE_ERR_BUS_BUSY;
-	if (running)
+	if (waiter)
 		(void)ulTaskNotifyTake(pdTRUE, 0); /* drop a stale notification */
 	return OVE_OK;
 }
@@ -254,10 +250,10 @@ static int sync_claim(struct ove_i2c *i2c)
  * nothing arrives once the waiter is cleared. */
 static void sync_release(struct ove_i2c *i2c)
 {
-	if (i2c->waiter == NULL)
-		return; /* claimed before the scheduler started */
+	void *waiter = i2c->waiter;
 	i2c->waiter = NULL;
-	(void)ulTaskNotifyTake(pdTRUE, 0);
+	if (waiter != i2c)
+		(void)ulTaskNotifyTake(pdTRUE, 0);
 }
 
 /* Finishes a polled transfer: a failed or timed-out one may have left the
@@ -307,7 +303,7 @@ static int i2c_write_then_read(struct ove_i2c *i2c, uint16_t addr, const void *t
 
 	if (!scheduler_running())
 		return OVE_ERR_NOT_SUPPORTED; /* its interrupts are masked until then */
-	int rc = sync_claim(i2c);
+	int rc = sync_claim(i2c, xTaskGetCurrentTaskHandle());
 	if (rc != OVE_OK)
 		return rc;
 	clear_stale_error(h);
@@ -334,7 +330,7 @@ int ove_hal_i2c_write(ove_i2c_t i2c, uint16_t addr, const void *data, size_t len
 	if (validation != OVE_OK)
 		return validation;
 
-	int rc = sync_claim(i2c);
+	int rc = sync_claim(i2c, NULL);
 	if (rc != OVE_OK)
 		return rc;
 	clear_stale_error(&i2c->hal_handle);
@@ -352,7 +348,7 @@ int ove_hal_i2c_read(ove_i2c_t i2c, uint16_t addr, void *buf, size_t len, uint64
 	if (validation != OVE_OK)
 		return validation;
 
-	int rc = sync_claim(i2c);
+	int rc = sync_claim(i2c, NULL);
 	if (rc != OVE_OK)
 		return rc;
 	clear_stale_error(&i2c->hal_handle);
@@ -386,7 +382,7 @@ int ove_hal_i2c_write_read(ove_i2c_t i2c, uint16_t addr, const void *tx, size_t 
 		mem_addr = (uint16_t)(((const uint8_t *)tx)[0] << 8 | ((const uint8_t *)tx)[1]);
 		mem_size = I2C_MEMADD_SIZE_16BIT;
 	}
-	int rc = sync_claim(i2c);
+	int rc = sync_claim(i2c, NULL);
 	if (rc != OVE_OK)
 		return rc;
 	clear_stale_error(&i2c->hal_handle);
@@ -624,8 +620,10 @@ int ove_hal_i2c_write_read_async(ove_i2c_t i2c, uint16_t addr, const void *tx, s
 static void i2c_done(I2C_HandleTypeDef *hi2c, int result)
 {
 	struct ove_i2c *i2c = handle_owner(hi2c);
-	TaskHandle_t waiter = i2c->waiter;
+	void *waiter = i2c->waiter;
 
+	if (waiter == i2c)
+		return;
 	if (waiter != NULL) {
 		BaseType_t woken = pdFALSE;
 		vTaskNotifyGiveFromISR(waiter, &woken);
