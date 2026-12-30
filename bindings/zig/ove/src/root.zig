@@ -53,7 +53,7 @@
 //! | `Stream` | Variable-length byte-stream ring buffer |
 //! | `Watchdog` | Hardware watchdog timer |
 //! | `time` | Monotonic clock, sleep, deadline helpers |
-//! | `gpio`, `led`, `uart`, `i2c`, `spi`, `board`, `bsp` | Hardware I/O and board services |
+//! | `gpio`, `led`, `uart`, `I2c`, `spi`, `board`, `bsp` | Hardware I/O and board services |
 //! | `audio`, `fs`, `nvs` | Audio graph, filesystem, non-volatile storage |
 //! | `net`, `net_http`, `net_httpd`, `net_mqtt`, `net_sntp`, `net_tls` | Sockets, HTTP client/server, MQTT, SNTP, TLS |
 //! | `shell`, `console`, `log` | Console I/O, shell command registration, `std.log` facade |
@@ -314,7 +314,7 @@ pub const uart = @import("uart.zig");
 /// SPI bus master driver.
 pub const spi = @import("spi.zig");
 /// I2C bus master driver.
-pub const i2c = @import("i2c.zig");
+pub const I2c = @import("i2c.zig");
 
 /// Power management framework: sleep states, wake sources, power domains.
 pub const pm = @import("pm.zig");

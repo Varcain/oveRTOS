@@ -2211,6 +2211,13 @@ fn testWorkqueueRaiiDrop() !void {
     defer work.deinit() catch @panic("workqueue cleanup failed");
 }
 
+fn testI2cDisabled() !void {
+    var slot: ove.I2c.Storage = .{};
+    var empty = std.heap.FixedBufferAllocator.init(&.{});
+    try expectErrorIs(ove.I2c.init(empty.allocator(), .{ .instance = 1 }), error.NotSupported);
+    try expectErrorIs(ove.I2c.initIn(&slot, .{ .instance = 1 }), error.NotSupported);
+}
+
 fn testSpiTransferRxCapacity() !void {
     const tx = [_]u8{ 1, 2 };
     var rx: [3]u8 = undefined;
@@ -2625,6 +2632,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .name = "is_pending", .func = testWorkIsPending },
         .{ .name = "raii_drop", .func = testWorkqueueRaiiDrop },
         .{ .name = "context_per_item", .func = testWorkContextPerItem },
+    });
+
+    runSuite("I2C", &.{
+        .{ .name = "disabled", .func = testI2cDisabled },
     });
 
     runSuite("SPI", &.{

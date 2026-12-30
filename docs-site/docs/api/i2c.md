@@ -92,6 +92,27 @@ if (auto status = bus.open(cfg); !status)
 
 See [controller lifetimes and retry](../internals/binding-semantics.md#spi-and-i2c).
 
+### Synchronous Zig ownership
+
+Choose an explicit controller index. Speed defaults to `.standard` (100 kHz).
+Use `.fast` for 400 kHz or `.fast_plus` for 1 MHz.
+
+```zig
+var storage: ove.I2c.Storage = .{};
+var bus = try ove.I2c.initIn(&storage, .{ .instance = 1, .speed = .fast });
+defer bus.deinit();
+var data: [2]u8 = undefined;
+try bus.writeRead(0x42, &.{0x10}, &data, .millis(20));
+try bus.probe(0x50, null);
+```
+
+For allocator-backed storage, use `try ove.I2c.init(allocator, config)`.
+Both constructors work in either heap mode. Replace `ove.i2c` calls with
+`write`, `read`, `writeRead`, `regWrite`, `regRead` and `probe` on the owner.
+Pass a seven-bit address on each call and a final `?ove.Duration` for the
+transfer timeout. `null` requests an indefinite wait. The native driver
+rules above apply. See [owner lifetimes](../internals/binding-semantics.md#spi-and-i2c).
+
 ### Synchronous Rust ownership and traits
 
 Use ordinary Rust configuration and an exclusive owner; application FFI and a

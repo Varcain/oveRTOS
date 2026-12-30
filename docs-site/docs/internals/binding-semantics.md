@@ -946,6 +946,15 @@ Only heap owners can move. Borrow `handle()` for C interop without closing it.
 Keep zero-heap owners stationary and alive until all raw async callbacks and
 active calls finish.
 
+Zig `ove.I2c` borrows transfer slices only for the call. Never copy a live
+owner. Keep its allocator alive or its initialized `Storage` stationary
+through `deinit()`. A second claim on the same slot or controller returns
+`error.Busy`. Failed initialization releases any claim it acquired.
+Stop all users before cleanup. Repeated cleanup is harmless and subsequent
+calls return `error.BadHandle`. For raw or async access, acquire and manage
+a separate handle through `ove.ffi`. Never close the owner's handle or submit
+async work through it because native close can defer teardown.
+
 Rust owners are documented with examples in the API references.
 
 - `Spi`/`Spi16`, `I2c` and their `AsyncSpi*`/`AsyncI2c` forms take ordinary
