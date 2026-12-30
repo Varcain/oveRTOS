@@ -4,16 +4,8 @@
 //
 // This file is part of oveRTOS.
 
-//! Async GPIO input wrapper using the existing `ove_gpio_irq_register`
-//! callback path — no new C-side API needed.
-//!
-//! The pattern differs slightly from stream / queue / sem / eventgroup
-//! because GPIO interrupts are edge-triggered events rather than
-//! "data became available". We pair an `AtomicWaker` with an
-//! `AtomicBool` latch: the IRQ trampoline sets the bool and wakes the
-//! waker; the consumer clears the bool on drain. This guards against
-//! the edge firing between user-side "register waker" and "go to
-//! sleep".
+//! Async GPIO input. The IRQ callback latches an edge and wakes the waiter.
+//! Multiple edges before the next poll coalesce into one event.
 
 use core::future::poll_fn;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -21,13 +13,13 @@ use core::task::Poll;
 
 use embassy_sync::waitqueue::AtomicWaker;
 
-use crate::error::Result;
+use crate::bindings;
+use crate::error::{Error, Result};
 use crate::gpio::{self, GpioIrqMode, GpioPin};
 
 /// Async wrapper around a GPIO input pin.
 ///
-/// Methods take `&'static self` because the C-side `ove_gpio_irq_register`
-/// callback retains a pointer to the internal state.
+/// The IRQ callback retains a pointer to this input for the registration's lifetime.
 pub struct AsyncInput {
     pin: GpioPin,
     pending: AtomicBool,
@@ -50,24 +42,35 @@ impl AsyncInput {
         }
     }
 
-    /// Register the IRQ trampoline and enable interrupts for `mode`
-    /// (rising / falling / both). Must be called exactly once.
+    /// Register and enable interrupts from thread context. A fresh registration
+    /// discards stale events before enabling delivery. An edge during enable
+    /// can wake a previously registered waker even if enable fails.
+    ///
+    /// # Errors
+    /// Registration failure leaves the existing owner untouched. Failed enable
+    /// returns its error after successful rollback and allows a retry. If
+    /// rollback fails, the cleanup error takes precedence and the pin stays
+    /// registered. [`Error::Busy`] can mean contention or incomplete rollback.
+    /// Coordinate ownership of this pin before retrying [`gpio::irq_unregister`]
+    /// so you cannot remove another caller's registration.
     pub fn arm(&'static self, mode: GpioIrqMode) -> Result<()> {
-        // SAFETY: 'static self; trampoline reinterprets user_data as
-        // &'static AsyncInput.
-        unsafe {
-            gpio::irq_register(
-                self.pin,
-                mode,
+        // SAFETY: both callbacks receive the same static input, which stays
+        // valid even if rollback fails or an IRQ is still running.
+        let rc = unsafe {
+            bindings::ove_gpio_irq_arm(
+                self.pin.port,
+                self.pin.pin,
+                mode as bindings::ove_gpio_irq_mode_t,
                 Some(gpio_irq_trampoline),
                 self as *const Self as *mut core::ffi::c_void,
-            )?;
-        }
-        gpio::irq_enable(self.pin)
+                Some(prepare_input),
+            )
+        };
+        Error::from_code(rc)
     }
 
-    /// Await the next edge event. Returns immediately if an edge has
-    /// fired since the last call to this function.
+    /// Await an edge after [`Self::arm`] succeeds. Use one waiter with an
+    /// ISR-safe waker. A latched edge completes the wait immediately.
     pub async fn wait_for_event(&'static self) {
         poll_fn(|cx| {
             // Fast path: drain any latched edge.
@@ -94,6 +97,13 @@ impl AsyncInput {
     pub fn pin(&self) -> GpioPin {
         self.pin
     }
+}
+
+unsafe extern "C" fn prepare_input(user_data: *mut core::ffi::c_void) {
+    // SAFETY: arm supplied a static input. Previous callbacks have returned
+    // and C has yet to open delivery for the new registration.
+    let this = unsafe { &*user_data.cast::<AsyncInput>() };
+    this.pending.store(false, Ordering::Relaxed);
 }
 
 unsafe extern "C" fn gpio_irq_trampoline(

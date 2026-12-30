@@ -1182,7 +1182,7 @@ state it the same way, including where an engine does **not** guarantee it.
 | Thread entry | the new thread, which ends on return | deinit / destroy waits for the return or skips entry before FreeRTOS scheduler startup |
 | Heap thread discard (C, Rust and C++ captures) | the destroyer before FreeRTOS scheduler startup | completed before destroy returns if registered and entry skipped |
 | Timer | FreeRTOS timer task, Zephyr system work queue, NuttX HPWORK or host dispatcher thread | One running or queued callback may still run after stop. On FreeRTOS, more can run if the caller outranks the timer task. Deinit and destroy wait for a running callback and require a valid [cleanup context](../api/timers.md#cleanup-context). |
-| GPIO interrupt | interrupt context on every engine (host: the injecting thread) | disable / unregister from thread context: no call starts or is running (single core); not guaranteed from a higher-priority interrupt |
+| GPIO interrupt | interrupt context on every engine (host: the injecting thread) | Successful disable or unregister from thread context leaves no active callback. Retry on `Busy` and retain data until unregister succeeds. |
 | Work item | the work queue's thread, one item at a time | `ove_work_cancel` / deinit drain it |
 | PM policy | the engine's low-priority PM thread, without the PM lock, with the `user_data` registered alongside it | a call already started may run once more |
 | PM notifier | the PM thread, with the PM lock held | unregister waits for a running call; the notifier must not call other PM functions |

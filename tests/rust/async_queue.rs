@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
+mod async_gpio;
+
 static CHECKS: AtomicU32 = AtomicU32::new(0);
 static FAILURES: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicU32 = AtomicU32::new(0);
@@ -50,6 +52,7 @@ impl Wake for WakeCount {
 }
 
 fn main() -> std::process::ExitCode {
+    async_gpio::run();
     let Ok(inner) = queue(&PRIMARY) else {
         eprintln!("queue setup failed");
         return std::process::ExitCode::from(2);

@@ -76,8 +76,9 @@ pub enum GpioIrqMode {
 /// Register a GPIO interrupt callback.
 ///
 /// # Safety
-/// The callback and user_data must remain valid for the lifetime of the
-/// registration.
+/// Keep the ISR-safe callback and its data valid until successful unregister.
+/// Manage registrations from thread context. Concurrent GPIO IRQ operations
+/// can return `Busy` even on different pins.
 pub unsafe fn gpio_irq_register(
     port: u32,
     pin: u32,
@@ -97,7 +98,8 @@ pub unsafe fn gpio_irq_register(
     Error::from_code(rc)
 }
 
-/// Enable a previously registered GPIO interrupt.
+/// Enable a previously registered GPIO interrupt. Delivery can start before
+/// this returns, even on error.
 ///
 /// # Errors
 /// Returns an error if the interrupt has not been registered or the pin is invalid.
@@ -107,6 +109,7 @@ pub fn gpio_irq_enable(port: u32, pin: u32) -> Result<()> {
 }
 
 /// Disable a registered GPIO interrupt without removing the registration.
+/// Retry on `Busy` if a callback is in flight.
 ///
 /// # Errors
 /// Returns an error if the interrupt has not been registered or the pin is invalid.

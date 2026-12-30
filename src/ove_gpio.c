@@ -96,21 +96,6 @@ static int register_irq(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t
 	return ret;
 }
 
-int ove_gpio_irq_register(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
-			  ove_gpio_irq_cb callback, void *user_data)
-{
-	if (validate_port_pin(port, pin) != OVE_OK || callback == NULL ||
-	    (mode != OVE_GPIO_IRQ_RISING && mode != OVE_GPIO_IRQ_FALLING &&
-	     mode != OVE_GPIO_IRQ_BOTH)) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	if (atomic_flag_test_and_set_explicit(&irq_busy, memory_order_acquire))
-		return OVE_ERR_BUSY;
-	int ret = register_irq(port, pin, mode, callback, user_data);
-	atomic_flag_clear_explicit(&irq_busy, memory_order_release);
-	return ret;
-}
-
 enum irq_action { IRQ_ENABLE, IRQ_DISABLE, IRQ_UNREGISTER };
 
 static int update_irq(unsigned int port, unsigned int pin, enum irq_action action)
@@ -142,6 +127,45 @@ static int update_irq(unsigned int port, unsigned int pin, enum irq_action actio
 	if (ret == OVE_OK)
 		entry->line = 0;
 	return ret;
+}
+
+static int setup_irq(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
+		     ove_gpio_irq_cb callback, void *user_data, void (*prepare)(void *))
+{
+	if (validate_port_pin(port, pin) != OVE_OK || callback == NULL ||
+	    (mode != OVE_GPIO_IRQ_RISING && mode != OVE_GPIO_IRQ_FALLING &&
+	     mode != OVE_GPIO_IRQ_BOTH)) {
+		return OVE_ERR_INVALID_PARAM;
+	}
+	if (atomic_flag_test_and_set_explicit(&irq_busy, memory_order_acquire))
+		return OVE_ERR_BUSY;
+	int ret = register_irq(port, pin, mode, callback, user_data);
+	/* Keep the same owner through enable and any rollback. */
+	if (ret == OVE_OK && prepare) {
+		prepare(user_data);
+		ret = update_irq(port, pin, IRQ_ENABLE);
+		if (ret != OVE_OK) {
+			int cleanup = update_irq(port, pin, IRQ_UNREGISTER);
+			if (cleanup != OVE_OK)
+				ret = cleanup;
+		}
+	}
+	atomic_flag_clear_explicit(&irq_busy, memory_order_release);
+	return ret;
+}
+
+int ove_gpio_irq_register(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
+			  ove_gpio_irq_cb callback, void *user_data)
+{
+	return setup_irq(port, pin, mode, callback, user_data, NULL);
+}
+
+int ove_gpio_irq_arm(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
+		     ove_gpio_irq_cb callback, void *user_data, void (*prepare)(void *))
+{
+	if (!prepare)
+		return OVE_ERR_INVALID_PARAM;
+	return setup_irq(port, pin, mode, callback, user_data, prepare);
 }
 
 static int change_irq(unsigned int port, unsigned int pin, enum irq_action action)

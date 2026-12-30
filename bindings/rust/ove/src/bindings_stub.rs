@@ -2622,6 +2622,17 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
+    #[doc = " @cond INTERNAL"]
+    pub fn ove_gpio_irq_arm(
+        port: core::ffi::c_uint,
+        pin: core::ffi::c_uint,
+        mode: ove_gpio_irq_mode_t,
+        callback: ove_gpio_irq_cb,
+        user_data: *mut core::ffi::c_void,
+        prepare: Option<unsafe extern "C" fn(arg1: *mut core::ffi::c_void)>,
+    ) -> core::ffi::c_int;
+}
+unsafe extern "C" {
     #[doc = " @brief Enable a previously registered GPIO interrupt.\n\n A callback can start before this returns, even on failure. Failure\n restores the previous software delivery state.\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, OVE_ERR_BUSY on contention, or another backend error."]
     pub fn ove_gpio_irq_enable(port: core::ffi::c_uint, pin: core::ffi::c_uint)
     -> core::ffi::c_int;

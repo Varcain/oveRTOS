@@ -132,6 +132,15 @@ OVE_NODISCARD int ove_gpio_irq_register(unsigned int port, unsigned int pin,
 					ove_gpio_irq_mode_t mode, ove_gpio_irq_cb callback,
 					void *user_data);
 
+/** @cond INTERNAL */
+/* Binding helper. Run prepare(user_data) after claiming a fresh slot and
+ * before enabling delivery. Failed rollback retains the slot and returns
+ * the cleanup error. */
+OVE_NODISCARD int ove_gpio_irq_arm(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
+				   ove_gpio_irq_cb callback, void *user_data,
+				   void (*prepare)(void *));
+/** @endcond */
+
 /**
  * @brief Enable a previously registered GPIO interrupt.
  *

@@ -107,8 +107,9 @@ pub fn get(pin: GpioPin) -> Result<i32> {
 /// with [`Error::Busy`] while another port's pin N holds it.
 ///
 /// # Safety
-/// The callback and user_data must remain valid for the lifetime of the
-/// registration.
+/// Keep the ISR-safe callback and its data valid until successful unregister.
+/// Manage registrations from thread context. Concurrent GPIO IRQ operations
+/// can return `Busy` even on different pins.
 pub unsafe fn irq_register(
     pin: GpioPin,
     mode: GpioIrqMode,
@@ -127,7 +128,8 @@ pub unsafe fn irq_register(
     Error::from_code(rc)
 }
 
-/// Enable a previously registered GPIO interrupt.
+/// Enable a previously registered GPIO interrupt. Delivery can start before
+/// this returns, even on error.
 ///
 /// # Errors
 /// Returns an error if the interrupt has not been registered or the pin is invalid.
@@ -137,6 +139,7 @@ pub fn irq_enable(pin: GpioPin) -> Result<()> {
 }
 
 /// Disable a registered GPIO interrupt without removing the registration.
+/// Retry on `Busy` if a callback is in flight.
 ///
 /// # Errors
 /// Returns an error if the interrupt has not been registered or the pin is invalid.
@@ -148,9 +151,8 @@ pub fn irq_disable(pin: GpioPin) -> Result<()> {
 /// Unregister a GPIO interrupt, releasing the line so it can be registered again.
 ///
 /// Disables the interrupt and frees the registration; the inverse of
-/// [`irq_register`].  The callback and user data are no longer used once this
-/// returns `Ok` in thread context (on a single core); nothing is guaranteed
-/// when it is called from a higher-priority interrupt.
+/// [`irq_register`]. Success guarantees all callbacks have returned.
+/// An in-flight callback causes [`Error::Busy`]. Retain the data and retry.
 ///
 /// # Errors
 /// Returns an error if the pin has no registration.

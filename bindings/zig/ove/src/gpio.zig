@@ -8,7 +8,8 @@
 //!
 //! Wraps `ove/gpio.h`. Pin identification uses `(port, pin)` integer pairs;
 //! IRQ callbacks receive the same pair plus a user-data pointer. Available
-//! when `CONFIG_OVE_GPIO` is enabled.
+//! when `CONFIG_OVE_GPIO` is enabled. Manage registrations from thread context.
+//! Concurrent GPIO IRQ operations can return `error.Busy` even on different pins.
 
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
@@ -79,8 +80,8 @@ pub fn irqRegister(
 /// Register a GPIO interrupt callback with a typed context pointer.
 ///
 /// Like `irqRegister`, but forwards `ctx` to the callback so handlers can
-/// carry state without relying on globals. `ctx` must outlive the
-/// registration (until the IRQ is unregistered or the pin reconfigured).
+/// carry state without relying on globals. Keep `ctx` valid at a stable
+/// address until `irqUnregister` succeeds, even after reconfiguration.
 /// The callback runs in interrupt context and must not block.
 pub fn irqRegisterWithContext(
     port: u32,
@@ -107,7 +108,7 @@ pub fn irqRegisterWithContext(
 
 /// Enable a previously registered GPIO interrupt on the given pin.
 ///
-/// Returns `Error` if no interrupt was registered or enabling fails.
+/// Delivery can start before this returns, even on error.
 pub fn irqEnable(port: u32, pin: u32) Error!void {
     try err.fromCode(c.ove_gpio_irq_enable(port, pin));
 }
@@ -115,6 +116,7 @@ pub fn irqEnable(port: u32, pin: u32) Error!void {
 /// Disable a GPIO interrupt without unregistering the callback.
 ///
 /// The callback can be re-enabled with `irqEnable()`.
+/// Retry on `error.Busy` if a callback is in flight.
 /// Returns `Error` if the operation fails.
 pub fn irqDisable(port: u32, pin: u32) Error!void {
     try err.fromCode(c.ove_gpio_irq_disable(port, pin));
@@ -122,11 +124,8 @@ pub fn irqDisable(port: u32, pin: u32) Error!void {
 
 /// Unregister a GPIO interrupt, releasing the pin so it can be registered again.
 ///
-/// Disables the interrupt and frees the registration; the inverse of
-/// `irqRegister()`. A context passed to `irqRegisterWithContext()` is no
-/// longer referenced once this returns in thread context (on a single core);
-/// nothing is guaranteed when called from a higher-priority interrupt.
-/// Returns `Error` if the pin has no registration.
+/// Success guarantees all callbacks have returned. An in-flight callback
+/// causes `error.Busy`. Keep the context alive and retry.
 pub fn irqUnregister(port: u32, pin: u32) Error!void {
     try err.fromCode(c.ove_gpio_irq_unregister(port, pin));
 }

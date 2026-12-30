@@ -41,7 +41,27 @@ typedef void (*ove_gpio_irq_cb)(unsigned int port, unsigned int pin,
                                 void *user_data);
 ```
 
-Callbacks run in interrupt context, from the GPIO interrupt handler, on every engine (the host test backend calls them from the thread that injects the edge). Keep handlers short and non-blocking, using only `_from_isr` APIs. Once `ove_gpio_irq_disable()` or `ove_gpio_irq_unregister()` has returned in thread context, no new call starts, and on a single core none is still running; nothing is guaranteed if they are called from an interrupt of higher priority than the GPIO one.
+Callbacks run in interrupt context, from the GPIO interrupt handler, on every engine (the host test backend calls them from the thread that injects the edge). Keep handlers short and non-blocking, using only `_from_isr` APIs.
+
+Manage registrations from thread context. Concurrent GPIO IRQ operations can
+return `OVE_ERR_BUSY` even for different pins. Delivery can start before enable
+returns, even on error. Disable and unregister return `OVE_ERR_BUSY` when a
+callback is in flight. Retry after it returns. Successful disable stops delivery
+until re-enabled. Keep callback data alive until unregister succeeds.
+
+### Rust async input
+
+Call `AsyncInput::arm` from thread context. Only wait for events after it
+succeeds. Use one waiter with an ISR-safe waker. A fresh registration clears
+old events before enabling delivery, so an edge during enable is preserved.
+Even a failed attempt can wake a previously registered waker.
+
+If enable fails, `arm` tries to unregister before returning. Successful
+rollback returns the enable error and permits another attempt. Failed
+rollback returns the cleanup error and retains the registration. `Error::Busy`
+can also mean contention before registration. Coordinate all users of the
+pin before calling `gpio::irq_unregister(input.pin())` to retry cleanup.
+The call acts on the current owner. A duplicate arm leaves that owner intact.
 
 ### Example: Button Interrupt Handler
 

@@ -77,6 +77,8 @@ namespace ove::gpio
  *
  * The callback runs in interrupt context on every engine; see
  * @ref ove_gpio_irq_cb for what it may do and when it stops being called.
+ * Manage registrations from thread context. Concurrent GPIO IRQ operations
+ * can return Error::Busy even for different pins.
  * On most STM32 parts pin N of every port shares one EXTI line: this fails
  * with Error::Busy while another port's pin N holds it.
  *
@@ -105,6 +107,7 @@ namespace ove::gpio
 
 /**
  * @brief Enables the interrupt for a GPIO pin (must be registered first).
+ * Delivery can start before this returns, even on error.
  * @param[in] port GPIO port index.
  * @param[in] pin  Pin number within the port.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error
@@ -117,6 +120,7 @@ namespace ove::gpio
 
 /**
  * @brief Disables the interrupt for a GPIO pin.
+ * Retry on Error::Busy if a callback is in flight.
  * @param[in] port GPIO port index.
  * @param[in] pin  Pin number within the port.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error
@@ -131,7 +135,8 @@ namespace ove::gpio
  * @brief Unregisters the interrupt for a GPIO pin, releasing the line.
  *
  * Disables the interrupt and frees the registration so the pin can be
- * registered again; the inverse of irq_register().
+ * registered again. Keep the callback and its data valid until success.
+ * Retry on Error::Busy if a callback is in flight.
  * @param[in] port GPIO port index.
  * @param[in] pin  Pin number within the port.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error
