@@ -185,7 +185,7 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
-| Spawn (cooperative) | `Thread<N>(entry, prio, name)` | `Thread::builder()…spawn(f)` / `spawn_cooperative(fn)` | `Thread(N).spawn(alloc, cfg, fn, args)` |
+| Spawn (cooperative) | `Thread<N>(entry, prio, name)` or `t.start(entry, prio, name)` | `Thread::builder()…spawn(f)` / `spawn_cooperative(fn)` | `Thread(N).spawn(alloc, cfg, fn, args)` |
 | Entry — no token | `void(void*)` | `spawn_simple(fn())` | `fn()` |
 | Entry — cooperative | `void(stop_token)` | `FnOnce(StopToken)` / `fn(StopToken)` | first param `StopToken` |
 | Capturing closure | heap mode only | heap `spawn` (`FnOnce`) | via context pointer arg |
@@ -207,6 +207,25 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   cooperative stop, then joins/destroys. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
+- C++ direct construction calls `OVE_STATIC_INIT_ASSERT` on startup failure
+  and aborts if the hook returns, including release builds. For recovery use
+  `ove::Thread<4096> t{ove::defer_init}` and check the `Result<void>` from
+  `t.start(entry, prio, name)` or `t.start(entry, ctx, prio, name)`. Retry on
+  an empty owner after failure or join. An owned thread returns `Error::Busy`
+  without consuming captures, even when the worker already exited. Empty
+  owners ignore `set_priority()`. Zero-heap owners stay at a fixed address.
+- C++ rejects null entry pointers with `Error::InvalidParam`. Supply a valid
+  callable whose construction, conversion, invocation and destruction do
+  not throw. Heap capture allocation can return `Error::NoMemory`. Native
+  refusal after allocation can consume an rvalue capture.
+- Serialize C++ startup, moves, join, detach and destruction with all owner
+  access. The worker can run before startup returns. Keep the raw context
+  and referenced data alive through worker exit, even after detach.
+  Use a string literal or another immutable name at a stable address for
+  the lifetime of the program, including for detached workers. Thread
+  listings and tracing can retain the name pointer beyond worker exit.
+  Tokens and stop sources borrow the native thread. Finish external use
+  before teardown and acquire fresh ones after restart.
 - Zig `detach()` panics before modifying a live `spawnIn` owner even in release
   builds. It does nothing on an empty owner. For `spawn`, detaching leaks the
   allocation. Keep the allocator's backing memory reserved permanently.
@@ -247,8 +266,8 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   `OVE_ERR_WOULD_BLOCK`, `ove_thread_get_self` returns NULL and millisecond
   sleeps and delays return at once. The bindings' list, current-thread and
   sleep calls pass this through. Spawning and owner teardown are task-context
-  only. Rust heap `spawn` and Zig `spawn` allocate first. C++ construction
-  asserts on the error. Rust `join()` returns `Error::WouldBlock`. Rust Drop
+  only. Rust heap `spawn`, Zig `spawn` and C++ capturing entries allocate
+  first. Rust `join()` returns `Error::WouldBlock`. Rust Drop
   discards the error.
 - In C++ and Zig, self-join and native teardown errors are fatal even in release builds.
   C++ aborts on explicit `join()`, destruction or replacement by move assignment.

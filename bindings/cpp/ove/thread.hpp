@@ -15,11 +15,14 @@
 
 #include <ove/thread.h>
 #include <ove/types.hpp>
+#include <ove/error.hpp>
 
 #include <cassert>
 #include <cstdlib>
 #ifndef CONFIG_OVE_ZERO_HEAP
-#include <memory> /* std::unique_ptr in the capturing trampoline */
+#include <functional>
+#include <memory>
+#include <new>
 #endif
 
 namespace ove
@@ -322,24 +325,22 @@ inline void stop_token_trampoline(void *ctx)
 }
 
 #ifndef CONFIG_OVE_ZERO_HEAP
-/* Trampoline for the heap-mode capturing cooperative constructor.
+/**
+ * @brief Aligned storage for a cooperative entry allocated by the binding.
  *
- * `ctx` is a `new`-allocated closure of type F that the constructor
- * minted; the trampoline reclaims it via std::unique_ptr so the box
- * is delete'd after the entry returns (or if the entry throws,
- * though our binding requires noexcept user code in practice).
- *
- * One template instantiation per F — the closure's exact type is
- * preserved, no type erasure or virtual dispatch.  Each instantiation
- * is small (typically 1-2 cache lines after LLVM inlining), so the
- * code-size cost scales with the number of distinct capturing
- * lambdas, not with the number of spawn sites. */
+ * The box preserves the callable's alignment and bypasses its operator new.
+ */
+template <typename F> struct thread_entry_box {
+	F entry; /**< Callable invoked by the worker trampoline. */
+};
+
 template <typename F> inline void capturing_trampoline(void *ctx)
 {
-	std::unique_ptr<F> f{static_cast<F *>(ctx)};
+	using Box = thread_entry_box<F>;
+	std::unique_ptr<Box> box{static_cast<Box *>(ctx)};
 	ove_thread_t self = ove_thread_get_self();
 	assert(self != nullptr);
-	(*f)(stop_token{self});
+	std::invoke(box->entry, stop_token{self});
 }
 #endif
 
@@ -349,17 +350,23 @@ template <typename F> inline void capturing_trampoline(void *ctx)
  * @class Thread
  * @brief RAII wrapper around an oveRTOS thread (task).
  *
- * Creates and starts a thread on construction.  The thread is destroyed and
- * the underlying kernel resource is released on destruction.
+ * Direct construction calls OVE_STATIC_INIT_ASSERT on startup failure and
+ * aborts if it returns. For checked startup use @c defer_init and @ref start.
+ * Start in task context. Serialize startup, moves, join, detach and destruction
+ * with all wrapper access. The worker may run before startup returns.
+ * Entry conversion, construction, invocation and destruction must not throw.
+ * Keep context and referenced data alive until worker exit, even after detach.
+ * Stop tokens and sources borrow the native thread. End external use before
+ * teardown and acquire new ones after restart.
  * Join, destruction and move assignment must run in another task.
  * Self-join or a failed native join aborts even in release builds.
  *
  * In zero-heap mode (`CONFIG_OVE_ZERO_HEAP`) the stack is stored as a
  * member array and move operations are disabled.
  *
- * Every constructor's @c name is kept by pointer on NuttX, Zephyr and the
- * host test backend, so it must outlive the thread: pass a literal or a
- * static buffer, not a temporary such as @c std::string::c_str().
+ * Use a string literal or other immutable string at a stable address for
+ * the lifetime of the program as @c name. Thread listings and tracing can
+ * retain the pointer beyond worker exit. This rule also covers detach.
  *
  * @tparam StackSize Stack size in bytes for the thread. Use at least 512
  *                   bytes in zero-heap mode and size for the actual workload.
@@ -373,6 +380,12 @@ template <size_t StackSize = 0> class Thread
 	 *  Matches @c std::thread::id naming. */
 	using id = thread_id;
 
+	/** @brief Leave the owner empty until start() succeeds. */
+	explicit Thread(defer_init_t) noexcept
+		requires(StackSize > 0)
+	{
+	}
+
 	/**
 	 * @brief Constructs and starts the thread.
 	 *
@@ -384,23 +397,32 @@ template <size_t StackSize = 0> class Thread
 	 *                  thread entry point, with signature `void fn(void*)`.
 	 * @param[in] ctx   Opaque pointer passed as the argument to `entry`.
 	 * @param[in] prio  Thread priority as an `ove_prio_t` value.
-	 * @param[in] name  Human-readable name for the thread (for debugging);
-	 *                  must outlive the thread, see the class description.
-	 *
-	 * Asserts at startup if thread creation fails.
+	 * @param[in] name  String literal or other immutable thread name at
+	 *                  a stable address for the lifetime of the program.
 	 */
 	template <typename F>
 	Thread(F entry, void *ctx, ove_prio_t prio, const char *name)
 		requires(StackSize > 0) && ThreadEntry<F>
 	{
-#ifdef CONFIG_OVE_ZERO_HEAP
-		static_assert(StackSize > 0, "StackSize must be > 0 in zero-heap mode");
-		int err = ove_thread_init(&handle_, &storage_, name, entry, ctx, prio, StackSize,
-					  stack_);
-#else
-		int err = ove_thread_create(&handle_, name, entry, ctx, prio, StackSize);
-#endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		require_start(start(std::move(entry), ctx, prio, name));
+	}
+
+	/**
+	 * @brief Start a raw entry on an empty owner. Retry after failure or join.
+	 * @return Error::Busy if already owned, Error::InvalidParam for a null
+	 *         entry, or the native startup result.
+	 */
+	template <typename F>
+	[[nodiscard]] Result<void> start(F &&entry, void *ctx, ove_prio_t prio,
+					 const char *name) noexcept
+		requires(StackSize > 0) && ThreadEntry<F>
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
+		ove_thread_fn fn = std::forward<F>(entry);
+		if (!fn)
+			return std::unexpected(Error::InvalidParam);
+		return launch(fn, ctx, prio, name);
 	}
 
 	/**
@@ -433,17 +455,21 @@ template <size_t StackSize = 0> class Thread
 	Thread(F entry, ove_prio_t prio, const char *name)
 		requires(StackSize > 0) && CooperativeThreadEntry<F>
 	{
-		void (*fn)(stop_token) = entry;
-		void *ctx = reinterpret_cast<void *>(fn);
-#ifdef CONFIG_OVE_ZERO_HEAP
-		static_assert(StackSize > 0, "StackSize must be > 0 in zero-heap mode");
-		int err = ove_thread_init(&handle_, &storage_, name, &detail::stop_token_trampoline,
-					  ctx, prio, StackSize, stack_);
-#else
-		int err = ove_thread_create(&handle_, name, &detail::stop_token_trampoline, ctx,
-					    prio, StackSize);
-#endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		require_start(start(std::move(entry), prio, name));
+	}
+
+	/** @brief Start a cooperative entry with the same checks as a raw entry. */
+	template <typename F>
+	[[nodiscard]] Result<void> start(F &&entry, ove_prio_t prio, const char *name) noexcept
+		requires(StackSize > 0) && CooperativeThreadEntry<std::decay_t<F>>
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
+		void (*fn)(stop_token) = std::forward<F>(entry);
+		if (!fn)
+			return std::unexpected(Error::InvalidParam);
+		return launch(&detail::stop_token_trampoline, reinterpret_cast<void *>(fn), prio,
+			      name);
 	}
 
 #ifndef CONFIG_OVE_ZERO_HEAP
@@ -471,10 +497,8 @@ template <size_t StackSize = 0> class Thread
 	 *     OVE_PRIO_NORMAL, "w");
 	 * @endcode
 	 *
-	 * **Lifetime**: captured references must outlive the worker — the
-	 * destructor's `request_stop + join` guarantees that, provided the
-	 * captured data outlives the @c Thread itself.  Same rule as
-	 * @c std::jthread.
+	 * Keep captured references alive through worker exit, including
+	 * when ownership is moved or detached.
 	 *
 	 * **Cost**: one heap allocation per spawn (size = sizeof(F)).  One
 	 * template instantiation per distinct closure type @p F — no type
@@ -489,14 +513,34 @@ template <size_t StackSize = 0> class Thread
 	Thread(F &&entry, ove_prio_t prio, const char *name)
 		requires(StackSize > 0) && CapturingCooperativeEntry<std::decay_t<F>>
 	{
+		require_start(start(std::forward<F>(entry), prio, name));
+	}
+
+	/**
+	 * @brief Start a heap-backed cooperative entry. Supply a callable target.
+	 * Busy leaves the capture untouched. Allocation failure returns
+	 * Error::NoMemory. Native refusal can consume an rvalue capture.
+	 */
+	template <typename F>
+	[[nodiscard]] Result<void> start(F &&entry, ove_prio_t prio, const char *name) noexcept
+		requires(StackSize > 0) && CapturingCooperativeEntry<std::decay_t<F>>
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
 		using FT = std::decay_t<F>;
-		FT *boxed = new FT(std::forward<F>(entry));
-		int err = ove_thread_create(&handle_, name, &detail::capturing_trampoline<FT>,
-					    boxed, prio, StackSize);
-		if (err != OVE_OK) {
-			delete boxed; /* trampoline never runs; reclaim the box */
-			OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if constexpr (std::is_pointer_v<std::remove_reference_t<F>> ||
+			      std::is_member_pointer_v<FT>) {
+			if (!entry)
+				return std::unexpected(Error::InvalidParam);
 		}
+		using Box = detail::thread_entry_box<FT>;
+		auto *box = new (std::nothrow) Box{FT(std::forward<F>(entry))};
+		if (!box)
+			return std::unexpected(Error::NoMemory);
+		auto status = launch(&detail::capturing_trampoline<FT>, box, prio, name);
+		if (!status)
+			delete box; // On success the worker may already have freed it.
+		return status;
 	}
 #endif
 
@@ -551,10 +595,7 @@ template <size_t StackSize = 0> class Thread
 	 * @brief Block the caller until the worker thread exits, then release
 	 * the kernel handle.  Analog of @c std::thread::join.
 	 *
-	 * After @c join the wrapper is empty: @ref valid returns @c false and
-	 * @ref ~Thread is a no-op.  Further method calls on the wrapper
-	 * (other than @ref valid / @ref handle) are undefined behaviour —
-	 * matches @c std::thread::join post-conditions.
+	 * After @c join the owner is empty and ready for another @ref start.
 	 *
 	 * For cooperative workers, call @ref request_stop before @c join if
 	 * the worker's loop terminates on the stop flag.  Workers without
@@ -615,12 +656,13 @@ template <size_t StackSize = 0> class Thread
 #endif
 
 	/**
-	 * @brief Changes the priority of the thread at runtime.
+	 * @brief Changes the thread priority. Does nothing for an empty owner.
 	 * @param[in] prio New priority value.
 	 */
 	void set_priority(ove_prio_t prio)
 	{
-		ove_thread_set_priority(handle_, prio);
+		if (handle_)
+			ove_thread_set_priority(handle_, prio);
 	}
 
 	/**
@@ -764,8 +806,7 @@ template <size_t StackSize = 0> class Thread
 	 * @brief @c std::thread::joinable analog — `true` if this wrapper
 	 * is associated with an active kernel thread.
 	 *
-	 * Returns @c false after @ref join or @ref detach (or default-
-	 * construction failure, though our constructors abort instead).
+	 * Returns @c false while empty, including after join or detach.
 	 * Synonym of @ref valid; both stay supported.
 	 */
 	[[nodiscard]] bool joinable() const noexcept
@@ -794,6 +835,29 @@ template <size_t StackSize = 0> class Thread
 	}
 
       private:
+	static void require_start(Result<void> status) noexcept
+	{
+		if (!status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
+	}
+
+	[[nodiscard]] Result<void> launch(ove_thread_fn entry, void *ctx, ove_prio_t prio,
+					  const char *name) noexcept
+	{
+		ove_thread_t thread = nullptr;
+#ifdef CONFIG_OVE_ZERO_HEAP
+		const int rc = ove_thread_init(&thread, &storage_, name, entry, ctx, prio,
+					       StackSize, stack_);
+#else
+		const int rc = ove_thread_create(&thread, name, entry, ctx, prio, StackSize);
+#endif
+		if (rc == OVE_OK)
+			handle_ = thread;
+		return from_rc(rc);
+	}
+
 	void release_owned_thread(bool request_stop) noexcept
 	{
 		if (!handle_)

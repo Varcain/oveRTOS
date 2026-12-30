@@ -581,11 +581,68 @@ static void test_capturing_lambda_move_only(void **state)
 
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
+static void test_deferred_thread_start(void **)
+{
+	ove::Thread<4096> th{ove::defer_init};
+	assert_false(th.valid());
+	assert_false(th.get_stop_token().stop_possible());
+	th.set_priority(OVE_PRIO_HIGH);
+	void (*raw)(void *) = nullptr;
+	void (*coop)(ove::stop_token) = nullptr;
+	assert_true(th.start(raw, nullptr, OVE_PRIO_NORMAL, "raw") ==
+		    std::unexpected(ove::Error::InvalidParam));
+	assert_true(th.start(coop, OVE_PRIO_NORMAL, "coop") ==
+		    std::unexpected(ove::Error::InvalidParam));
+	assert_false(th.valid());
+
+	g_legacy_ran.store(0);
+	assert_true(th.start(legacy_entry, nullptr, OVE_PRIO_NORMAL, "raw").has_value());
+	assert_true(th.start(cooperative_worker, OVE_PRIO_NORMAL, "busy") ==
+		    std::unexpected(ove::Error::Busy));
+	th.join();
+	assert_int_equal(g_legacy_ran.load(), 1);
+	reset_flags();
+	assert_true(th.start(cooperative_worker, OVE_PRIO_NORMAL, "coop").has_value());
+	th.request_stop();
+	th.join();
+	assert_int_equal(g_exited.load(), 1);
+}
+
+#ifndef CONFIG_OVE_ZERO_HEAP
+static void test_deferred_capture(void **)
+{
+	struct alignas(64) Worker {
+		std::unique_ptr<int> value;
+		void operator()(ove::stop_token)
+		{
+			g_legacy_ran.store(*value);
+		}
+	};
+	Worker worker{std::make_unique<int>(42)};
+	ove::Thread<4096> th{ove::defer_init};
+	int (*entry)(ove::stop_token) = nullptr;
+	assert_true(th.start(entry, OVE_PRIO_NORMAL, "null") ==
+		    std::unexpected(ove::Error::InvalidParam));
+	assert_true(th.start(legacy_entry, nullptr, OVE_PRIO_NORMAL, "raw").has_value());
+	assert_true(th.start(std::move(worker), OVE_PRIO_NORMAL, "busy") ==
+		    std::unexpected(ove::Error::Busy));
+	assert_non_null(worker.value.get());
+	th.join();
+	assert_true(th.start(std::move(worker), OVE_PRIO_NORMAL, "box").has_value());
+	th.join();
+	assert_int_equal(g_legacy_ran.load(), 42);
+}
+#endif
+
 /* ── runner ─────────────────────────────────────────────────────────── */
 
 int test_cpp_thread_stop_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_deferred_thread_start),
+#ifndef CONFIG_OVE_ZERO_HEAP
+		cmocka_unit_test(test_deferred_capture),
+#endif
 		cmocka_unit_test(test_cooperative_drop_exits_cleanly),
 		cmocka_unit_test(test_explicit_request_stop),
 		cmocka_unit_test(test_get_stop_token_shareable),
