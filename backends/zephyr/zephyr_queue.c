@@ -35,6 +35,9 @@ void ove_queue_deinit(ove_queue_t q)
 {
 	if (q != NULL) {
 		k_msgq_purge(&q->msgq);
+#ifdef CONFIG_OBJ_CORE_MSGQ
+		k_obj_core_unlink(&q->msgq.obj_core);
+#endif
 	}
 }
 

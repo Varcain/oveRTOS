@@ -51,6 +51,29 @@ static void blocking_receiver(void *arg)
 
 /* ── tests ───────────────────────────────────────────────────────────── */
 
+#if defined(CONFIG_OVE_RTOS_ZEPHYR) && defined(CONFIG_OBJ_CORE_MSGQ)
+static int match_queue_core(struct k_obj_core *core, void *target)
+{
+	return core == target;
+}
+
+static void test_queue_core_reuse(void **state)
+{
+	(void)state;
+	struct k_obj_type *type = k_obj_type_find(K_OBJ_TYPE_MSGQ_ID);
+	struct k_obj_core *core = &s_q_storage.msgq.obj_core;
+	assert_non_null(type);
+
+	for (int i = 0; i < 2; i++) {
+		ove_queue_t q = NULL;
+		OVE_TEST_ASSERT_OK(ove_queue_init(&q, &s_q_storage, s_q_buf, sizeof(int), 5));
+		assert_int_equal(k_obj_type_walk_locked(type, match_queue_core, core), 1);
+		ove_queue_deinit(q);
+		assert_int_equal(k_obj_type_walk_locked(type, match_queue_core, core), 0);
+	}
+}
+#endif
+
 static void test_queue_create_destroy(void **state)
 {
 	(void)state;
@@ -466,6 +489,9 @@ static void test_queue_count_with_waiting_receiver(void **state)
 int test_queue_run(void)
 {
 	const struct CMUnitTest tests[] = {
+#if defined(CONFIG_OVE_RTOS_ZEPHYR) && defined(CONFIG_OBJ_CORE_MSGQ)
+		cmocka_unit_test(test_queue_core_reuse),
+#endif
 		cmocka_unit_test_setup(test_queue_create_destroy, queue_setup),
 		cmocka_unit_test_setup(test_queue_send_receive_single, queue_setup),
 		cmocka_unit_test_setup(test_queue_fifo_order, queue_setup),
