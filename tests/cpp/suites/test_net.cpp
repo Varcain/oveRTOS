@@ -84,6 +84,36 @@ void test_cpp_net_udp_open(void **)
 	}
 }
 
+void test_cpp_net_tcp_open(void **)
+{
+	ove::TcpSocket socket{ove::defer_init};
+	ove::TcpListener listener{ove::defer_init};
+	const auto addr = ove::Address::ipv4(127, 0, 0, 1, 0);
+	const auto closed = std::unexpected(ove::Error::NetClosed);
+	const auto busy = std::unexpected(ove::Error::Busy);
+	const auto timeout = std::chrono::milliseconds{1};
+	char byte{};
+	for (int i = 0; i < 2; ++i) {
+		assert_null(socket.handle());
+		assert_null(listener.handle());
+		assert_true(socket.connect(addr, timeout) == closed);
+		assert_true(socket.send(&byte, 1) == closed);
+		assert_true(socket.send_all(&byte, 0) == closed);
+		assert_true(socket.recv(&byte, 1, timeout) == closed);
+		assert_true(listener.bind(addr) == closed);
+		assert_true(listener.listen() == closed);
+		assert_true(listener.accept(socket, timeout) == closed);
+		assert_true(socket.open().has_value());
+		assert_true(socket.open() == busy);
+		assert_true(listener.accept(socket, timeout) == closed);
+		assert_true(listener.open().has_value());
+		assert_true(listener.open() == busy);
+		assert_true(listener.accept(socket, timeout) == busy);
+		socket.close();
+		listener.close();
+	}
+}
+
 #ifndef CONFIG_OVE_ZERO_HEAP
 
 /* Move-construct `b` from `a`, then destroy `a` *before* using `b`.  With the
@@ -97,6 +127,8 @@ void test_cpp_net_tcp_move_ctor(void **state)
 		assert_true(a.is_open());
 		b.emplace(std::move(a));
 		assert_false(a.is_open());
+		assert_true(a.open().has_value());
+		assert_ptr_not_equal(a.handle(), b->handle());
 	} /* `a` destroyed here */
 
 	assert_true(b->is_open());
@@ -150,17 +182,26 @@ void *connector_fn(void *)
 void test_cpp_net_accept_then_use(void **state)
 {
 	(void)state;
-	ove::TcpListener listener;
+	ove::TcpListener listener{ove::defer_init};
+	assert_true(listener.open().has_value());
 	assert_true(listener.bind(ove::Address::ipv4(127, 0, 0, 1, kAcceptPort)).has_value());
 	assert_true(listener.listen(1).has_value());
+
+	ove::TcpSocket client{ove::defer_init};
+	const auto timeout = std::chrono::milliseconds{1};
+	assert_true(listener.accept(client, timeout) == std::unexpected(ove::Error::Timeout));
+	assert_false(client.is_open());
+	assert_null(client.handle());
 
 	pthread_t th;
 	assert_int_equal(pthread_create(&th, nullptr, connector_fn, nullptr), 0);
 
-	ove::TcpSocket client;
 	auto ra = listener.accept(client, std::chrono::seconds{3});
 	assert_true(ra.has_value());
 	assert_true(client.is_open());
+	auto handle = client.handle();
+	assert_true(listener.accept(client, timeout) == std::unexpected(ove::Error::Busy));
+	assert_ptr_equal(client.handle(), handle);
 
 	/* Use the accepted socket.  With the pre-fix bug its handle pointed at a
 	 * stack local freed when accept() returned — this recv would be a
@@ -181,6 +222,7 @@ int test_cpp_net_run(void)
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_cpp_net_interface_init),
 		cmocka_unit_test(test_cpp_net_udp_open),
+		cmocka_unit_test(test_cpp_net_tcp_open),
 #ifndef CONFIG_OVE_ZERO_HEAP
 		cmocka_unit_test(test_cpp_net_tcp_move_ctor),
 		cmocka_unit_test(test_cpp_net_udp_move_assign),

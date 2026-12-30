@@ -983,7 +983,8 @@ close; a handle cannot be reused once its storage holds another session.
 
 ## C++ network startup
 
-Direct construction of `ove::NetIf` and `ove::UdpSocket` requires success.
+Direct construction of `ove::NetIf`, `ove::UdpSocket`, `ove::TcpSocket` and
+`ove::TcpListener` requires success.
 On failure the constructor calls `OVE_STATIC_INIT_ASSERT` and aborts if the
 hook returns, even with `NDEBUG`. For recoverable startup, construct with
 `ove::defer_init` and check each `Result<void>` before use.
@@ -992,8 +993,14 @@ hook returns, even with `NDEBUG`. For recoverable startup, construct with
   initialization, `up()` and `get_addr()` return `Error::BadHandle`.
   `down()` keeps the handle live. Destruction calls `ove_netif_deinit`.
 - Use `ove::UdpSocket socket{ove::defer_init};` then `socket.open()`.
-  `close()` clears the handle and permits reopening. While closed, binding
-  and I/O return `Error::NetClosed`.
+  The same pattern works for TCP sockets and listeners. `close()` clears
+  the handle and permits reopening. While closed, binding, connecting,
+  listening, accepting and I/O return `Error::NetClosed`.
+- For incoming connections, bind and listen on the open listener. Declare
+  `ove::TcpSocket client{ove::defer_init};` and check `listener.accept(client)`
+  without opening the client first. Retry with the same closed client after
+  a timeout. A closed listener returns `Error::NetClosed` first. Otherwise,
+  passing an open client returns `Error::Busy` and preserves its connection.
 
 Starting a live owner returns `Error::Busy` and preserves its handle.
 Startup on an empty owner can be retried after failure. Heap builds allocate
@@ -1001,7 +1008,8 @@ backing on demand (`Error::NoMemory` on failure). Moving transfers the backing
 and leaves the source empty and reusable. Zero-heap owners stay pinned.
 Serialize startup, moves and teardown with all uses of the handle. Finish
 I/O before teardown because neither `down()` nor `close()` guarantees that
-another thread will wake.
+another thread will wake. Rebuild consumers for the new socket and listener
+layouts.
 
 ---
 

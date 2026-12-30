@@ -26,6 +26,7 @@
 #include <cstdlib>
 
 #ifndef CONFIG_OVE_ZERO_HEAP
+#include <cstddef>
 #include <memory>
 #include <new>
 #endif
@@ -168,8 +169,17 @@ namespace detail
 /** Embedded backing for a pinned network owner. */
 template <class T> using NetStorage = T;
 #else
+/** Release placement-constructed backing after native teardown. */
+struct NetStorageDeleter {
+	template <class T> void operator()(T *ptr) const noexcept
+	{
+		std::destroy_at(ptr);
+		std::free(ptr);
+	}
+};
+
 /** Keep native addresses stable across owner moves. */
-template <class T> using NetStorage = std::unique_ptr<T>;
+template <class T> using NetStorage = std::unique_ptr<T, NetStorageDeleter>;
 #endif
 
 /** Allocate backing on demand and publish only a successful native handle. */
@@ -182,10 +192,14 @@ template <class Handle, class Storage, class Start>
 #ifdef CONFIG_OVE_ZERO_HEAP
 	auto *ptr = &storage;
 #else
-	if (!storage)
-		storage.reset(new (std::nothrow) Storage{});
-	if (!storage)
-		return std::unexpected(Error::NoMemory);
+	if (!storage) {
+		/* Some exception-free runtimes abort even on nothrow new failure. */
+		static_assert(alignof(Storage) <= alignof(std::max_align_t));
+		void *memory = std::malloc(sizeof(Storage));
+		if (!memory)
+			return std::unexpected(Error::NoMemory);
+		storage.reset(::new (memory) Storage{});
+	}
 	auto *ptr = storage.get();
 #endif
 	Handle candidate{};
@@ -364,34 +378,42 @@ class TcpListener;
  * @class TcpSocket
  * @brief RAII wrapper around an oveRTOS TCP (stream) socket.
  *
- * A new socket is opened on construction and closed on destruction.
- * `TcpListener::accept()` can also produce a `TcpSocket` by adopting
- * an already-accepted connection via the private constructor.
+ * While closed, connect() and I/O return Error::NetClosed. Serialize
+ * lifecycle changes with all users. During TLS connect and, on success,
+ * through session cleanup, keep the socket open, stationary and exclusive
+ * to TLS.
  *
  * @note Non-copyable.  Move-only when heap allocation is enabled.
  */
 class TcpSocket
 {
       public:
-	/**
-	 * @brief Opens a new TCP socket.
-	 *
-	 * Asserts at startup if socket creation fails.
-	 */
+	/** @brief Open now. On failure call OVE_STATIC_INIT_ASSERT and abort if it returns. */
 	TcpSocket()
 	{
-		int err = ove_socket_open(&handle_, storage_ptr(), OVE_AF_INET, OVE_SOCK_STREAM);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
-		open_ = true;
+		if (auto status = open(); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
 	}
 
-	/**
-	 * @brief Closes the socket if it is still open.
-	 */
+	/** @brief Leave the socket closed until open() succeeds. */
+	explicit TcpSocket(defer_init_t) noexcept
+	{
+	}
+
+	/** @brief Open or reopen in place. An open socket returns Error::Busy. */
+	[[nodiscard]] Result<void> open() noexcept
+	{
+		return detail::net_start(handle_, storage_, [](auto *out, auto *storage) {
+			return ove_socket_open(out, storage, OVE_AF_INET, OVE_SOCK_STREAM);
+		});
+	}
+
+	/** @brief Close the socket if it is still open. */
 	~TcpSocket() noexcept
 	{
-		if (open_)
-			ove_socket_close(handle_);
+		close();
 	}
 
 	TcpSocket(const TcpSocket &) = delete;
@@ -408,10 +430,9 @@ class TcpSocket
 	 * @param other The source; left in a closed, null state after the move.
 	 */
 	TcpSocket(TcpSocket &&other) noexcept
-		: handle_(other.handle_), storage_(std::move(other.storage_)), open_(other.open_)
+		: handle_(other.handle_), storage_(std::move(other.storage_))
 	{
 		other.handle_ = nullptr;
-		other.open_ = false;
 	}
 
 	/**
@@ -423,13 +444,10 @@ class TcpSocket
 	TcpSocket &operator=(TcpSocket &&other) noexcept
 	{
 		if (this != &other) {
-			if (open_)
-				ove_socket_close(handle_);
+			close();
 			handle_ = other.handle_;
 			storage_ = std::move(other.storage_);
-			open_ = other.open_;
 			other.handle_ = nullptr;
-			other.open_ = false;
 		}
 		return *this;
 	}
@@ -447,6 +465,8 @@ class TcpSocket
 	[[nodiscard]] Result<void> connect(const Address &addr,
 					   std::chrono::nanoseconds timeout = wait_forever) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		return from_rc(ove_socket_connect(handle_, &addr.raw, to_timeout_ns(timeout)));
 	}
 
@@ -462,6 +482,8 @@ class TcpSocket
 	 */
 	[[nodiscard]] Result<size_t> send(const void *data, size_t len) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		size_t sent = 0;
 		const int rc = ove_socket_send(handle_, data, len, &sent);
 		return from_rc(rc, sent);
@@ -482,6 +504,8 @@ class TcpSocket
 	 */
 	[[nodiscard]] Result<void> send_all(const void *data, size_t len) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		const auto *p = static_cast<const uint8_t *>(data);
 		size_t total = 0;
 		while (total < len) {
@@ -507,6 +531,8 @@ class TcpSocket
 	[[nodiscard]] Result<size_t> recv(void *buf, size_t len,
 					  std::chrono::nanoseconds timeout = wait_forever) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		size_t received = 0;
 		const int rc =
 			ove_socket_recv(handle_, buf, len, &received, to_timeout_ns(timeout));
@@ -514,33 +540,15 @@ class TcpSocket
 	}
 
 	/**
-	 * @brief Closes the TCP socket.
+	 * @brief Close the socket if open. Finish I/O before closing.
 	 *
-	 * **Idempotent.** Safe to call on an already-closed socket — the
-	 * call is silently a no-op in that case.  The destructor calls
-	 * this as part of cleanup, so explicit @c close() is only needed
-	 * when you want to release the underlying file descriptor before
-	 * the @c TcpSocket goes out of scope.
-	 *
-	 * **Effect on pending I/O.** Another thread blocked on @ref send
-	 * or @ref recv against the same handle will unblock with a
-	 * backend-specific error code — typically @c OVE_ERR_NET_CLOSED.
-	 * The kernel-side socket is torn down by @c ove_socket_close;
-	 * any further @ref send / @ref recv calls on this wrapper fail
-	 * fast with the closed-socket error.
-	 *
-	 * **Thread-safety.** Not safe to call concurrently with another
-	 * @c close() on the same handle, nor concurrently with @ref send
-	 * or @ref recv on a thread that does not expect the handle to
-	 * disappear.  The shutdown sequence is the caller's
-	 * responsibility — typically: signal the worker thread, join it,
-	 * then close.
+	 * Closing is not a portable way to wake a blocked sender or receiver.
 	 */
 	void close()
 	{
-		if (open_) {
+		if (handle_) {
 			ove_socket_close(handle_);
-			open_ = false;
+			handle_ = nullptr;
 		}
 	}
 
@@ -550,7 +558,7 @@ class TcpSocket
 	 */
 	bool is_open() const
 	{
-		return open_;
+		return handle_ != nullptr;
 	}
 
 	/**
@@ -566,24 +574,8 @@ class TcpSocket
 	friend class TcpListener;
 
 	ove_socket_t handle_{};
-#ifdef CONFIG_OVE_ZERO_HEAP
-	/* Zero-heap: storage is inline and pinned (moves are deleted). */
-	ove_socket_storage_t storage_{};
-#else
-	/* Heap: storage is heap-owned so its address is stable across moves —
-	 * the C handle points into it, so a value move must keep it put. */
-	std::unique_ptr<ove_socket_storage_t> storage_ = std::make_unique<ove_socket_storage_t>();
-#endif
-	bool open_{false};
-
-	ove_socket_storage_t *storage_ptr() noexcept
-	{
-#ifdef CONFIG_OVE_ZERO_HEAP
-		return &storage_;
-#else
-		return storage_.get();
-#endif
-	}
+	/** Backing for the native handle. */
+	detail::NetStorage<ove_socket_storage_t> storage_{};
 };
 
 /* ── UdpSocket (RAII UDP socket) ────────────────────────────────── */
@@ -769,34 +761,41 @@ class UdpSocket
  * @class TcpListener
  * @brief RAII wrapper around an oveRTOS TCP listening socket.
  *
- * Opens a stream socket on construction, then `bind()` + `listen()` to
- * begin accepting connections.  `accept()` returns a `TcpSocket` that
- * owns the accepted connection.
+ * After opening, call bind() and listen() before accept(). While closed,
+ * these operations return Error::NetClosed. Serialize lifecycle changes
+ * with all users of the listener and the destination socket.
  *
  * @note Non-copyable.  Move-only when heap allocation is enabled.
  */
 class TcpListener
 {
       public:
-	/**
-	 * @brief Opens a new TCP socket for listening.
-	 *
-	 * Asserts at startup if socket creation fails.
-	 */
+	/** @brief Open now. On failure call OVE_STATIC_INIT_ASSERT and abort if it returns. */
 	TcpListener()
 	{
-		int err = ove_socket_open(&handle_, storage_ptr(), OVE_AF_INET, OVE_SOCK_STREAM);
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
-		open_ = true;
+		if (auto status = open(); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
 	}
 
-	/**
-	 * @brief Closes the listening socket if it is still open.
-	 */
+	/** @brief Leave the socket closed until open() succeeds. */
+	explicit TcpListener(defer_init_t) noexcept
+	{
+	}
+
+	/** @brief Open or reopen in place. An open socket returns Error::Busy. */
+	[[nodiscard]] Result<void> open() noexcept
+	{
+		return detail::net_start(handle_, storage_, [](auto *out, auto *storage) {
+			return ove_socket_open(out, storage, OVE_AF_INET, OVE_SOCK_STREAM);
+		});
+	}
+
+	/** @brief Close the socket if it is still open. */
 	~TcpListener() noexcept
 	{
-		if (open_)
-			ove_socket_close(handle_);
+		close();
 	}
 
 	TcpListener(const TcpListener &) = delete;
@@ -813,10 +812,9 @@ class TcpListener
 	 * @param other The source; left in a closed, null state after the move.
 	 */
 	TcpListener(TcpListener &&other) noexcept
-		: handle_(other.handle_), storage_(std::move(other.storage_)), open_(other.open_)
+		: handle_(other.handle_), storage_(std::move(other.storage_))
 	{
 		other.handle_ = nullptr;
-		other.open_ = false;
 	}
 
 	/**
@@ -828,13 +826,10 @@ class TcpListener
 	TcpListener &operator=(TcpListener &&other) noexcept
 	{
 		if (this != &other) {
-			if (open_)
-				ove_socket_close(handle_);
+			close();
 			handle_ = other.handle_;
 			storage_ = std::move(other.storage_);
-			open_ = other.open_;
 			other.handle_ = nullptr;
-			other.open_ = false;
 		}
 		return *this;
 	}
@@ -849,6 +844,8 @@ class TcpListener
 	 */
 	[[nodiscard]] Result<void> bind(const Address &addr) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		return from_rc(ove_socket_bind(handle_, &addr.raw));
 	}
 
@@ -860,20 +857,20 @@ class TcpListener
 	 */
 	[[nodiscard]] Result<void> listen(int backlog = 4) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
 		return from_rc(ove_socket_listen(handle_, backlog));
 	}
 
 	/**
 	 * @brief Accepts an incoming connection.
 	 *
-	 * The accepted socket is written into @p client by reference
-	 * (rather than returned via `Result<TcpSocket>`) because
-	 * @c TcpSocket is non-movable in @c CONFIG_OVE_ZERO_HEAP mode —
-	 * returning one by value would not compile there.  On success
-	 * @p client owns the accepted connection; on failure it is left
-	 * in a closed state.
+	 * Pass a closed client, e.g. `TcpSocket client{defer_init};`.
+	 * A closed listener returns Error::NetClosed first. Otherwise an open
+	 * client returns Error::Busy without replacing its connection. A closed
+	 * client remains closed on failure and owns the connection on success.
 	 *
-	 * @param[out] client  Receives the accepted connection.
+	 * @param[in,out] client Receives the accepted connection.
 	 * @param[in]  timeout Accept timeout (any `std::chrono::duration`
 	 *                     unit; defaults to @c wait_forever).
 	 * @return Empty `Result<void>` on success; `unexpected`
@@ -883,48 +880,26 @@ class TcpListener
 	[[nodiscard]] Result<void> accept(TcpSocket &client,
 					  std::chrono::nanoseconds timeout = wait_forever) noexcept
 	{
-		/* Close the destination's throwaway socket first, then accept
-		 * directly into its own (address-stable) storage.  The accepted
-		 * handle points into that storage, so it must not be a stack
-		 * local that dies when this function returns. */
-		client.close();
-		ove_socket_t cli_handle{};
-		const int rc = ove_socket_accept(handle_, &cli_handle, client.storage_ptr(),
-						 to_timeout_ns(timeout));
-		if (rc == OVE_OK) {
-			client.handle_ = cli_handle;
-			client.open_ = true;
-		}
-		return from_rc(rc);
+		if (!handle_)
+			return std::unexpected(Error::NetClosed);
+		return detail::net_start(client.handle_, client.storage_,
+					 [this, timeout](auto *out, auto *storage) {
+						 return ove_socket_accept(handle_, out, storage,
+									  to_timeout_ns(timeout));
+					 });
 	}
 
 	/**
-	 * @brief Closes the listening socket.
+	 * @brief Close the listener if open. Finish accept() before closing.
 	 *
-	 * **Idempotent.** Safe to call on an already-closed listener —
-	 * the call is silently a no-op in that case.  The destructor
-	 * calls this as part of cleanup, so explicit @c close() is only
-	 * needed when you want to release the listening socket before
-	 * the @c TcpListener goes out of scope.
-	 *
-	 * **Effect on pending I/O.** A thread blocked on @ref accept
-	 * against this listener will unblock with a backend-specific
-	 * error code — typically @c OVE_ERR_NET_CLOSED.  Already-accepted
-	 * @c TcpSocket instances are independent file descriptors and
-	 * are not affected; they continue to operate normally until
-	 * closed individually.
-	 *
-	 * **Thread-safety.** Not safe to call concurrently with another
-	 * @c close() on the same listener, nor concurrently with
-	 * @ref accept on a thread that does not expect the listener to
-	 * disappear.  Coordinate teardown via the usual signal-then-close
-	 * pattern.
+	 * Closing leaves accepted sockets intact and does not guarantee that
+	 * a blocked accept() on another thread will wake.
 	 */
 	void close()
 	{
-		if (open_) {
+		if (handle_) {
 			ove_socket_close(handle_);
-			open_ = false;
+			handle_ = nullptr;
 		}
 	}
 
@@ -934,7 +909,7 @@ class TcpListener
 	 */
 	bool is_open() const
 	{
-		return open_;
+		return handle_ != nullptr;
 	}
 
 	/**
@@ -948,24 +923,8 @@ class TcpListener
 
       private:
 	ove_socket_t handle_{};
-#ifdef CONFIG_OVE_ZERO_HEAP
-	/* Zero-heap: storage is inline and pinned (moves are deleted). */
-	ove_socket_storage_t storage_{};
-#else
-	/* Heap: storage is heap-owned so its address is stable across moves —
-	 * the C handle points into it, so a value move must keep it put. */
-	std::unique_ptr<ove_socket_storage_t> storage_ = std::make_unique<ove_socket_storage_t>();
-#endif
-	bool open_{false};
-
-	ove_socket_storage_t *storage_ptr() noexcept
-	{
-#ifdef CONFIG_OVE_ZERO_HEAP
-		return &storage_;
-#else
-		return storage_.get();
-#endif
-	}
+	/** Backing for the native handle. */
+	detail::NetStorage<ove_socket_storage_t> storage_{};
 };
 
 /* ── DNS ────────────────────────────────────────────────────────── */

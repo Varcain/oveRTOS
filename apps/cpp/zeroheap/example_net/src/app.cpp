@@ -122,9 +122,9 @@ static void test_tcp()
 	OVE_LOG_INF("=== TCP Socket ===");
 
 	TEST("socket_open TCP");
-	ove::TcpSocket sock;
-	if (!sock.is_open()) {
-		FAIL("socket_open TCP", -1);
+	ove::TcpSocket sock{ove::defer_init};
+	if (auto r = sock.open(); !r) {
+		FAIL("socket_open TCP", static_cast<int>(r.error()));
 		return;
 	}
 	PASS("socket_open TCP");
