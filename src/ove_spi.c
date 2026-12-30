@@ -72,18 +72,18 @@ int ove_spi_init(ove_spi_t *spi, ove_spi_storage_t *storage, const struct ove_sp
 	storage->retire_next = NULL;
 	storage->async_result = OVE_OK;
 #endif
-	*spi = storage;
 
 	ret = ove_mutex_init(&storage->bus_mtx, &storage->bus_mtx_storage);
 	if (ret != OVE_OK)
 		return ret;
 
-	ret = ove_hal_spi_open(*spi, cfg);
+	ret = ove_hal_spi_open(storage, cfg);
 	if (ret != OVE_OK) {
 		ove_mutex_deinit(storage->bus_mtx);
 		return ret;
 	}
 
+	*spi = storage;
 	return OVE_OK;
 }
 

@@ -19,7 +19,7 @@ static atomic_uint callbacks, closes, frees, submissions, depth, overlap;
 static atomic_int completion_result;
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_cv = PTHREAD_COND_INITIALIZER;
-static int entered, released, prepare_error;
+static int entered, released, prepare_error, open_error;
 static int resubmit, quarantine, block_close, block_callback;
 #ifdef OVE_HEAP_I2C
 static int destroy_in_callback;
@@ -40,7 +40,7 @@ static void reset(void)
 	atomic_store(&depth, 0);
 	atomic_store(&overlap, 0);
 	atomic_store(&completion_result, 0);
-	entered = released = prepare_error = resubmit = 0;
+	entered = released = prepare_error = open_error = resubmit = 0;
 	quarantine = 1;
 #ifdef OVE_HEAP_I2C
 	destroy_in_callback = 0;
@@ -70,6 +70,8 @@ void i2c_test_free(void *pointer)
 int ove_hal_i2c_open(ove_i2c_t i2c, const struct ove_i2c_cfg *cfg)
 {
 	(void)cfg;
+	if (open_error)
+		return open_error;
 	i2c->pending_addr = 0;
 	i2c->pending_tx = NULL;
 	i2c->pending_rx = NULL;
@@ -598,11 +600,53 @@ static void test_consumed_handle_rejects_another_operation(void **state)
 	assert_int_equal(atomic_load(&submissions), 1);
 }
 
+static void test_failed_init_preserves_handle(void **state)
+{
+	(void)state;
+	reset();
+	struct ove_i2c_cfg cfg = {.speed = OVE_I2C_SPEED_FAST};
+	ove_i2c_storage_t storage, sentinel;
+	ove_i2c_t out = &sentinel;
+	open_error = OVE_ERR_IO;
+	assert_int_equal(ove_i2c_init(&out, &storage, &cfg), OVE_ERR_IO);
+	assert_ptr_equal(out, &sentinel);
+	open_error = OVE_OK;
+	assert_int_equal(ove_i2c_init(&out, &storage, &cfg), OVE_OK);
+	assert_ptr_equal(out, &storage);
+	ove_i2c_deinit(out);
+}
+
+#ifdef OVE_HEAP_I2C
+static void test_failed_create_preserves_handle(void **state)
+{
+	(void)state;
+	reset();
+	struct ove_i2c_cfg cfg = {.speed = OVE_I2C_SPEED_FAST};
+	ove_i2c_t out = NULL;
+	open_error = OVE_ERR_IO;
+	assert_int_equal(ove_i2c_create(&out, &cfg), OVE_ERR_IO);
+	int unchanged = out == NULL;
+	free(allocation);
+	assert_int_equal(atomic_load(&frees), 1);
+	assert_true(unchanged);
+	open_error = OVE_OK;
+	quarantine = 0;
+	assert_int_equal(ove_i2c_create(&out, &cfg), OVE_OK);
+	assert_ptr_equal(out, allocation);
+	ove_i2c_destroy(out);
+	assert_int_equal(atomic_load(&frees), 2);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	if (argc > 1)
 		cmocka_set_test_filter(argv[1]);
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_failed_init_preserves_handle),
+#ifdef OVE_HEAP_I2C
+		cmocka_unit_test(test_failed_create_preserves_handle),
+#endif
 		cmocka_unit_test(test_consumed_handle_rejects_another_operation),
 		cmocka_unit_test(test_notification_waits_for_submit_access),
 		cmocka_unit_test(test_pending_close_waits_for_retirement),

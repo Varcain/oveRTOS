@@ -19,7 +19,7 @@ static atomic_uint callbacks, closes, frees, submissions, depth, overlap, select
 static atomic_int completion_result;
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_cv = PTHREAD_COND_INITIALIZER;
-static int entered, released, prepare_error;
+static int entered, released, prepare_error, open_error;
 static int resubmit, quarantine, block_close, block_callback;
 #ifdef OVE_HEAP_SPI
 static int destroy_in_callback;
@@ -42,7 +42,7 @@ static void reset(void)
 	atomic_store(&overlap, 0);
 	atomic_store(&selected, 0);
 	atomic_store(&completion_result, 0);
-	entered = released = prepare_error = resubmit = 0;
+	entered = released = prepare_error = open_error = resubmit = 0;
 	quarantine = 1;
 #ifdef OVE_HEAP_SPI
 	destroy_in_callback = 0;
@@ -79,6 +79,8 @@ int ove_gpio_set(unsigned int port, unsigned int pin, int value)
 int ove_hal_spi_open(ove_spi_t spi, const struct ove_spi_cfg *cfg)
 {
 	(void)cfg;
+	if (open_error)
+		return open_error;
 	spi->fd = 1;
 	return OVE_OK;
 }
@@ -549,11 +551,53 @@ static void test_concurrent_admission_retains_only_the_winner(void **state)
 	assert_int_equal(atomic_load(&completion_result), OVE_ERR_IO);
 }
 
+static void test_failed_init_preserves_handle(void **state)
+{
+	(void)state;
+	reset();
+	struct ove_spi_cfg cfg = {.word_size = 8};
+	ove_spi_storage_t storage, sentinel;
+	ove_spi_t out = &sentinel;
+	open_error = OVE_ERR_IO;
+	assert_int_equal(ove_spi_init(&out, &storage, &cfg), OVE_ERR_IO);
+	assert_ptr_equal(out, &sentinel);
+	open_error = OVE_OK;
+	assert_int_equal(ove_spi_init(&out, &storage, &cfg), OVE_OK);
+	assert_ptr_equal(out, &storage);
+	ove_spi_deinit(out);
+}
+
+#ifdef OVE_HEAP_SPI
+static void test_failed_create_preserves_handle(void **state)
+{
+	(void)state;
+	reset();
+	struct ove_spi_cfg cfg = {.word_size = 8};
+	ove_spi_t out = NULL;
+	open_error = OVE_ERR_IO;
+	assert_int_equal(ove_spi_create(&out, &cfg), OVE_ERR_IO);
+	int unchanged = out == NULL;
+	free(allocation);
+	assert_int_equal(atomic_load(&frees), 1);
+	assert_true(unchanged);
+	open_error = OVE_OK;
+	quarantine = 0;
+	assert_int_equal(ove_spi_create(&out, &cfg), OVE_OK);
+	assert_ptr_equal(out, allocation);
+	ove_spi_destroy(out);
+	assert_int_equal(atomic_load(&frees), 2);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	if (argc > 1)
 		cmocka_set_test_filter(argv[1]);
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test(test_failed_init_preserves_handle),
+#ifdef OVE_HEAP_SPI
+		cmocka_unit_test(test_failed_create_preserves_handle),
+#endif
 		cmocka_unit_test(test_notification_waits_for_submit_access),
 		cmocka_unit_test(test_pending_close_waits_for_retirement),
 		cmocka_unit_test(test_rejection_with_close_releases_without_notification),

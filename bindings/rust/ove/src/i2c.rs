@@ -123,8 +123,8 @@ impl I2cStorage {
         // backing. No initialized Rust native record is required by C.
         let rc = unsafe { bindings::ove_i2c_init(&mut handle, self.raw.get().cast(), &native) };
         if let Err(error) = Error::from_code(rc) {
-            // A non-NULL error out pointer is not an owner. C has completed
-            // partial cleanup before returning, so the claim can now reopen.
+            // C has finished cleanup and left the handle unchanged.
+            // No owner exists, so we can release the storage claim.
             self.claimed.store(false, Ordering::Release);
             return Err(error);
         }
@@ -182,7 +182,7 @@ impl I2c {
         let mut handle = core::ptr::null_mut();
         let native = config.native();
         // SAFETY: C copies this numeric config and owns failed-create cleanup.
-        // Only success creates an owner, even if failure publishes an out pointer.
+        // Only success sets the handle and creates an owner.
         Error::from_code(unsafe { bindings::ove_i2c_create(&mut handle, &native) })?;
         Ok(Self {
             handle,

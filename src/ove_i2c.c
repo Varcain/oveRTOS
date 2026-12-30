@@ -73,18 +73,18 @@ int ove_i2c_init(ove_i2c_t *i2c, ove_i2c_storage_t *storage, const struct ove_i2
 	storage->pending_cb = NULL;
 	storage->pending_ud = NULL;
 #endif
-	*i2c = storage;
 
 	ret = ove_mutex_init(&storage->bus_mtx, &storage->bus_mtx_storage);
 	if (ret != OVE_OK)
 		return ret;
 
-	ret = ove_hal_i2c_open(*i2c, cfg);
+	ret = ove_hal_i2c_open(storage, cfg);
 	if (ret != OVE_OK) {
 		ove_mutex_deinit(storage->bus_mtx);
 		return ret;
 	}
 
+	*i2c = storage;
 	return OVE_OK;
 }
 

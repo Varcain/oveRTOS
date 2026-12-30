@@ -196,8 +196,8 @@ impl<W: Word> SpiStorage<W> {
         // static backing. C initializes it without requiring a Rust value.
         let rc = unsafe { bindings::ove_spi_init(&mut handle, self.raw.get().cast(), &native) };
         if let Err(error) = Error::from_code(rc) {
-            // C may publish an out pointer before failing; it has already
-            // cleaned its partial initialization. No owner exists on error.
+            // C has finished cleanup and left the handle unchanged.
+            // No owner exists, so we can release the storage claim.
             self.claimed.store(false, Ordering::Release);
             return Err(error);
         }

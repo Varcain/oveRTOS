@@ -24,6 +24,8 @@
  * - @c _init() / @c _deinit() — caller-supplied storage.  Available in both
  *   modes.  See @c OVE_I2C_DEFINE_STATIC for a one-step static helper.
  *
+ * Both @c _init() and @c _create() leave the output handle unchanged on failure.
+ *
  * All addresses are 7-bit (e.g. 0x50 for a typical EEPROM).  The HAL
  * shifts left and adds the R/W bit internally. Addresses above 0x7f return
  * OVE_ERR_INVALID_PARAM before locking, hardware or async publication.

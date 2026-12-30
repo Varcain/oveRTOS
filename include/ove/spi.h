@@ -23,6 +23,8 @@
  * - @c _init() / @c _deinit() — caller-supplied storage.  Available in both
  *   modes.  See @c OVE_SPI_DEFINE_STATIC for a one-step static helper.
  *
+ * Both @c _init() and @c _create() leave the output handle unchanged on failure.
+ *
  * Timeouts: only the FreeRTOS STM32 driver honours @c timeout_ns, rounded
  * down to whole milliseconds (submillisecond values give a zero HAL wait budget).
  * Zephyr and NuttX ignore it and rely on their drivers' own timeouts.  On
