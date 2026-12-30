@@ -1,0 +1,25 @@
+drivers/i2s: report STM32 SAI TX queue failures
+
+Returning success after a failed enqueue leaves the caller expecting
+the driver to release a block it never received. Report a full queue
+as -EBUSY for nonblocking writes and propagate other errors so the
+caller can reclaim the block.
+
+diff --git a/drivers/i2s/i2s_stm32_sai.c b/drivers/i2s/i2s_stm32_sai.c
+--- a/drivers/i2s/i2s_stm32_sai.c
++++ b/drivers/i2s/i2s_stm32_sai.c
+@@ -733,8 +733,9 @@ static int i2s_stm32_sai_write(const struct device *dev, void *mem_block, size_t size)
+
+-	ret = k_msgq_put(&stream->queue, &item, K_MSEC(stream->i2s_cfg.timeout));
+-	if (ret < 0) {
+-		LOG_ERR("TX queue full");
+-	}
++	ret = k_msgq_put(&stream->queue, &item, K_MSEC(stream->i2s_cfg.timeout));
++	if (ret < 0) {
++		LOG_ERR("TX queue full");
++		return ret == -ENOMSG ? -EBUSY : ret;
++	}
+
+-	return 0;
++	return 0;
+ }

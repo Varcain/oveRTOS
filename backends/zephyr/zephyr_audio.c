@@ -558,7 +558,7 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 	ctx->frames_per_period = g->frames_per_period;
 	ctx->initial_blocks = cfg->num_buffers ? cfg->num_buffers : DEFAULT_INITIAL_BLOCKS;
 #ifdef CONFIG_I2S_STM32_SAI_BLOCK_COUNT
-	/* The SAI's TX queue drops (and leaks) a prefill block it has no room for. */
+	/* Limit prefill to the SAI TX queue capacity since it cannot drain before START. */
 	if (ctx->initial_blocks > CONFIG_I2S_STM32_SAI_BLOCK_COUNT)
 		ctx->initial_blocks = CONFIG_I2S_STM32_SAI_BLOCK_COUNT;
 #endif
