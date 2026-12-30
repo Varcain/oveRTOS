@@ -164,17 +164,9 @@ typedef struct ove_eventgroup ove_eventgroup_storage_t;
 
 struct ove_work {
 	void (*handler)(struct ove_work *);
-	uint32_t delay_ms;
+	uint64_t deadline; /* Absolute CLOCK_MONOTONIC nanoseconds, zero for immediate. */
 	int pending;
-	/* in_progress: set by the worker between dequeue and end-of-handler.
-	 * Read by ove_work_cancel / ove_work_deinit under wq->lock to wait
-	 * for any in-flight execution of this work item to finish before
-	 * the caller frees it.  Closes the use-after-free TSan flagged
-	 * when test_wq_cancel_work raced cancel+free against the worker. */
-	int in_progress;
-	/* wq: set by submit() under wq->lock; cleared on init.  Cancel /
-	 * deinit read it to find the wq->cond on which the worker broadcasts
-	 * completion. The worker clears it before publishing completion. */
+	/* Non-NULL from submission until cancellation or handler completion. */
 	struct ove_workqueue *wq;
 	struct ove_workqueue *owner;
 };
@@ -184,7 +176,7 @@ struct ove_workqueue {
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
 	struct ove_work *queue[OVE_WQ_MAX_PENDING];
-	int count;
+	unsigned count;
 	int running;
 	size_t bound_items;
 };

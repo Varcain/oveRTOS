@@ -10,66 +10,49 @@
 #include "ove_backend_common.h"
 #include "ove_stack_validate.h"
 #include "ove_work_owner.h"
-#include "posix_sleep.h"
+#include "ove_work_pending.h"
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
+
+static uint64_t work_now_ns(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		__builtin_trap();
+	return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
 static void *wq_thread_func(void *arg)
 {
 	struct ove_workqueue *wq = arg;
 
-	while (1) {
-		pthread_mutex_lock(&wq->lock);
-		while (wq->count == 0 && wq->running) {
-			pthread_cond_wait(&wq->cond, &wq->lock);
+	pthread_mutex_lock(&wq->lock);
+	while (wq->running) {
+		uint64_t next;
+		ove_work_t w = ove_work_take_ready(wq, work_now_ns(), &next);
+		if (!w) {
+			/* Keep only the deadline across a wait. Cancel may free the item. */
+			if (next) {
+				struct timespec until = {.tv_sec = next / 1000000000ULL,
+							 .tv_nsec = next % 1000000000ULL};
+				int rc = pthread_cond_timedwait(&wq->cond, &wq->lock, &until);
+				if (rc && rc != ETIMEDOUT)
+					__builtin_trap();
+			} else if (pthread_cond_wait(&wq->cond, &wq->lock) != 0) {
+				__builtin_trap();
+			}
+			continue;
 		}
-		if (!wq->running && wq->count == 0) {
-			pthread_mutex_unlock(&wq->lock);
-			break;
-		}
-		struct ove_work *w = wq->queue[0];
-		// queue is an array of struct ove_work *; the slot size IS the
-		// pointer, so sizeof(queue[0]) is correct here.
-		const size_t slot = sizeof(wq->queue[0]); // NOLINT(bugprone-sizeof-expression)
-		memmove(&wq->queue[0], &wq->queue[1], (size_t)(wq->count - 1) * slot);
-		wq->count--;
-		/* Mark the work as being processed under the same lock that
-		 * cancel/deinit synchronize on, so they observe in_progress=1
-		 * even if they race in immediately after the dequeue. */
-		w->in_progress = 1;
-		int execute = wq->running;
-		pthread_mutex_unlock(&wq->lock);
-
-		if (execute && w->delay_ms > 0)
-			posix_sleep_ms(w->delay_ms);
-
-		/* Re-check pending — cancel may have flipped it during the
-		 * delay sleep.  Snapshot under lock so the read is consistent
-		 * with cancel's clearing store. */
-		pthread_mutex_lock(&wq->lock);
-		int still_pending = __atomic_load_n(&w->pending, __ATOMIC_ACQUIRE);
 		__atomic_store_n(&w->pending, 0, __ATOMIC_RELEASE);
 		pthread_mutex_unlock(&wq->lock);
-
-		if (execute && still_pending && w->handler) {
-			w->handler(w);
-		}
-
-		/* Drop in_progress under the lock and broadcast — wakes any
-		 * cancel/deinit waiters camped on wq->cond.  Broadcast (vs
-		 * signal) because more than one thread may be waiting on
-		 * different work items. */
+		w->handler(w);
 		pthread_mutex_lock(&wq->lock);
-		w->in_progress = 0;
-		/* Publish the terminal backpointer last.  A deinit caller that
-		 * observes NULL is then guaranteed that this worker has completed
-		 * every access to the work item, including in_progress above. */
-		__atomic_store_n(&w->wq, NULL, __ATOMIC_RELEASE);
+		w->wq = NULL;
 		pthread_cond_broadcast(&wq->cond);
-		pthread_mutex_unlock(&wq->lock);
 	}
+	pthread_mutex_unlock(&wq->lock);
 	return NULL;
 }
 
@@ -164,40 +147,22 @@ int ove_work_deinit_checked(ove_work_t work)
 
 int ove_work_schedule(ove_work_t work)
 {
-	struct ove_workqueue *wq = ove_work_owner(work);
-	struct ove_work *w = work;
-	if (!wq) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	pthread_mutex_lock(&wq->lock);
-	if (!wq->running || w->wq != NULL || w->pending || w->in_progress) {
-		pthread_mutex_unlock(&wq->lock);
-		return OVE_ERR_BUSY;
-	}
-	if (wq->count >= OVE_WQ_MAX_PENDING) {
-		pthread_mutex_unlock(&wq->lock);
-		return OVE_ERR_NO_MEMORY;
-	}
-	w->delay_ms = 0;
-	w->wq = wq; /* backpointer for cancel/free synchronization */
-	__atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
-	wq->queue[wq->count++] = w;
-	pthread_cond_signal(&wq->cond);
-	pthread_mutex_unlock(&wq->lock);
-	return OVE_OK;
+	return ove_work_schedule_delayed(work, 0);
 }
 
-/* The host has no interrupts; this keeps the API's contract (never waits,
- * OVE_ERR_QUEUE_FULL when there is no room) for the tests. */
+/* Host interrupts are simulated in thread context. */
 int ove_work_schedule_from_isr(ove_work_t work)
 {
+	return ove_work_schedule_delayed(work, 0);
+}
+
+int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
+{
 	struct ove_workqueue *wq = ove_work_owner(work);
-	struct ove_work *w = work;
-	if (!wq) {
+	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
-	}
 	pthread_mutex_lock(&wq->lock);
-	if (!wq->running || w->wq != NULL || w->pending || w->in_progress) {
+	if (!wq->running || work->wq) {
 		pthread_mutex_unlock(&wq->lock);
 		return OVE_ERR_BUSY;
 	}
@@ -205,87 +170,52 @@ int ove_work_schedule_from_isr(ove_work_t work)
 		pthread_mutex_unlock(&wq->lock);
 		return OVE_ERR_QUEUE_FULL;
 	}
-	w->delay_ms = 0;
-	w->wq = wq; /* backpointer for cancel/free synchronization */
-	__atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
-	wq->queue[wq->count++] = w;
-	pthread_cond_signal(&wq->cond);
-	pthread_mutex_unlock(&wq->lock);
-	return OVE_OK;
-}
-
-int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
-{
-	struct ove_workqueue *wq = ove_work_owner(work);
-	struct ove_work *w = work;
-	if (!wq) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	pthread_mutex_lock(&wq->lock);
-	if (!wq->running || w->wq != NULL || w->pending || w->in_progress) {
-		pthread_mutex_unlock(&wq->lock);
-		return OVE_ERR_BUSY;
-	}
-	if (wq->count >= OVE_WQ_MAX_PENDING) {
-		pthread_mutex_unlock(&wq->lock);
-		return OVE_ERR_NO_MEMORY;
-	}
-	w->delay_ms = delay_ms;
-	w->wq = wq; /* backpointer for cancel/free synchronization */
-	__atomic_store_n(&w->pending, 1, __ATOMIC_RELEASE);
-	wq->queue[wq->count++] = w;
-	pthread_cond_signal(&wq->cond);
+	work->deadline = delay_ms ? work_now_ns() + delay_ms * 1000000ULL : 0;
+	work->wq = wq;
+	__atomic_store_n(&work->pending, 1, __ATOMIC_RELEASE);
+	wq->queue[wq->count++] = work;
+	/* The worker shares this condition with callers waiting for completion. */
+	pthread_cond_broadcast(&wq->cond);
 	pthread_mutex_unlock(&wq->lock);
 	return OVE_OK;
 }
 
 int ove_work_cancel(ove_work_t work)
 {
-	struct ove_work *w = work;
-	if (!w) {
+	struct ove_workqueue *wq = ove_work_owner(work);
+	if (!work)
 		return OVE_ERR_INVALID_PARAM;
-	}
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING))
 		return OVE_ERR_BUSY;
-	struct ove_workqueue *wq = __atomic_load_n(&w->wq, __ATOMIC_ACQUIRE);
-	if (!wq) {
-		/* Never submitted — not pending. */
+	if (!wq)
 		return OVE_ERR_INVAL;
-	}
-	if (pthread_equal(pthread_self(), wq->thread))
-		return OVE_ERR_BUSY;
 	if (pthread_mutex_lock(&wq->lock) != 0)
 		__builtin_trap();
-	int was_pending = __atomic_load_n(&w->pending, __ATOMIC_ACQUIRE);
-	__atomic_store_n(&w->pending, 0, __ATOMIC_RELEASE);
-
-	/* If the worker has not dequeued the item, remove the pointer now so
-	 * caller-owned storage can be released immediately and safely. */
-	for (int i = 0; i < wq->count; i++) {
-		if (wq->queue[i] != w)
-			continue;
-		memmove(&wq->queue[i], &wq->queue[i + 1],
-			// NOLINTNEXTLINE(bugprone-sizeof-expression)
-			(size_t)(wq->count - i - 1) * sizeof(wq->queue[0]));
-		wq->count--;
-		__atomic_store_n(&w->wq, NULL, __ATOMIC_RELEASE);
-		break;
-	}
-	/* Wait for any in-flight execution of THIS work item to finish.
-	 * Without this, the caller could free the work while the worker
-	 * is still inside w->handler (the UAF TSan caught). */
-	while (w->in_progress) {
-		if (pthread_cond_wait(&wq->cond, &wq->lock) != 0)
-			__builtin_trap();
+	int rc = OVE_ERR_INVAL;
+	if (work->wq && pthread_equal(pthread_self(), wq->thread)) {
+		rc = OVE_ERR_BUSY;
+	} else if (ove_work_is_pending(work)) {
+		for (unsigned i = 0; i < wq->count; i++) {
+			if (wq->queue[i] == work) {
+				ove_work_remove_at(wq, i);
+				break;
+			}
+		}
+		__atomic_store_n(&work->pending, 0, __ATOMIC_RELEASE);
+		work->wq = NULL;
+		pthread_cond_broadcast(&wq->cond);
+		rc = OVE_OK;
+	} else {
+		while (work->wq) {
+			if (pthread_cond_wait(&wq->cond, &wq->lock) != 0)
+				__builtin_trap();
+		}
 	}
 	if (pthread_mutex_unlock(&wq->lock) != 0)
 		__builtin_trap();
-	/* Contract: OVE_ERR_INVAL when the item was not pending. */
-	return was_pending ? OVE_OK : OVE_ERR_INVAL;
+	return rc;
 }
 
-/* pending is cleared as the handler starts; a delayed item keeps it through
- * the worker's delay. */
 bool ove_work_is_pending(ove_work_t work)
 {
 	struct ove_work *w = work;

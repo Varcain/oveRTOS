@@ -516,9 +516,7 @@ static void test_wq_cancel_waits_for_running_handler(void **state)
 /* A submit refused because the item is already pending must not change it:
  * on NuttX it used to overwrite the item's delay, so a delayed item queued
  * behind a busy worker ran at once after an immediate submission that returned
- * OVE_ERR_BUSY.  The delay counts from the submit on FreeRTOS and Zephyr and
- * from the worker taking the item on NuttX and the host; either way it has
- * passed by the time the item runs. */
+ * OVE_ERR_BUSY. */
 static void test_wq_busy_resubmit_keeps_delay(void **state)
 {
 	(void)state;
@@ -599,6 +597,87 @@ static void test_wq_submit_from_isr(void **state)
 	ove_test_work_destroy(w);
 	ove_test_workqueue_destroy(wq);
 }
+
+#ifdef CONFIG_OVE_RTOS_POSIX
+static void test_wq_earlier_deadlines(void **state)
+{
+	(void)state;
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "ready_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
+	ove_work_t later, earlier, now;
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&later, &s_work_storages[0], wq, counting_handler));
+	OVE_TEST_ASSERT_OK(
+		ove_work_bind_static(&earlier, &s_work_storages[1], wq, timestamp_handler));
+	OVE_TEST_ASSERT_OK(ove_work_bind_static(&now, &s_work_storages[2], wq, work_handler));
+
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(later, 1500));
+	test_msleep(20); /* Give the worker time to start waiting. */
+	OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(earlier, 40));
+	bool early = wait_for_flag(&s_work_finished, 1, 250);
+	OVE_TEST_ASSERT_OK(ove_work_schedule(now));
+	bool immediate = wait_for_flag(&s_work_called, 1, 250);
+	uint64_t start, end;
+	OVE_TEST_ASSERT_OK(ove_time_get_us(&start));
+	int cancel = ove_work_cancel(later);
+	OVE_TEST_ASSERT_OK(ove_time_get_us(&end));
+	int retry = ove_work_schedule(later);
+	for (int i = 0; i < 250 && atomic_load(&s_work_count) == 0; i++)
+		test_msleep(1);
+	ove_work_deinit(now);
+	ove_work_deinit(earlier);
+	ove_work_deinit(later);
+	ove_test_workqueue_destroy(wq);
+	assert_true(early);
+	assert_true(immediate);
+	OVE_TEST_ASSERT_OK(cancel);
+	assert_true(end - start < 250000);
+	OVE_TEST_ASSERT_OK(retry);
+	assert_int_equal(atomic_load(&s_work_count), 1);
+}
+
+static void test_wq_delays_reserve_slots(void **state)
+{
+	(void)state;
+#ifdef CONFIG_OVE_RTOS_POSIX
+	enum { slots = 64 };
+#else
+	enum { slots = 16 };
+#endif
+	static ove_work_storage_t storage[slots + 1];
+	ove_work_t work[slots + 1];
+	ove_workqueue_t wq = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_workqueue_create(&wq, &s_wq_storage, "slots_wq",
+						     OVE_PRIO_NORMAL, 2048, s_wq_stack));
+	for (int i = 0; i <= slots; i++)
+		OVE_TEST_ASSERT_OK(
+			ove_work_bind_static(&work[i], &storage[i], wq, counting_handler));
+	for (int i = 0; i < slots; i++)
+		OVE_TEST_ASSERT_OK(ove_work_schedule_delayed(work[i], 1000));
+	test_msleep(20);
+	int busy = ove_work_schedule(work[0]);
+	int immediate = ove_work_schedule(work[slots]);
+	int delayed = ove_work_schedule_delayed(work[slots], 1000);
+	struct isr_submit s = {.work = work[slots]};
+	(void)ove_test_run_in_isr(isr_submit_twice, &s);
+	bool pending = ove_work_is_pending(work[slots]);
+	int cancel = ove_work_cancel(work[slots - 1]);
+	int reuse = ove_work_schedule_delayed(work[slots], 1000);
+	/* Remove the first sleeper last so even a FIFO worker waits only once. */
+	for (int i = slots; i >= 0; i--)
+		ove_work_deinit(work[i]);
+	ove_test_workqueue_destroy(wq);
+	assert_int_equal(busy, OVE_ERR_BUSY);
+	assert_int_equal(immediate, OVE_ERR_QUEUE_FULL);
+	assert_int_equal(delayed, OVE_ERR_QUEUE_FULL);
+	assert_int_equal(s.rc1, OVE_ERR_QUEUE_FULL);
+	assert_int_equal(s.rc2, OVE_ERR_QUEUE_FULL);
+	assert_false(pending);
+	OVE_TEST_ASSERT_OK(cancel);
+	OVE_TEST_ASSERT_OK(reuse);
+	assert_int_equal(atomic_load(&s_work_count), 0);
+}
+#endif
 
 #if !defined(CONFIG_OVE_ZERO_HEAP) && !defined(CONFIG_OVE_RTOS_ZEPHYR)
 /* With no room left, the interrupt-safe submit fails at once.  Zephyr's
@@ -823,6 +902,10 @@ int test_workqueue_run(void)
 		cmocka_unit_test_setup(test_wq_work_is_pending, wq_setup),
 		cmocka_unit_test_setup(test_wq_busy_resubmit_keeps_delay, wq_setup),
 		cmocka_unit_test_setup(test_wq_submit_from_isr, wq_setup),
+#ifdef CONFIG_OVE_RTOS_POSIX
+		cmocka_unit_test_setup(test_wq_earlier_deadlines, wq_setup),
+		cmocka_unit_test_setup(test_wq_delays_reserve_slots, wq_setup),
+#endif
 #if !defined(CONFIG_OVE_ZERO_HEAP) && !defined(CONFIG_OVE_RTOS_ZEPHYR)
 		cmocka_unit_test_setup(test_wq_submit_from_isr_full_queue, wq_setup),
 #endif
