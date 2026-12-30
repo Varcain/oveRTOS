@@ -227,7 +227,7 @@ handle.request_stop();
 | `channel::channel::<T, N>()` | No direct equivalent | Bounded channel with owned endpoints |
 | `ove::queue!(T, N)` | `ove_queue_init` + storage | Typed fixed-size queue with static storage |
 | `Arc<AtomicU32>` | manual refcount | Shared counter |
-| `Thread::builder()` | `ove_thread_create` | Closure-capturing spawn with stop-token |
+| `Thread::builder().spawn(...)` | `ove_thread_create_with_cleanup` | Closure-capturing spawn with stop-token |
 | `Timer::new(cb, ms, oneshot)` | `ove_timer_create` | Periodic callback timer |
 | `InitCell<T>` | static initialization | OnceCell-style global cell |
 | `#[ove::main]` | `void ove_main(void)` | Export the C-ABI entry point |

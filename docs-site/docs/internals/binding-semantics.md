@@ -234,6 +234,12 @@ to it preserves that value. Expired deadlines probe with a zero timeout.
   remains responsible for it. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
+- Rust heap `Builder::spawn` and C++ capturing entries register cleanup
+  automatically. When FreeRTOS skips entry, the caller destroys the
+  closure synchronously during teardown. Capture destructors must be safe
+  before startup. They must never unwind, reenter the owner or access
+  the thread being destroyed. Native creation failure releases the box
+  in the caller. A stop request alone leaves it with the worker.
 - C++ direct construction calls `OVE_STATIC_INIT_ASSERT` on startup failure
   and aborts if the hook returns, including release builds. For recovery use
   `ove::Thread<4096> t{ove::defer_init}` and check the `Result<void>` from
@@ -1120,7 +1126,7 @@ state it the same way, including where an engine does **not** guarantee it.
 | Callback | Runs in | After unregister / stop / deinit returns |
 |---|---|---|
 | Thread entry | the new thread, which ends on return | deinit / destroy waits for the return or skips entry before FreeRTOS scheduler startup |
-| C heap thread discard | the destroyer before FreeRTOS scheduler startup | completed before destroy returns if registered and entry skipped |
+| Heap thread discard (C, Rust and C++ captures) | the destroyer before FreeRTOS scheduler startup | completed before destroy returns if registered and entry skipped |
 | Timer | FreeRTOS timer task, Zephyr system work queue, NuttX HPWORK or host dispatcher thread | One running or queued callback may still run after stop. On FreeRTOS, more can run if the caller outranks the timer task. Deinit and destroy wait for a running callback and require a valid [cleanup context](../api/timers.md#cleanup-context). |
 | GPIO interrupt | interrupt context on every engine (host: the injecting thread) | disable / unregister from thread context: no call starts or is running (single core); not guaranteed from a higher-priority interrupt |
 | Work item | the work queue's thread, one item at a time | `ove_work_cancel` / deinit drain it |

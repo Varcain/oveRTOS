@@ -248,7 +248,7 @@ concept CooperativeThreadEntry = std::convertible_to<F, void (*)(stop_token)>;
  * matched by @ref CooperativeThreadEntry).
  *
  * Heap-mode only: the matching `Thread` constructor heap-allocates a
- * box for the closure and lets the trampoline reclaim it on entry exit.
+ * box for the closure. Worker exit or teardown before entry reclaims it.
  * Not defined under `CONFIG_OVE_ZERO_HEAP`.
  */
 template <typename F>
@@ -373,6 +373,9 @@ template <typename F> inline void capturing_trampoline(void *ctx)
  * Start in task context. Serialize startup, moves, join, detach and destruction
  * with all wrapper access. The worker may run before startup returns.
  * Entry conversion, construction, invocation and destruction must not throw.
+ * Before FreeRTOS scheduler startup, teardown skips entry and destroys
+ * captures synchronously. Destructors must be safe before startup and
+ * must not reenter the owner or access the thread being destroyed.
  * Keep context and referenced data alive until worker exit, even after detach.
  * Stop tokens and sources borrow the native thread. End external use before
  * teardown and acquire new ones after restart.
@@ -500,7 +503,8 @@ template <size_t StackSize = 0> class Thread
 	 * functors with member state.  The closure is placed into a single
 	 * checked heap-allocated box owned by the kernel thread; the
 	 * trampoline destroys it and frees the raw allocation after the entry
-	 * returns.
+	 * returns. Teardown before FreeRTOS scheduler startup destroys the
+	 * box in the caller without invoking the entry.
 	 *
 	 * @code
 	 * int channel_id = 7;
@@ -569,18 +573,26 @@ template <size_t StackSize = 0> class Thread
 			return std::unexpected(Error::NoMemory);
 		}
 		auto *box = ::new (ptr) Box{raw, FT(std::forward<F>(entry))};
-		auto status = launch(&detail::capturing_trampoline<FT>, box, prio, name);
-		if (!status)
-			detail::thread_entry_box_deleter{}(
-				box); // On success the worker may already have freed it.
-		return status;
+		auto discard = [](void *ctx) noexcept {
+			detail::thread_entry_box_deleter{}(static_cast<Box *>(ctx));
+		};
+		ove_thread_t thread = nullptr;
+		const int rc = ove_thread_create_with_cleanup(&thread, name,
+							      &detail::capturing_trampoline<FT>,
+							      box, prio, StackSize, discard);
+		if (rc == OVE_OK)
+			handle_ = thread; // The worker may already have freed the box.
+		else
+			discard(box);
+		return from_rc(rc);
 	}
 #endif
 
 	/**
 	 * @brief Requests cooperative stop, joins, and releases the kernel thread.
 	 *
-	 * Calls @ref ove_thread_request_stop before the join wait so
+	 * Before FreeRTOS scheduler startup, deletes the dormant task without
+	 * invoking entry. Calls @ref ove_thread_request_stop before the join wait so
 	 * cooperative workers (built with the @ref stop_token constructor)
 	 * exit cleanly without blocking the destructor.  Non-cooperative
 	 * workers (built with the legacy @c void(void*) constructor) are
@@ -640,7 +652,8 @@ template <size_t StackSize = 0> class Thread
 	 *
 	 * Works in both heap and zero-heap modes — internally calls
 	 * @c ove_thread_destroy (heap) or @c ove_thread_deinit (zero-heap),
-	 * both of which wait for the worker to exit.
+	 * both of which skip entry before FreeRTOS scheduler startup and
+	 * otherwise wait for the worker to exit.
 	 */
 	void join() noexcept
 	{

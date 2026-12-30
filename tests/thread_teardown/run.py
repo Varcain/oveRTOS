@@ -24,6 +24,7 @@ def check(binary, case, fault, trace, status):
     env = dict(os.environ)
     env.pop("SELF", None)
     env.pop("FAIL", None)
+    env.pop("REFUSE", None)
     env.pop("SLOT", None)
     env.pop("DETACH", None)
     if case.startswith("slot"):
@@ -70,6 +71,9 @@ for mode in ("heap", "zero"):
             check(binary, case, "", trace + (" stop1 join1" if case == "move" else ""), 0)
             check(binary, case, "FAIL", trace, fatal)
             check(binary, case, "SELF", "", fatal)
+        if not zero:
+            check(cpp, "capture", "", "stop0 join0", 0)
+            check(cpp, "capture", "REFUSE", "", 0)
         check(zig, "detach", "", "", 0)
         check(zig, "slot-detach", "", "", 42)
 

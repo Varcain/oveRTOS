@@ -18,6 +18,8 @@
 //!     [`Builder::spawn`] (and its `spawn_cooperative`/`spawn_simple`/
 //!     `spawn_static` siblings).  On drop it calls
 //!     [`JoinHandle::request_stop`] and waits for the worker to finish.
+//!     Before FreeRTOS scheduler startup, teardown skips entry and
+//!     drops any boxed closure in the caller.
 //!     Use [`JoinHandle::detach`] to opt out of the join-on-drop.
 //!   - [`Builder`] is the only way to spawn a new thread.  Cooperative
 //!     cancellation is opt-in via the closure signature
@@ -308,9 +310,7 @@ impl ThunkGuard {
 impl Drop for ThunkGuard {
     fn drop(&mut self) {
         if !self.raw.is_null() {
-            // SAFETY: forget() never ran, so the kernel did not adopt
-            // the boxed closure (spawn failed before forget).  We still
-            // own `raw`, free it now.
+            // SAFETY: only native refusal leaves this guard armed.
             let _ = unsafe { alloc::boxed::Box::from_raw(self.raw) };
         }
     }
@@ -342,6 +342,12 @@ unsafe extern "C" fn fn_cooperative_trampoline(arg: *mut core::ffi::c_void) {
         handle: spawned_self(),
         _scope: PhantomData,
     });
+}
+
+#[cfg(all(not(zero_heap), feature = "alloc"))]
+unsafe extern "C" fn discard_box(arg: *mut core::ffi::c_void) {
+    // SAFETY: C returns the original outer box exactly once if entry was skipped.
+    unsafe { drop(alloc::boxed::Box::from_raw(arg.cast::<ClosureBox>())) };
 }
 
 #[cfg(all(not(zero_heap), feature = "alloc"))]
@@ -637,11 +643,14 @@ impl Builder {
     /// [`JoinHandle::detach`] to opt out of the join-on-drop.
     ///
     /// The closure is heap-allocated; requires the `alloc` feature and
-    /// a registered `#[global_allocator]`.
+    /// a registered `#[global_allocator]`. Before FreeRTOS scheduler startup,
+    /// join or drop destroys the closure synchronously without invoking it.
+    /// Capture destructors must be safe before startup and must neither
+    /// panic nor access the thread being destroyed.
     ///
     /// # Errors
-    /// Returns [`Error::NoMemory`] on allocation failure or another
-    /// error if the RTOS rejects the descriptor.
+    /// Native creation errors (including [`Error::NoMemory`]) drop the
+    /// closure in the caller. Box allocation uses Rust's allocation error handler.
     ///
     /// ```compile_fail,E0521
     /// # fn example() {
@@ -660,14 +669,17 @@ impl Builder {
         let guard = ThunkGuard { raw };
 
         let mut handle: bindings::ove_thread_t = core::ptr::null_mut();
+        // SAFETY: success transfers the box to entry or discard. Entry
+        // may already have consumed it when we disarm the guard.
         let rc = unsafe {
-            bindings::ove_thread_create(
+            bindings::ove_thread_create_with_cleanup(
                 &mut handle,
                 self.name.as_ptr() as *const _,
                 Some(box_cooperative_trampoline),
                 raw as *mut core::ffi::c_void,
                 self.priority.raw(),
                 self.stack_size,
+                Some(discard_box),
             )
         };
         Error::from_code(rc)?;
@@ -952,7 +964,8 @@ type JoinHandleVariance<'storage, T> = (fn() -> T, fn(&'storage ()) -> &'storage
 ///
 /// Drop semantics are cooperative-cancel + join (not detach):
 ///   - [`Drop`] calls [`request_stop`](Self::request_stop) then waits
-///     for the worker to finish (the substrate's join wait).
+///     for the worker to finish. Before FreeRTOS scheduler startup,
+///     teardown skips entry and drops any boxed closure in the caller.
 ///   - [`detach`](Self::detach) opts out of the join-on-drop — the
 ///     thread keeps running and the handle is consumed without
 ///     destroying the kernel object.
@@ -1062,8 +1075,9 @@ impl<'storage, T> JoinHandleBorrowed<'storage, T> {
 
     /// Wait for the worker to finish without requesting a stop first.
     ///
-    /// Returns once the worker's entry function returns and the
-    /// substrate has joined.  For workers that loop forever without
+    /// Before FreeRTOS scheduler startup, deletes the dormant task and
+    /// drops any boxed closure without running it. Otherwise waits for
+    /// entry to return. For workers that loop forever without
     /// observing [`StopToken`] this blocks indefinitely — call
     /// [`request_stop`](Self::request_stop) beforehand if you need a
     /// cooperative shutdown.
@@ -1162,6 +1176,8 @@ impl<'storage, T> fmt::Debug for JoinHandleBorrowed<'storage, T> {
 impl<'storage, T> Drop for JoinHandleBorrowed<'storage, T> {
     /// Signals the cooperative-cancellation flag via
     /// [`Thread::request_stop`] then waits on the substrate's join.
+    /// Before FreeRTOS scheduler startup this skips entry and drops
+    /// any boxed closure in the caller.
     ///
     /// Workers built with [`Builder::spawn`] or
     /// [`Builder::spawn_cooperative`] (poll `StopToken::is_stopped`)
@@ -1419,7 +1435,88 @@ mod ownership {
         if FAIL.load(Relaxed) {
             Error::WouldBlock.to_code()
         } else {
+            #[cfg(all(not(zero_heap), feature = "alloc"))]
+            capture::discard_pending();
             0
+        }
+    }
+
+    #[cfg(all(not(zero_heap), feature = "alloc"))]
+    mod capture {
+        extern crate std;
+        use super::*;
+        use core::ffi::{c_char, c_void};
+
+        type Discard = unsafe extern "C" fn(*mut c_void);
+        std::thread_local! {
+            static PENDING: core::cell::Cell<Option<(Discard, *mut c_void)>> = const { core::cell::Cell::new(None) };
+        }
+
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn ove_thread_create(
+            out: *mut bindings::ove_thread_t,
+            _: *const c_char,
+            _: bindings::ove_thread_fn,
+            _: *mut c_void,
+            _: bindings::ove_prio_t,
+            _: usize,
+        ) -> i32 {
+            if FAIL.load(Relaxed) {
+                return Error::WouldBlock.to_code();
+            }
+            // SAFETY: the builder supplies its writable output slot.
+            unsafe { out.write(core::ptr::dangling_mut()) };
+            0
+        }
+
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn ove_thread_create_with_cleanup(
+            out: *mut bindings::ove_thread_t,
+            name: *const c_char,
+            entry: bindings::ove_thread_fn,
+            arg: *mut c_void,
+            priority: bindings::ove_prio_t,
+            size: usize,
+            discard: Option<Discard>,
+        ) -> i32 {
+            // SAFETY: forward the same output slot.
+            let rc = unsafe { ove_thread_create(out, name, entry, arg, priority, size) };
+            if rc == 0 {
+                PENDING.set(discard.map(|f| (f, arg)));
+            }
+            rc
+        }
+
+        pub(super) fn discard_pending() {
+            if let Some((discard, arg)) = PENDING.take() {
+                // SAFETY: this test has one dormant worker and never runs entry.
+                unsafe { discard(arg) };
+            }
+        }
+
+        pub(super) fn check() {
+            static DROPS: AtomicUsize = AtomicUsize::new(0);
+            struct Probe(&'static AtomicUsize);
+            impl Drop for Probe {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Relaxed);
+                }
+            }
+            let spawn = || {
+                let probe = Probe(&DROPS);
+                Builder::new().spawn(move |_| drop(probe))
+            };
+            FAIL.store(true, Relaxed);
+            assert!(matches!(spawn(), Err(Error::WouldBlock)));
+            assert_eq!(DROPS.load(Relaxed), 1);
+            FAIL.store(false, Relaxed);
+            let h = spawn().unwrap();
+            h.request_stop();
+            assert_eq!(DROPS.load(Relaxed), 1);
+            h.join().unwrap();
+            assert_eq!(DROPS.load(Relaxed), 2);
+            drop(spawn().unwrap());
+            assert_eq!(DROPS.load(Relaxed), 3);
         }
     }
 
@@ -1455,6 +1552,8 @@ mod ownership {
 
     #[test]
     fn cleanup_and_reuse() {
+        #[cfg(all(not(zero_heap), feature = "alloc"))]
+        capture::check();
         #[cfg(not(zero_heap))]
         let owner = || JoinHandle::<()>::new(core::ptr::dangling_mut());
         #[cfg(zero_heap)]

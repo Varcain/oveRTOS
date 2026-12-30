@@ -32,15 +32,39 @@ int ove_thread_deinit(ove_thread_t h)
 }
 
 #ifdef OVE_HEAP_THREAD
+static struct {
+	void (*discard)(void *);
+	void *arg;
+} pending[2];
+
 int ove_thread_create(ove_thread_t *out, const char *name, ove_thread_fn entry, void *arg,
 		      ove_prio_t priority, size_t size)
 {
+	if (getenv("REFUSE"))
+		return OVE_ERR_WOULD_BLOCK;
 	*out = &slots[count++];
 	return OVE_OK;
 }
 
+int ove_thread_create_with_cleanup(ove_thread_t *out, const char *name, ove_thread_fn entry,
+				   void *arg, ove_prio_t priority, size_t size,
+				   void (*discard)(void *))
+{
+	unsigned slot = count;
+	int rc = ove_thread_create(out, name, entry, arg, priority, size);
+	if (rc == OVE_OK) {
+		pending[slot].discard = discard;
+		pending[slot].arg = arg;
+	}
+	return rc;
+}
+
 int ove_thread_destroy(ove_thread_t h)
 {
-	return ove_thread_deinit(h);
+	int rc = ove_thread_deinit(h);
+	unsigned slot = h - slots;
+	if (rc == OVE_OK && pending[slot].discard)
+		pending[slot].discard(pending[slot].arg);
+	return rc;
 }
 #endif
