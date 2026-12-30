@@ -7,8 +7,23 @@
 #include <stdint.h>
 #include <cmocka.h>
 #include "f746_i2c3.h"
+#include "stm32746g_discovery.h"
 #include "ove/ft5336.h"
 #include "ove/hal/hal_i2c.h"
+
+int ove_board_audio_codec_init(uint32_t sample_rate, int input_device);
+
+static uint16_t codec_id = 0x8994;
+static unsigned codec_writes, fail_at, startup, startup_delay, last_reg;
+static int probe_error, poll_touch, dmic;
+
+void HAL_Delay(uint32_t ms)
+{
+	if (last_reg == 0x110)
+		startup_delay = ms;
+	if (poll_touch)
+		assert_int_equal(ove_ft5336_read(NULL, NULL, NULL), OVE_OK);
+}
 
 static unsigned opens, closes, probes, writes;
 static ove_i2c_t active;
@@ -58,6 +73,22 @@ int ove_hal_i2c_write(ove_i2c_t bus, uint16_t address, const void *data, size_t 
 {
 	(void)bus;
 	(void)timeout;
+	if (address == 0x1a) {
+		const uint8_t *b = data;
+		assert_int_equal(len, 4);
+		last_reg = (b[0] << 8) | b[1];
+		unsigned value = (b[2] << 8) | b[3];
+		if (!codec_writes)
+			assert_memory_equal(data, "\0\0\0\0", 4);
+		if (last_reg == 0x110)
+			startup = value;
+		if (last_reg == 0x405 && value == 0x01d8)
+			dmic = 1;
+		++codec_writes;
+		if (codec_writes == fail_at || (dmic && last_reg == 0x620 && fail_at == 0))
+			return OVE_ERR_BUS_NACK;
+		return OVE_OK;
+	}
 	assert_int_equal(address, 0x38);
 	assert_int_equal(len, 2);
 	assert_memory_equal(data, "\xa4\x00", 2);
@@ -70,6 +101,14 @@ int ove_hal_i2c_write_read(ove_i2c_t bus, uint16_t address, const void *write, s
 {
 	(void)bus;
 	(void)timeout;
+	if (address == 0x1a) {
+		assert_int_equal(write_len, 2);
+		assert_memory_equal(write, "\0\0", 2);
+		assert_int_equal(read_len, 2);
+		((uint8_t *)read)[0] = codec_id >> 8;
+		((uint8_t *)read)[1] = (uint8_t)codec_id;
+		return probe_error;
+	}
 	assert_int_equal(address, 0x38);
 	assert_int_equal(write_len, 1);
 	assert_int_equal(read_len, 1);
@@ -193,13 +232,70 @@ static void touch_stays(void **state)
 	assert_int_equal(closes, opens);
 }
 
+static int setup(int mic, unsigned nack)
+{
+	codec_writes = startup = startup_delay = last_reg = dmic = 0;
+	fail_at = nack;
+	return ove_board_audio_codec_init(44100, mic);
+}
+
+static void codec(void **state)
+{
+	(void)state;
+	ove_i2c_t other;
+	assert_int_equal(external_open(&other), OVE_OK);
+	assert_int_equal(setup(1, 0), OVE_ERR_BUSY);
+	ove_i2c_deinit(other);
+
+	probe_error = OVE_ERR_BUS_NACK;
+	assert_int_equal(setup(1, 0), OVE_ERR_BUS_NACK);
+	assert_null(active);
+	probe_error = OVE_OK;
+	codec_id = 0x0094;
+	assert_int_equal(setup(1, 0), OVE_ERR_NOT_FOUND);
+	assert_int_equal(codec_writes, 0);
+	assert_null(active);
+	codec_id = 0x8994;
+	for (unsigned i = 1; i <= 2; ++i) {
+		assert_int_equal(setup(1, i), OVE_ERR_BUS_NACK);
+		assert_int_equal(codec_writes, i);
+		assert_null(active);
+	}
+
+	/* Fail the final write after the microphone overrides. */
+	assert_int_equal(setup(1, 0), OVE_ERR_BUS_NACK);
+	assert_int_equal(startup, 0x8100);
+	assert_int_equal(last_reg, 0x620);
+	assert_null(active);
+
+	assert_int_equal(ove_ft5336_init(), OVE_OK);
+	unsigned before = opens;
+	poll_touch = 1;
+	assert_int_equal(setup(1, UINT32_MAX), OVE_OK);
+	poll_touch = 0;
+	assert_int_equal(startup, 0x8100);
+	assert_int_equal(startup_delay, 300);
+	assert_true(dmic);
+	assert_int_equal(opens, before);
+	assert_int_equal(ove_ft5336_read(NULL, NULL, NULL), OVE_OK);
+	ove_ft5336_deinit();
+	assert_null(active);
+
+	assert_int_equal(setup(0, UINT32_MAX), OVE_OK);
+	assert_int_equal(startup, 0x8108);
+	assert_int_equal(startup_delay, 50);
+	assert_false(dmic);
+	assert_int_equal(last_reg, 0x620);
+	assert_null(active);
+	assert_int_equal(opens, closes);
+}
+
 int main(void)
 {
 	const struct CMUnitTest tests[] = {
-		cmocka_unit_test(admission),
-		cmocka_unit_test(probe_failure),
-		cmocka_unit_test(touch_joins),
-		cmocka_unit_test(touch_stays),
+		cmocka_unit_test(admission),   cmocka_unit_test(probe_failure),
+		cmocka_unit_test(touch_joins), cmocka_unit_test(touch_stays),
+		cmocka_unit_test(codec),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }

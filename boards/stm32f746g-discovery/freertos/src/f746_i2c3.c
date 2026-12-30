@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ove_config.h"
 
-#if CONFIG_OVE_FT5336_I2C_INSTANCE == 2
+#if defined(CONFIG_OVE_AUDIO) || CONFIG_OVE_FT5336_I2C_INSTANCE == 2
 
 #include "f746_i2c3.h"
 #include "ove/sync.h"

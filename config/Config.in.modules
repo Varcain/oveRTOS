@@ -520,6 +520,7 @@ config OVE_SYNC
 config OVE_AUDIO
     bool "Audio subsystem"
     default n
+    select OVE_I2C if OVE_RTOS_FREERTOS && OVE_BOARD_STM32F746G_DISCO
     select OVE_I2S if OVE_RTOS_FREERTOS && OVE_BOARD_STM32F746G_DISCO
 
 config OVE_FS

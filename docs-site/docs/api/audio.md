@@ -228,9 +228,10 @@ initial hardware sample rate).
 
 On FreeRTOS, I2S sink registration returns any error reported by the board's
 codec setup. You can retry on the same graph without registering an existing
-source again. On STM32F746G-Discovery, an unexpected WM8994 ID returns
-`OVE_ERR_NOT_FOUND`. A reported reset or initialization failure returns
-`OVE_ERR_IO`.
+source again. On STM32F746G-Discovery, setup shares I2C3 with FT5336 touch
+and releases its reference before returning. An independent owner of I2C
+instance 2 causes `OVE_ERR_BUSY`. I2C errors propagate directly. An unexpected
+WM8994 ID returns `OVE_ERR_NOT_FOUND`. Other codec failures return `OVE_ERR_IO`.
 
 ## Custom Nodes
 

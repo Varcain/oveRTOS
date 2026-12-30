@@ -66,11 +66,11 @@ ove_add_board_sources(
 # CONFIG_OVE_* macro inside the file, so always include it whenever any of
 # those subsystems is enabled — otherwise the weak HAL defaults take over
 # and the peripheral never gets its GPIO/clock configured.
-if(OVE_UART OR OVE_SPI OR OVE_I2C OR OVE_NET OR OVE_ASYNC_NET OR OVE_AUDIO)
+if(OVE_UART OR OVE_SPI OR OVE_I2C OR OVE_NET OR OVE_ASYNC_NET OR OVE_I2S)
     ove_add_board_sources(src/bus_msp_init.c)
 endif()
 
-if(OVE_LINUX AND OVE_LINUX_DEV AND OVE_FT5336)
+if(OVE_AUDIO OR (OVE_LINUX AND OVE_LINUX_DEV AND OVE_FT5336))
     ove_add_compile_definitions(OVE_F746_SHARED_I2C3)
     ove_add_board_sources(src/f746_i2c3.c)
 endif()
@@ -124,8 +124,12 @@ ove_add_stm32cube_bsp(
         stm32746g_discovery_sd.c
         stm32746g_discovery_lcd.c
         stm32746g_discovery_sdram.c
-    COMPONENTS wm8994
 )
+if(OVE_AUDIO)
+    # The board adapter includes the component with private I/O callbacks.
+    ove_add_include_directories(${OVE_STM32CUBE_PATH}/Drivers/BSP/Components/wm8994)
+    ove_add_board_sources(src/f746_codec.c)
+endif()
 # QSPI NOR (N25Q128A) memory-mapped XIP — the rootfs lives here on real hardware.
 if(OVE_QSPI)
     ove_add_stm32cube_bsp(

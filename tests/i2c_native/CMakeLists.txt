@@ -8,7 +8,8 @@ foreach(mode heap zero)
     add_executable(${name} frontend.c ${POSIX_CORE_DIR}/posix_sync.c
         $<TARGET_OBJECTS:${name}_front>)
     set(board_test ove_test_i2c_f746_${mode})
-    add_executable(${board_test} f746/share.c ${f746_dir}/src/f746_i2c3.c
+    add_executable(${board_test} f746/share.c ${f746_dir}/src/f746_codec.c
+        ${f746_dir}/src/f746_i2c3.c
         ${OVE_SRC}/ove_i2c.c ${OVE_SRC}/ove_ft5336.c ${POSIX_CORE_DIR}/posix_sync.c)
     target_include_directories(${board_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/f746
         ${f746_dir}/inc ${OVE_ROOT}/tests)
