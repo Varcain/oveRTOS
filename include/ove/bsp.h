@@ -61,10 +61,12 @@ typedef enum {
  * Called in interrupt context, from the GPIO interrupt handler, on every
  * engine (the host test backend calls it from the thread that injects the
  * edge).  Keep it short and non-blocking, using only @c _from_isr APIs.
- * Once ove_gpio_irq_disable() or ove_gpio_irq_unregister() has returned in
- * thread context, no new call starts, and on a single core none is still
- * running; nothing is guaranteed if they are called from an interrupt of
- * higher priority than the GPIO one.
+ * Keep the callback and its data valid until successful unregister.
+ * Manage registrations from thread context. Concurrent lifecycle calls
+ * can return @c OVE_ERR_BUSY even for different pins. Disable and unregister
+ * also return @c OVE_ERR_BUSY if a callback is in flight. Retry after it
+ * returns. Success guarantees no active callback or further delivery
+ * until enabled again.
  *
  * @param[in] port      GPIO port index that generated the interrupt.
  * @param[in] pin       GPIO pin index that generated the interrupt.

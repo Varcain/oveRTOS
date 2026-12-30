@@ -2583,7 +2583,7 @@ pub const OVE_GPIO_IRQ_BOTH: ove_gpio_irq_mode_t = 3;
 pub const OVE_GPIO_IRQ_MODE_MAX_ENUM: ove_gpio_irq_mode_t = 2147483647;
 #[doc = " @brief GPIO interrupt trigger edge selection."]
 pub type ove_gpio_irq_mode_t = core::ffi::c_uint;
-#[doc = " @brief GPIO interrupt callback type.\n\n Called when the configured edge is detected.\n\n Called in interrupt context, from the GPIO interrupt handler, on every\n engine (the host test backend calls it from the thread that injects the\n edge).  Keep it short and non-blocking, using only @c _from_isr APIs.\n Once ove_gpio_irq_disable() or ove_gpio_irq_unregister() has returned in\n thread context, no new call starts, and on a single core none is still\n running; nothing is guaranteed if they are called from an interrupt of\n higher priority than the GPIO one.\n\n @param[in] port      GPIO port index that generated the interrupt.\n @param[in] pin       GPIO pin index that generated the interrupt.\n @param[in] user_data Opaque pointer supplied at registration time."]
+#[doc = " @brief GPIO interrupt callback type.\n\n Called when the configured edge is detected.\n\n Called in interrupt context, from the GPIO interrupt handler, on every\n engine (the host test backend calls it from the thread that injects the\n edge).  Keep it short and non-blocking, using only @c _from_isr APIs.\n Keep the callback and its data valid until successful unregister.\n Manage registrations from thread context. Concurrent lifecycle calls\n can return @c OVE_ERR_BUSY even for different pins. Disable and unregister\n also return @c OVE_ERR_BUSY if a callback is in flight. Retry after it\n returns. Success guarantees no active callback or further delivery\n until enabled again.\n\n @param[in] port      GPIO port index that generated the interrupt.\n @param[in] pin       GPIO pin index that generated the interrupt.\n @param[in] user_data Opaque pointer supplied at registration time."]
 pub type ove_gpio_irq_cb = Option<
     unsafe extern "C" fn(
         port: core::ffi::c_uint,
@@ -2612,7 +2612,7 @@ unsafe extern "C" {
     pub fn ove_gpio_get(port: core::ffi::c_uint, pin: core::ffi::c_uint) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Register an interrupt callback for a GPIO pin.\n\n The interrupt is registered but not enabled; call ove_gpio_irq_enable()\n to arm it.\n\n On most STM32 parts (the STM32F7 among them) one EXTI line serves pin N of\n every port, so only one port at a time can have an interrupt on a given\n pin number: the backends refuse the other ports with @c OVE_ERR_BUSY until\n that pin is unregistered.\n\n @param[in] port      GPIO port index.\n @param[in] pin       GPIO pin index within the port.\n @param[in] mode      Edge(s) that should trigger the interrupt.\n @param[in] callback  Function called when the interrupt fires; must not be NULL.\n @param[in] user_data Opaque pointer forwarded to @p callback.\n @return OVE_OK on success, OVE_ERR_ALREADY_EXISTS if this pin is already\n         registered, OVE_ERR_BUSY if its interrupt line is held by the same\n         pin of another port, or another negative error code on failure."]
+    #[doc = " @brief Register an interrupt callback for a GPIO pin.\n\n The interrupt is registered but not enabled; call ove_gpio_irq_enable()\n to arm it.\n\n On most STM32 parts (the STM32F7 among them) one EXTI line serves pin N of\n every port, so only one port at a time can have an interrupt on a given\n pin number: the backends refuse the other ports with @c OVE_ERR_BUSY until\n that pin is unregistered.\n\n @param[in] port      GPIO port index.\n @param[in] pin       GPIO pin index within the port.\n @param[in] mode      Edge(s) that should trigger the interrupt.\n @param[in] callback  Function called when the interrupt fires; must not be NULL.\n @param[in] user_data Opaque pointer forwarded to @p callback.\n @return OVE_OK on success, OVE_ERR_ALREADY_EXISTS if this pin is already\n         registered, OVE_ERR_BUSY if its interrupt line is held by the same\n         pin of another port or another GPIO IRQ operation is in progress,\n         or another negative error code on failure."]
     pub fn ove_gpio_irq_register(
         port: core::ffi::c_uint,
         pin: core::ffi::c_uint,
@@ -2622,19 +2622,19 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Enable a previously registered GPIO interrupt.\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, or another negative error code from the backend."]
+    #[doc = " @brief Enable a previously registered GPIO interrupt.\n\n A callback can start before this returns, even on failure. Failure\n restores the previous software delivery state.\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, OVE_ERR_BUSY on contention, or another backend error."]
     pub fn ove_gpio_irq_enable(port: core::ffi::c_uint, pin: core::ffi::c_uint)
     -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Disable a previously enabled GPIO interrupt without unregistering it.\n\n The callback and trigger edge are retained; call ove_gpio_irq_enable()\n to re-arm.\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, or another negative error code from the backend."]
+    #[doc = " @brief Disable a previously enabled GPIO interrupt without unregistering it.\n\n The callback and trigger edge are retained; call ove_gpio_irq_enable()\n to re-arm.\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, OVE_ERR_BUSY on contention, or another backend error."]
     pub fn ove_gpio_irq_disable(
         port: core::ffi::c_uint,
         pin: core::ffi::c_uint,
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Unregister a GPIO interrupt, freeing its slot.\n\n Disables the line and releases the registration so the (port, pin) can be\n registered again with a different callback/edge.  The inverse of\n ove_gpio_irq_register().\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, or another negative error code from the backend."]
+    #[doc = " @brief Unregister a GPIO interrupt, freeing its slot.\n\n Disables the line and releases the registration so the (port, pin) can be\n registered again with a different callback/edge.  The inverse of\n ove_gpio_irq_register(). On failure keep callback data alive and retry.\n\n @param[in] port  GPIO port index.\n @param[in] pin   GPIO pin index within the port.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range\n         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no\n         registration, OVE_ERR_BUSY on contention, or another backend error."]
     pub fn ove_gpio_irq_unregister(
         port: core::ffi::c_uint,
         pin: core::ffi::c_uint,

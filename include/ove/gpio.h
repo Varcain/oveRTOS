@@ -60,10 +60,12 @@ typedef enum {
  * Called in interrupt context, from the GPIO interrupt handler, on every
  * engine (the host test backend calls it from the thread that injects the
  * edge).  Keep it short and non-blocking, using only @c _from_isr APIs.
- * Once ove_gpio_irq_disable() or ove_gpio_irq_unregister() has returned in
- * thread context, no new call starts, and on a single core none is still
- * running; nothing is guaranteed if they are called from an interrupt of
- * higher priority than the GPIO one.
+ * Keep the callback and its data valid until successful unregister.
+ * Manage registrations from thread context. Concurrent lifecycle calls
+ * can return @c OVE_ERR_BUSY even for different pins. Disable and unregister
+ * also return @c OVE_ERR_BUSY if a callback is in flight. Retry after it
+ * returns. Success guarantees no active callback or further delivery
+ * until enabled again.
  *
  * @param[in] port      GPIO port index that generated the interrupt.
  * @param[in] pin       GPIO pin index that generated the interrupt.
@@ -123,7 +125,8 @@ OVE_NODISCARD int ove_gpio_get(unsigned int port, unsigned int pin);
  * @param[in] user_data Opaque pointer forwarded to @p callback.
  * @return OVE_OK on success, OVE_ERR_ALREADY_EXISTS if this pin is already
  *         registered, OVE_ERR_BUSY if its interrupt line is held by the same
- *         pin of another port, or another negative error code on failure.
+ *         pin of another port or another GPIO IRQ operation is in progress,
+ *         or another negative error code on failure.
  */
 OVE_NODISCARD int ove_gpio_irq_register(unsigned int port, unsigned int pin,
 					ove_gpio_irq_mode_t mode, ove_gpio_irq_cb callback,
@@ -132,11 +135,14 @@ OVE_NODISCARD int ove_gpio_irq_register(unsigned int port, unsigned int pin,
 /**
  * @brief Enable a previously registered GPIO interrupt.
  *
+ * A callback can start before this returns, even on failure. Failure
+ * restores the previous software delivery state.
+ *
  * @param[in] port  GPIO port index.
  * @param[in] pin   GPIO pin index within the port.
  * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range
  *         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no
- *         registration, or another negative error code from the backend.
+ *         registration, OVE_ERR_BUSY on contention, or another backend error.
  */
 int ove_gpio_irq_enable(unsigned int port, unsigned int pin);
 
@@ -150,7 +156,7 @@ int ove_gpio_irq_enable(unsigned int port, unsigned int pin);
  * @param[in] pin   GPIO pin index within the port.
  * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range
  *         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no
- *         registration, or another negative error code from the backend.
+ *         registration, OVE_ERR_BUSY on contention, or another backend error.
  */
 int ove_gpio_irq_disable(unsigned int port, unsigned int pin);
 
@@ -159,13 +165,13 @@ int ove_gpio_irq_disable(unsigned int port, unsigned int pin);
  *
  * Disables the line and releases the registration so the (port, pin) can be
  * registered again with a different callback/edge.  The inverse of
- * ove_gpio_irq_register().
+ * ove_gpio_irq_register(). On failure keep callback data alive and retry.
  *
  * @param[in] port  GPIO port index.
  * @param[in] pin   GPIO pin index within the port.
  * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for an out-of-range
  *         @p port or @p pin, OVE_ERR_NOT_FOUND if the pin has no
- *         registration, or another negative error code from the backend.
+ *         registration, OVE_ERR_BUSY on contention, or another backend error.
  */
 int ove_gpio_irq_unregister(unsigned int port, unsigned int pin);
 

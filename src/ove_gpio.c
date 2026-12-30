@@ -14,46 +14,35 @@
 
 #define GPIO_IRQ_MAX 8
 
-#define GPIO_IRQ_FREE 0
-#define GPIO_IRQ_REGISTERED 1
-#define GPIO_IRQ_RESERVING 2
-#define GPIO_IRQ_RELEASING 3
-
-#define GPIO_IRQ_CLAIM_BITS 32U
-#define GPIO_IRQ_CLAIM_WORDS                                                         \
-	((OVE_GPIO_PORT_COUNT * OVE_GPIO_PINS_PER_PORT + GPIO_IRQ_CLAIM_BITS - 1U) / \
-	 GPIO_IRQ_CLAIM_BITS)
+/* The upper half identifies the enabled line (zero closes dispatch).
+ * The lower half counts callbacks that may still use the entry. */
+#define IRQ_COUNT_MASK 0xffffU
+_Static_assert(OVE_GPIO_PORT_COUNT *OVE_GPIO_PINS_PER_PORT <= 0xffffU,
+	       "GPIO line must fit in the dispatch word");
 
 struct gpio_irq_entry {
-	unsigned int port;
-	unsigned int pin;
+	unsigned int line;
 	ove_gpio_irq_cb callback;
 	void *user_data;
-	atomic_int registered;
-	atomic_int enabled;
+	atomic_uint dispatch;
 };
 
 static struct gpio_irq_entry irq_table[GPIO_IRQ_MAX];
-static atomic_uint irq_claims[GPIO_IRQ_CLAIM_WORDS];
+/* Serialize task-side scans and HAL calls without masking interrupts. */
+static atomic_flag irq_busy = ATOMIC_FLAG_INIT;
 
-static int claim_irq_line(unsigned int port, unsigned int pin)
+static unsigned int irq_line(unsigned int port, unsigned int pin)
 {
-	unsigned int line = port * OVE_GPIO_PINS_PER_PORT + pin;
-	unsigned int word = line / GPIO_IRQ_CLAIM_BITS;
-	unsigned int mask = 1U << (line % GPIO_IRQ_CLAIM_BITS);
-
-	return (atomic_fetch_or_explicit(&irq_claims[word], mask, memory_order_acq_rel) & mask) == 0
-		       ? OVE_OK
-		       : OVE_ERR_ALREADY_EXISTS;
+	return (port * OVE_GPIO_PINS_PER_PORT + pin + 1U) << 16;
 }
 
-static void release_irq_line(unsigned int port, unsigned int pin)
+static struct gpio_irq_entry *find_irq(unsigned int line)
 {
-	unsigned int line = port * OVE_GPIO_PINS_PER_PORT + pin;
-	unsigned int word = line / GPIO_IRQ_CLAIM_BITS;
-	unsigned int mask = 1U << (line % GPIO_IRQ_CLAIM_BITS);
-
-	atomic_fetch_and_explicit(&irq_claims[word], ~mask, memory_order_release);
+	for (unsigned int i = 0; i < GPIO_IRQ_MAX; i++) {
+		if (irq_table[i].line == line)
+			return &irq_table[i];
+	}
+	return NULL;
 }
 
 static int validate_port_pin(unsigned int port, unsigned int pin)
@@ -88,140 +77,121 @@ int ove_gpio_get(unsigned int port, unsigned int pin)
 	return ove_hal_gpio_get(port, pin);
 }
 
+static int register_irq(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
+			ove_gpio_irq_cb callback, void *user_data)
+{
+	unsigned int line = irq_line(port, pin);
+	if (find_irq(line))
+		return OVE_ERR_ALREADY_EXISTS;
+	struct gpio_irq_entry *entry = find_irq(0);
+	if (!entry)
+		return OVE_ERR_NO_MEMORY;
+
+	int ret = ove_hal_gpio_irq_hw_register(port, pin, mode);
+	if (ret == OVE_OK) {
+		entry->line = line;
+		entry->callback = callback;
+		entry->user_data = user_data;
+	}
+	return ret;
+}
+
 int ove_gpio_irq_register(unsigned int port, unsigned int pin, ove_gpio_irq_mode_t mode,
 			  ove_gpio_irq_cb callback, void *user_data)
 {
-	unsigned int i;
-
 	if (validate_port_pin(port, pin) != OVE_OK || callback == NULL ||
 	    (mode != OVE_GPIO_IRQ_RISING && mode != OVE_GPIO_IRQ_FALLING &&
 	     mode != OVE_GPIO_IRQ_BOTH)) {
 		return OVE_ERR_INVALID_PARAM;
 	}
+	if (atomic_flag_test_and_set_explicit(&irq_busy, memory_order_acquire))
+		return OVE_ERR_BUSY;
+	int ret = register_irq(port, pin, mode, callback, user_data);
+	atomic_flag_clear_explicit(&irq_busy, memory_order_release);
+	return ret;
+}
 
-	if (claim_irq_line(port, pin) != OVE_OK)
-		return OVE_ERR_ALREADY_EXISTS;
+enum irq_action { IRQ_ENABLE, IRQ_DISABLE, IRQ_UNREGISTER };
 
-	/* Reserve a callback slot after atomically claiming the physical line. */
-	for (i = 0; i < GPIO_IRQ_MAX; i++) {
-		int expected = GPIO_IRQ_FREE;
-		if (atomic_compare_exchange_strong_explicit(
-			    &irq_table[i].registered, &expected, GPIO_IRQ_RESERVING,
-			    memory_order_acq_rel, memory_order_acquire))
-			break;
+static int update_irq(unsigned int port, unsigned int pin, enum irq_action action)
+{
+	struct gpio_irq_entry *entry = find_irq(irq_line(port, pin));
+	if (!entry)
+		return OVE_ERR_NOT_FOUND;
+
+	if (action == IRQ_ENABLE) {
+		/* An edge can arrive before the HAL returns. Preserve reservations
+		 * even if we have to close dispatch again on failure. */
+		unsigned int old = atomic_fetch_or_explicit(&entry->dispatch, entry->line,
+							    memory_order_release);
+		int ret = ove_hal_gpio_irq_hw_enable(port, pin);
+		if (ret != OVE_OK && !(old & ~IRQ_COUNT_MASK))
+			atomic_fetch_and_explicit(&entry->dispatch, IRQ_COUNT_MASK,
+						  memory_order_relaxed);
+		return ret;
 	}
-	if (i >= GPIO_IRQ_MAX) {
-		release_irq_line(port, pin);
-		return OVE_ERR_NO_MEMORY;
-	}
 
-	irq_table[i].port = port;
-	irq_table[i].pin = pin;
-	irq_table[i].callback = callback;
-	irq_table[i].user_data = user_data;
-	atomic_store_explicit(&irq_table[i].enabled, 0, memory_order_relaxed);
+	/* Close admission and acquire the last callback's release before reuse. */
+	if (atomic_fetch_and_explicit(&entry->dispatch, IRQ_COUNT_MASK, memory_order_acquire) &
+	    IRQ_COUNT_MASK)
+		return OVE_ERR_BUSY;
+	if (action == IRQ_DISABLE)
+		return ove_hal_gpio_irq_hw_disable(port, pin);
 
-	int ret = ove_hal_gpio_irq_hw_register(port, pin, mode);
-	atomic_store_explicit(&irq_table[i].registered,
-			      ret == OVE_OK ? GPIO_IRQ_REGISTERED : GPIO_IRQ_FREE,
-			      memory_order_release);
-	if (ret != OVE_OK)
-		release_irq_line(port, pin);
+	int ret = ove_hal_gpio_irq_hw_unregister(port, pin);
+	if (ret == OVE_OK)
+		entry->line = 0;
+	return ret;
+}
+
+static int change_irq(unsigned int port, unsigned int pin, enum irq_action action)
+{
+	if (validate_port_pin(port, pin) != OVE_OK)
+		return OVE_ERR_INVALID_PARAM;
+	if (atomic_flag_test_and_set_explicit(&irq_busy, memory_order_acquire))
+		return OVE_ERR_BUSY;
+	int ret = update_irq(port, pin, action);
+	atomic_flag_clear_explicit(&irq_busy, memory_order_release);
 	return ret;
 }
 
 int ove_gpio_irq_enable(unsigned int port, unsigned int pin)
 {
-	unsigned int i;
-
-	if (validate_port_pin(port, pin) != OVE_OK) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	for (i = 0; i < GPIO_IRQ_MAX; i++) {
-		if (atomic_load_explicit(&irq_table[i].registered, memory_order_acquire) ==
-			    GPIO_IRQ_REGISTERED &&
-		    irq_table[i].port == port && irq_table[i].pin == pin) {
-			int ret = ove_hal_gpio_irq_hw_enable(port, pin);
-			if (ret != OVE_OK)
-				return ret;
-			atomic_store_explicit(&irq_table[i].enabled, 1, memory_order_release);
-			return OVE_OK;
-		}
-	}
-	return OVE_ERR_NOT_FOUND;
+	return change_irq(port, pin, IRQ_ENABLE);
 }
 
 int ove_gpio_irq_disable(unsigned int port, unsigned int pin)
 {
-	unsigned int i;
-
-	if (validate_port_pin(port, pin) != OVE_OK) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	for (i = 0; i < GPIO_IRQ_MAX; i++) {
-		if (atomic_load_explicit(&irq_table[i].registered, memory_order_acquire) ==
-			    GPIO_IRQ_REGISTERED &&
-		    irq_table[i].port == port && irq_table[i].pin == pin) {
-			atomic_store_explicit(&irq_table[i].enabled, 0, memory_order_release);
-			return ove_hal_gpio_irq_hw_disable(port, pin);
-		}
-	}
-	return OVE_ERR_NOT_FOUND;
+	return change_irq(port, pin, IRQ_DISABLE);
 }
 
 int ove_gpio_irq_unregister(unsigned int port, unsigned int pin)
 {
-	unsigned int i;
-
-	if (validate_port_pin(port, pin) != OVE_OK) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-
-	for (i = 0; i < GPIO_IRQ_MAX; i++) {
-		int expected = GPIO_IRQ_REGISTERED;
-
-		if (irq_table[i].port == port && irq_table[i].pin == pin &&
-		    atomic_compare_exchange_strong_explicit(
-			    &irq_table[i].registered, &expected, GPIO_IRQ_RELEASING,
-			    memory_order_acq_rel, memory_order_acquire)) {
-			/* Disable the line, then free the slot so the (port,pin)
-			 * can be re-registered.  Clearing `enabled` before
-			 * `registered` keeps a concurrent dispatch from firing a
-			 * half-torn-down entry (it gates on `enabled`). */
-			atomic_store_explicit(&irq_table[i].enabled, 0, memory_order_release);
-			/* Permanent teardown — hw_unregister (not hw_disable) so
-			 * the backend also releases per-registration HW state
-			 * (e.g. Zephyr's gpio_callback), otherwise re-registering
-			 * the same (port,pin) double-registers and double-fires. */
-			int ret = ove_hal_gpio_irq_hw_unregister(port, pin);
-			atomic_store_explicit(&irq_table[i].registered,
-					      ret == OVE_OK ? GPIO_IRQ_FREE : GPIO_IRQ_REGISTERED,
-					      memory_order_release);
-			if (ret == OVE_OK)
-				release_irq_line(port, pin);
-			return ret;
-		}
-	}
-	return OVE_ERR_NOT_FOUND;
+	return change_irq(port, pin, IRQ_UNREGISTER);
 }
 
 /* Called by backend HAL when a GPIO interrupt fires */
 void ove_gpio_irq_dispatch(unsigned int port, unsigned int pin)
 {
-	unsigned int i;
-
-	for (i = 0; i < GPIO_IRQ_MAX; i++) {
-		if (atomic_load_explicit(&irq_table[i].registered, memory_order_acquire) !=
-		    GPIO_IRQ_REGISTERED)
-			continue;
-		if (atomic_load_explicit(&irq_table[i].enabled, memory_order_acquire) &&
-		    irq_table[i].port == port && irq_table[i].pin == pin) {
-			if (irq_table[i].callback) {
-				irq_table[i].callback(port, pin, irq_table[i].user_data);
+	if (validate_port_pin(port, pin) != OVE_OK)
+		return;
+	unsigned int line = irq_line(port, pin);
+	for (unsigned int i = 0; i < GPIO_IRQ_MAX; i++) {
+		struct gpio_irq_entry *entry = &irq_table[i];
+		unsigned int state = atomic_load_explicit(&entry->dispatch, memory_order_relaxed);
+		/* Match and reserve together. A reused slot can only deliver to
+		 * the callback published for this line at reservation time. */
+		while ((state & ~IRQ_COUNT_MASK) == line) {
+			if ((state & IRQ_COUNT_MASK) == IRQ_COUNT_MASK)
+				return;
+			if (atomic_compare_exchange_weak_explicit(&entry->dispatch, &state,
+								  state + 1, memory_order_acquire,
+								  memory_order_relaxed)) {
+				entry->callback(port, pin, entry->user_data);
+				atomic_fetch_sub_explicit(&entry->dispatch, 1,
+							  memory_order_release);
+				return;
 			}
-			break;
 		}
 	}
 }
