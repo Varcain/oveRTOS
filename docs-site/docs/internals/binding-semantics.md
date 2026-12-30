@@ -931,9 +931,22 @@ buffer overlap, per-segment timeouts, chip-select and mutex scope, read filler,
 seven-bit addresses, repeated starts, async completion context and retention)
 are defined once in the [SPI](../api/spi.md) and [I2C](../api/i2c.md)
 references. They are checked before any effect and apply unchanged through
-every binding; I2C transfers are never split to bypass a limit. C++ and Zig
-pass them through. Rust adds owners, documented with their examples in those
-references:
+every binding; I2C transfers are never split to bypass a limit.
+
+C++ `ove::Spi` and `ove::I2c` require successful direct construction. For
+recovery, construct with `ove::defer_init` and check `bus.open(cfg)`. A failed
+open on an empty owner permits retry. Transfers on an empty owner return
+`Error::InvalidParam`. Opening a live owner returns `Error::Busy` and preserves
+the original handle even if the new configuration selects another controller.
+The same error applies while another owner holds the index, including during
+deferred teardown.
+
+Serialize startup, moves and destruction with all access to the owner.
+Only heap owners can move. Borrow `handle()` for C interop without closing it.
+Keep zero-heap owners stationary and alive until all raw async callbacks and
+active calls finish.
+
+Rust owners are documented with examples in the API references.
 
 - `Spi`/`Spi16`, `I2c` and their `AsyncSpi*`/`AsyncI2c` forms take ordinary
   `Config`/`ChipSelect`/`Transfer` values and need no application FFI, Rust
@@ -949,8 +962,7 @@ references:
   finish; a missing completion retains bounded backing or a claim.
 - The `embedded-hal`/`embedded-hal-async` adapters validate the whole operation
   list before effects and reject unsupported shapes.
-- Other handles on the same bus, and raw async users, need external
-  coordination.
+- Coordinate direct native driver access and raw async users externally.
 
 ---
 

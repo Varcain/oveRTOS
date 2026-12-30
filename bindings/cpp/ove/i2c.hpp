@@ -14,11 +14,14 @@
 
 #pragma once
 
+#include "ove_config.h"
+
 #ifdef CONFIG_OVE_I2C
 
 #include <ove/i2c.h>
 #include <ove/types.hpp>
 #include <ove/error.hpp>
+#include <cstdlib>
 
 namespace ove
 {
@@ -45,6 +48,8 @@ namespace ove
  * inline storage must remain alive and unmoved until those obligations retire;
  * do not let raw pending work escape this object's lifetime.
  *
+ * Serialize open, ownership changes and destruction with all users.
+ * Transfers on an empty owner return Error::InvalidParam.
  * Not copyable. Move-only when heap allocation is enabled.
  */
 class I2c
@@ -52,16 +57,36 @@ class I2c
       public:
 	/**
 	 * @brief Construct and initialise the I2C bus from `cfg`.
+	 * On failure call OVE_STATIC_INIT_ASSERT and abort if it returns.
 	 * @param[in] cfg Bus configuration (peripheral index and speed).
 	 */
 	explicit I2c(const struct ove_i2c_cfg &cfg)
 	{
+		if (auto status = open(cfg); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
+	}
+
+	/** @brief Leave the controller unopened until open() succeeds. */
+	explicit I2c(defer_init_t) noexcept
+	{
+	}
+
+	/**
+	 * @brief Open an empty owner in place. Failure permits retry.
+	 * @return Error::Busy if this owner is live or the controller is claimed,
+	 *         otherwise the native startup result.
+	 */
+	[[nodiscard]] Result<void> open(const struct ove_i2c_cfg &cfg) noexcept
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
 #ifdef CONFIG_OVE_ZERO_HEAP
-		int err = ove_i2c_init(&handle_, &storage_, &cfg);
+		return from_rc(ove_i2c_init(&handle_, &storage_, &cfg));
 #else
-		int err = ove_i2c_create(&handle_, &cfg);
+		return from_rc(ove_i2c_create(&handle_, &cfg));
 #endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
 	}
 
 	~I2c() noexcept
@@ -152,7 +177,7 @@ class I2c
 		return from_rc(ove_i2c_probe(handle_, addr, to_timeout_ns(timeout)));
 	}
 
-	/** @brief Returns the underlying C handle. */
+	/** @brief Borrow the C handle, or null if empty. The owner closes it. */
 	ove_i2c_t handle() const
 	{
 		return handle_;

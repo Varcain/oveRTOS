@@ -14,11 +14,14 @@
 
 #pragma once
 
+#include "ove_config.h"
+
 #ifdef CONFIG_OVE_SPI
 
 #include <ove/spi.h>
 #include <ove/types.hpp>
 #include <ove/error.hpp>
+#include <cstdlib>
 
 namespace ove
 {
@@ -46,6 +49,8 @@ namespace ove
  * FreeRTOS/Zephyr use permanent retry timers without adding a task stack;
  * callbacks must not block their daemon/system workqueue.
  *
+ * Serialize open, ownership changes and destruction with all users.
+ * Transfers on an empty owner return Error::InvalidParam.
  * Not copyable.  Move-only when heap allocation is enabled.
  */
 class Spi
@@ -53,16 +58,36 @@ class Spi
       public:
 	/**
 	 * @brief Construct and initialise the SPI bus from `cfg`.
-	 * @param[in] cfg Bus configuration (pins, mode, clock rate).
+	 * On failure call OVE_STATIC_INIT_ASSERT and abort if it returns.
+	 * @param[in] cfg Bus configuration (peripheral index, mode, clock rate and word size).
 	 */
 	explicit Spi(const struct ove_spi_cfg &cfg)
 	{
+		if (auto status = open(cfg); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
+	}
+
+	/** @brief Leave the controller unopened until open() succeeds. */
+	explicit Spi(defer_init_t) noexcept
+	{
+	}
+
+	/**
+	 * @brief Open an empty owner in place. Failure permits retry.
+	 * @return Error::Busy if this owner is live or the controller is claimed,
+	 *         otherwise the native startup result.
+	 */
+	[[nodiscard]] Result<void> open(const struct ove_spi_cfg &cfg) noexcept
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
 #ifdef CONFIG_OVE_ZERO_HEAP
-		int err = ove_spi_init(&handle_, &storage_, &cfg);
+		return from_rc(ove_spi_init(&handle_, &storage_, &cfg));
 #else
-		int err = ove_spi_create(&handle_, &cfg);
+		return from_rc(ove_spi_create(&handle_, &cfg));
 #endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
 	}
 
 	~Spi() noexcept
@@ -133,7 +158,7 @@ class Spi
 						    to_timeout_ns(timeout)));
 	}
 
-	/** @brief Returns the underlying C handle. */
+	/** @brief Borrow the C handle, or null if empty. The owner closes it. */
 	ove_spi_t handle() const
 	{
 		return handle_;

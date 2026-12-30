@@ -77,6 +77,21 @@ ove_i2c_destroy(i2c);
 
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).
 
+### C++ controller ownership
+
+Direct construction with `ove::I2c bus{cfg}` requires success. On failure it
+calls `OVE_STATIC_INIT_ASSERT` and aborts if the hook returns, even in release
+builds. For recoverable startup in either heap mode, pass an `ove_i2c_cfg`
+to an empty owner and check the result.
+
+```cpp
+ove::I2c bus{ove::defer_init};
+if (auto status = bus.open(cfg); !status)
+    return status;
+```
+
+See [controller lifetimes and retry](../internals/binding-semantics.md#spi-and-i2c).
+
 ### Synchronous Rust ownership and traits
 
 Use ordinary Rust configuration and an exclusive owner; application FFI and a

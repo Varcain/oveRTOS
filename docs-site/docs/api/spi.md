@@ -139,6 +139,21 @@ if (ove_spi_transfer_seq(spi, &cs, xfers, 2, OVE_WAIT_FOREVER) == OVE_OK) {
 ove_spi_destroy(spi);
 ```
 
+## C++ controller ownership
+
+Direct construction with `ove::Spi bus{cfg}` requires success. On failure it
+calls `OVE_STATIC_INIT_ASSERT` and aborts if the hook returns, even in release
+builds. For recoverable startup in either heap mode, pass an `ove_spi_cfg`
+to an empty owner and check the result.
+
+```cpp
+ove::Spi bus{ove::defer_init};
+if (auto status = bus.open(cfg); !status)
+    return status;
+```
+
+See [controller lifetimes and retry](../internals/binding-semantics.md#spi-and-i2c).
+
 ## Zig synchronous transfers
 
 With both slices present, `ove.spi.transfer` transfers `tx.len` bytes. If

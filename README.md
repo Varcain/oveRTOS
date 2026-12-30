@@ -71,7 +71,7 @@ Every binding lowers to the same FFI symbols. Per-call wrapper overhead is bench
 
 Built with `-std=c++23`. Check `ove::Result<T>` (an alias for `std::expected<T, ove::Error>`) even on blocking queue and stream transfers. `ove::Mutex` satisfies the `Lockable` named requirement and composes directly with `std::lock_guard` / `std::scoped_lock`.
 
-Direct construction of queues, streams, threads, network interfaces, sockets and listeners calls `OVE_STATIC_INIT_ASSERT` on startup failure and aborts if the hook returns, even in release builds. For recovery in either heap mode, construct with `ove::defer_init` and check the result of `queue.init()`, `stream.init(trigger)`, `thread.start(...)`, `iface.init()` or `open()` on a socket or listener.
+Direct construction of queues, streams, threads, network interfaces, sockets, listeners and SPI and I2C controllers calls `OVE_STATIC_INIT_ASSERT` on startup failure and aborts if the hook returns, even in release builds. For recovery in either heap mode, construct with `ove::defer_init` and check the result of `queue.init()`, `stream.init(trigger)`, `thread.start(...)`, `iface.init()`, `open()` on a socket or listener, or `bus.open(cfg)` on an SPI or I2C controller.
 
 **Heap** — kernel objects allocated by `_create()` under the hood; the wrapper itself lives on the heap via `std::make_unique`. The `unique_ptr` destructors at shutdown invoke `ove_*_destroy` and free the wrapper.
 

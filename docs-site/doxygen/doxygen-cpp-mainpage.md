@@ -61,6 +61,7 @@ the corresponding operation before use.
 | `ove::Thread<N>` | `thread.start(entry, ctx, prio, name)` |
 | `ove::NetIf` | `iface.init()` |
 | `ove::TcpSocket`, `ove::UdpSocket`, `ove::TcpListener` | `socket.open()` or `listener.open()` |
+| `ove::Spi`, `ove::I2c` | `bus.open(cfg)` |
 
 For an incoming connection, pass an unopened client to a listening socket.
 
