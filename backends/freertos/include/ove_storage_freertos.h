@@ -212,8 +212,8 @@ struct ove_stream {
 	/* FreeRTOS StreamBuffer's receive doesn't withhold sub-trigger data, so
 	 * the stream is a plain ring honouring `trigger` directly: a critical
 	 * section guards the ring (mutual exclusion vs. the *_from_isr ops) and
-	 * two counting semaphores provide the blocking wait/wake. Sem counts are
-	 * hints — every waiter re-checks the ring after waking. */
+	 * two binary semaphores provide wake hints. Every waiter rechecks the
+	 * ring after waking. */
 	struct ove_ring ring;
 	size_t trigger;
 	SemaphoreHandle_t data_sem;  /* given when bytes arrive */

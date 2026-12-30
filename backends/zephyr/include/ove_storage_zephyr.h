@@ -144,9 +144,9 @@ typedef struct ove_work ove_work_storage_t;
 struct ove_stream {
 	struct ove_ring ring;
 	size_t trigger;
-	/* k_pipe has no "wake when >= trigger bytes" mode, so the stream is a
-	 * plain ring guarded by a spinlock (usable from both thread and ISR
-	 * context, unlike k_mutex) with two counting semaphores for blocking. */
+	/* k_pipe lacks trigger support, so a spinlock guards the ring in both
+	 * thread and ISR context. Two binary semaphores provide wake hints.
+	 * Every waiter rechecks the ring after waking. */
 	struct k_spinlock lock;
 	struct k_sem data_sem;	/* given when bytes arrive */
 	struct k_sem space_sem; /* given when space frees */

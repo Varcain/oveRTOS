@@ -24,6 +24,8 @@ static void unlock(void)
 }
 
 #ifdef CONFIG_OVE_RTOS_FREERTOS
+SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *);
+
 void vTaskSuspendAll(void)
 {
 	++depth;

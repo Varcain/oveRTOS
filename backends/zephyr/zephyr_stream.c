@@ -16,9 +16,8 @@
  * present, see ove/stream.h) and k_pipe has no "wake when >= N bytes" mode.
  * The ring is guarded by a k_spinlock — usable from both thread and ISR
  * context, unlike k_mutex, which the *_from_isr ops require — and two
- * counting semaphores provide the blocking wait/wake. Sem counts are only
- * hints (every waiter re-checks the ring under the lock after waking), so
- * spurious gives are harmless.
+ * binary semaphores signal changes. Waiters recheck the ring and pass on
+ * the hint if another peer can still make progress.
  */
 
 static void stream_setup(struct ove_stream *s, unsigned char *buffer, size_t size, size_t trigger)
@@ -28,8 +27,8 @@ static void stream_setup(struct ove_stream *s, unsigned char *buffer, size_t siz
 	s->notify_cb = NULL;
 	s->notify_ud = NULL;
 	s->lock = (struct k_spinlock){0};
-	k_sem_init(&s->data_sem, 0, K_SEM_MAX_LIMIT);
-	k_sem_init(&s->space_sem, 0, K_SEM_MAX_LIMIT);
+	k_sem_init(&s->data_sem, 0, 1);
+	k_sem_init(&s->space_sem, 0, 1);
 }
 
 static k_timeout_t ns_to_ktimeout(uint64_t timeout_ns)
@@ -86,6 +85,7 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 
 	const unsigned char *src = (const unsigned char *)data;
 	size_t written = 0;
+	bool waited = false;
 	k_timepoint_t end = sys_timepoint_calc(ns_to_ktimeout(timeout_ns));
 
 	while (written < len) {
@@ -93,9 +93,13 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		if (stream->ring.count < stream->ring.size) {
 			written += ove_ring_write(&stream->ring, src + written, len - written);
 			bool have_trigger = stream->ring.count >= stream->trigger;
+			bool forward = waited && stream->ring.count < stream->ring.size;
 			k_spin_unlock(&stream->lock, key);
 			if (have_trigger) {
 				k_sem_give(&stream->data_sem);
+			}
+			if (forward) {
+				k_sem_give(&stream->space_sem);
 			}
 			continue;
 		}
@@ -104,6 +108,7 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		if (sys_timepoint_expired(end)) {
 			break;
 		}
+		waited = true;
 		(void)k_sem_take(&stream->space_sem, sys_timepoint_timeout(end));
 	}
 
@@ -135,6 +140,7 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 	}
 
 	size_t received = 0;
+	bool waited = false;
 	k_timepoint_t end = sys_timepoint_calc(ns_to_ktimeout(timeout_ns));
 
 	/* Block until at least `trigger` bytes are present, then drain up to
@@ -143,9 +149,13 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 		k_spinlock_key_t key = k_spin_lock(&stream->lock);
 		if (stream->ring.count >= stream->trigger) {
 			received = ove_ring_read(&stream->ring, (unsigned char *)buf, len);
+			bool forward = waited && stream->ring.count >= stream->trigger;
 			k_spin_unlock(&stream->lock, key);
 			if (received > 0) {
 				k_sem_give(&stream->space_sem);
+			}
+			if (forward) {
+				k_sem_give(&stream->data_sem);
 			}
 			break;
 		}
@@ -154,6 +164,7 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 		if (sys_timepoint_expired(end)) {
 			break; /* timed out with < trigger bytes available */
 		}
+		waited = true;
 		if (k_sem_take(&stream->data_sem, sys_timepoint_timeout(end)) != 0) {
 			break;
 		}

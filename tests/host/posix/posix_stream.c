@@ -100,7 +100,7 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		}
 		sent += ove_ring_write(&s->ring, src + sent, len - sent);
 		if (s->ring.count >= s->trigger) {
-			pthread_cond_signal(&s->data_avail);
+			pthread_cond_broadcast(&s->data_avail);
 		}
 	}
 done:;
@@ -159,7 +159,7 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 	}
 
 	received = ove_ring_read(&s->ring, dst, len);
-	pthread_cond_signal(&s->space_avail);
+	pthread_cond_broadcast(&s->space_avail);
 done:
 	pthread_mutex_unlock(&s->lock);
 	if (bytes_received) {
@@ -186,7 +186,7 @@ int ove_stream_receive_from_isr(ove_stream_t stream, void *buf, size_t len, size
 		pthread_mutex_lock(&s->lock);
 		received = ove_ring_read(&s->ring, buf, len);
 		if (received > 0) {
-			pthread_cond_signal(&s->space_avail);
+			pthread_cond_broadcast(&s->space_avail);
 		}
 		pthread_mutex_unlock(&s->lock);
 	}
@@ -204,7 +204,7 @@ int ove_stream_reset(ove_stream_t stream)
 	}
 	pthread_mutex_lock(&s->lock);
 	ove_ring_clear(&s->ring);
-	pthread_cond_signal(&s->space_avail); /* wake a blocked sender, as the engines do */
+	pthread_cond_broadcast(&s->space_avail);
 	pthread_mutex_unlock(&s->lock);
 	return OVE_OK;
 }

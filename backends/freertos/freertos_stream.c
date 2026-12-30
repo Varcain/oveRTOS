@@ -21,10 +21,9 @@
  * trigger only
  * gates when the *sender* wakes a blocked reader — the reader still returns
  * whatever sub-trigger data is present. The ring is guarded by a critical
- * section (mutual exclusion between thread and ISR context) and two counting
- * semaphores provide the blocking wait/wake. Sem counts are only hints:
- * every waiter re-checks the ring under the lock after waking (a blocked
- * waiter always left its sem at 0, so the next give wakes it).
+ * section (mutual exclusion between thread and ISR context). Two binary
+ * semaphores signal changes. Waiters recheck the ring and pass on the
+ * hint if another peer can still make progress.
  */
 
 /* ── _init / _deinit ────────────────────────────────────────────────── */
@@ -39,8 +38,8 @@ int ove_stream_init(ove_stream_t *stream, ove_stream_storage_t *storage, void *b
 	storage->trigger = (trigger > 0) ? trigger : 1; /* 0 is treated as 1 */
 	storage->notify_cb = NULL;
 	storage->notify_ud = NULL;
-	storage->data_sem = xSemaphoreCreateCountingStatic(size, 0, &storage->data_sem_buf);
-	storage->space_sem = xSemaphoreCreateCountingStatic(size, 0, &storage->space_sem_buf);
+	storage->data_sem = xSemaphoreCreateBinaryStatic(&storage->data_sem_buf);
+	storage->space_sem = xSemaphoreCreateBinaryStatic(&storage->space_sem_buf);
 
 	*stream = storage;
 	return OVE_OK;
@@ -68,6 +67,7 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 
 	const unsigned char *src = (const unsigned char *)data;
 	size_t written = 0;
+	bool waited = false;
 	TickType_t ticks = ove_ns_to_ticks(timeout_ns);
 	TimeOut_t deadline;
 	vTaskSetTimeOutState(&deadline);
@@ -75,11 +75,13 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 	while (written < len) {
 		bool wrote = false;
 		bool have_trigger = false;
+		bool forward = false;
 
 		taskENTER_CRITICAL();
 		if (stream->ring.count < stream->ring.size) {
 			written += ove_ring_write(&stream->ring, src + written, len - written);
 			have_trigger = stream->ring.count >= stream->trigger;
+			forward = waited && stream->ring.count < stream->ring.size;
 			wrote = true;
 		}
 		taskEXIT_CRITICAL();
@@ -88,11 +90,15 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 			if (have_trigger) {
 				(void)xSemaphoreGive(stream->data_sem);
 			}
+			if (forward) {
+				(void)xSemaphoreGive(stream->space_sem);
+			}
 			continue;
 		}
 		if (xTaskCheckForTimeOut(&deadline, &ticks) != pdFALSE) {
 			break;
 		}
+		waited = true;
 		(void)xSemaphoreTake(stream->space_sem, ticks);
 	}
 
@@ -124,6 +130,7 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 	}
 
 	size_t received = 0;
+	bool waited = false;
 	TickType_t ticks = ove_ns_to_ticks(timeout_ns);
 	TimeOut_t deadline;
 	vTaskSetTimeOutState(&deadline);
@@ -132,10 +139,12 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 	 * `len` (whatever is available) without blocking again. */
 	for (;;) {
 		bool got = false;
+		bool forward = false;
 
 		taskENTER_CRITICAL();
 		if (stream->ring.count >= stream->trigger) {
 			received = ove_ring_read(&stream->ring, (unsigned char *)buf, len);
+			forward = waited && stream->ring.count >= stream->trigger;
 			got = true;
 		}
 		taskEXIT_CRITICAL();
@@ -144,11 +153,15 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 			if (received > 0) {
 				(void)xSemaphoreGive(stream->space_sem);
 			}
+			if (forward) {
+				(void)xSemaphoreGive(stream->data_sem);
+			}
 			break;
 		}
 		if (xTaskCheckForTimeOut(&deadline, &ticks) != pdFALSE) {
 			break;
 		}
+		waited = true;
 		(void)xSemaphoreTake(stream->data_sem, ticks);
 	}
 

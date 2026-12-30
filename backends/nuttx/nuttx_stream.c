@@ -10,9 +10,9 @@
  * The ring is guarded by a critical section, which interrupts can enter,
  * not a mutex: the _from_isr calls share it with the thread paths.  Threads
  * wait on two semaphores, posted as hints once a write reaches the trigger
- * level or a read frees room; a woken thread rechecks the ring.  A timed
- * wait keeps one deadline, so wakeups that bring too little do not extend
- * it.
+ * level or a read frees room. A woken thread rechecks the ring and passes
+ * on the hint if another peer can still make progress. A timed wait keeps
+ * one deadline, so wakeups that bring too little do not extend it.
  */
 
 #include "ove/stream.h"
@@ -24,9 +24,8 @@
 #include <nuttx/wdog.h>
 #include <stdbool.h>
 
-/* Inside the critical section: whether to post @p sem once it is left.  At
- * most one token is kept, so a burst of writes or reads wakes one waiter
- * instead of queueing a post for each. */
+/* Skip a redundant hint when a token is already available. Concurrent
+ * posters can still race since the post is outside the critical section. */
 static bool hint_wanted(sem_t *sem)
 {
 	int value = 0;
@@ -109,16 +108,20 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 
 	const unsigned char *src = data;
 	size_t written = 0;
+	bool waited = false;
 	clock_t deadline = deadline_for(timeout_ns);
 
 	while (written < len) {
 		bool wrote = false;
 		bool post = false;
+		bool forward = false;
 
 		irqstate_t flags = enter_critical_section();
 		if (ns->ring.count < ns->ring.size) {
 			written += ove_ring_write(&ns->ring, src + written, len - written);
 			post = ns->ring.count >= ns->trigger && hint_wanted(&ns->data_sem);
+			forward = waited && ns->ring.count < ns->ring.size &&
+				  hint_wanted(&ns->space_sem);
 			wrote = true;
 		}
 		leave_critical_section(flags);
@@ -126,12 +129,16 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		if (post) {
 			nxsem_post(&ns->data_sem);
 		}
+		if (forward) {
+			nxsem_post(&ns->space_sem);
+		}
 		if (wrote) {
 			continue;
 		}
 		if (deadline_passed(timeout_ns, deadline)) {
 			break;
 		}
+		waited = true;
 		wait_hint(&ns->space_sem, timeout_ns, deadline);
 	}
 
@@ -164,6 +171,7 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 	}
 
 	size_t received = 0;
+	bool waited = false;
 	clock_t deadline = deadline_for(timeout_ns);
 
 	/* Wait until at least `trigger` bytes are present, then take up to `len`
@@ -171,11 +179,14 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 	for (;;) {
 		bool got = false;
 		bool post = false;
+		bool forward = false;
 
 		irqstate_t flags = enter_critical_section();
 		if (ns->ring.count >= ns->trigger) {
 			received = ove_ring_read(&ns->ring, (unsigned char *)buf, len);
 			post = received > 0 && hint_wanted(&ns->space_sem);
+			forward = waited && ns->ring.count >= ns->trigger &&
+				  hint_wanted(&ns->data_sem);
 			got = true;
 		}
 		leave_critical_section(flags);
@@ -183,9 +194,13 @@ int ove_stream_receive(ove_stream_t stream, void *buf, size_t len, uint64_t time
 		if (post) {
 			nxsem_post(&ns->space_sem);
 		}
+		if (forward) {
+			nxsem_post(&ns->data_sem);
+		}
 		if (got || deadline_passed(timeout_ns, deadline)) {
 			break;
 		}
+		waited = true;
 		wait_hint(&ns->data_sem, timeout_ns, deadline);
 	}
 

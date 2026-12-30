@@ -19,6 +19,8 @@ OVE_TEST_STORAGE(ove_stream_storage_t, s_strm_storage_tiny);
 static uint8_t s_strm_buf_tiny[8 + 1];
 OVE_TEST_STORAGE(ove_thread_storage_t, s_th_storage);
 OVE_TEST_STACK(s_th_stack, 4096);
+OVE_TEST_STORAGE(ove_thread_storage_t, s_peer_storage);
+OVE_TEST_STACK(s_peer_stack, 2048);
 
 /* ── tests ───────────────────────────────────────────────────────────── */
 
@@ -792,6 +794,127 @@ static void test_stream_receive_from_isr_ignores_trigger(void **state)
 	ove_test_stream_destroy(s);
 }
 
+struct stream_peer {
+	ove_stream_t s;
+	bool writer;
+	uint8_t byte;
+	int ready;
+	int rc;
+	size_t moved;
+	uint64_t us;
+};
+
+static void stream_peer_fn(void *arg)
+{
+	struct stream_peer *p = arg;
+	TEST_FLAG_SET(p->ready, 1);
+	uint64_t start = now_us();
+	if (p->writer)
+		p->rc = ove_stream_send(p->s, &p->byte, 1, OVE_MS(500), &p->moved);
+	else
+		p->rc = ove_stream_receive(p->s, &p->byte, 1, OVE_MS(500), &p->moved);
+	p->us = now_us() - start;
+}
+
+/* A single operation makes both peers eligible. A stranded peer may still
+ * transfer a byte when its wait expires, so check elapsed time too. */
+static void check_stream_peers(bool writers, bool interrupt, bool reset)
+{
+	ove_stream_t s = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_stream_create(&s, &s_strm_storage_tiny, s_strm_buf_tiny, 8, 2));
+	static const uint8_t tx[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+	if (writers)
+		OVE_TEST_ASSERT_OK(ove_stream_send(s, tx, sizeof(tx), 0, NULL));
+
+	struct stream_peer a = {.s = s, .writer = writers, .byte = 9};
+	struct stream_peer b = {.s = s, .writer = writers, .byte = 10};
+	ove_thread_t first = NULL, second = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_thread_run(&first, &s_th_storage, "peer1", stream_peer_fn, &a,
+					       s_th_stack, 4096));
+	int started = ove_test_thread_run(&second, &s_peer_storage, "peer2", stream_peer_fn, &b,
+					  s_peer_stack, 2048);
+	bool ready = started == OVE_OK && wait_for_flag(&a.ready, 1, 200) &&
+		     wait_for_flag(&b.ready, 1, 200);
+	test_msleep(20); /* let both calls park */
+
+	uint8_t rx[8] = {0};
+	struct isr_stream_call c = {.s = s, .data = tx, .len = 3, .buf = rx, .buf_len = 2};
+	if (reset)
+		c.rc_recv = ove_stream_reset(s);
+	else if (interrupt)
+		c.in_isr = ove_test_run_in_isr(writers ? isr_receive : isr_send, &c);
+	else if (writers)
+		c.rc_recv = ove_stream_receive(s, rx, 2, 0, &c.received);
+	else
+		c.rc_send = ove_stream_send(s, tx, 3, 0, &c.sent);
+
+	int joined_a = ove_test_thread_destroy(first);
+	int joined_b = started == OVE_OK ? ove_test_thread_destroy(second) : started;
+	size_t remaining = ove_stream_bytes_available(s);
+	size_t n = 0;
+	int drain = writers ? ove_stream_receive(s, rx, sizeof(rx), 0, &n) : OVE_OK;
+	ove_test_stream_destroy(s);
+
+	OVE_TEST_ASSERT_OK(started);
+	OVE_TEST_ASSERT_OK(joined_a);
+	OVE_TEST_ASSERT_OK(joined_b);
+	assert_true(ready);
+#ifndef CONFIG_OVE_RTOS_POSIX
+	assert_true(!interrupt || c.in_isr);
+#endif
+	OVE_TEST_ASSERT_OK(c.rc_send);
+	OVE_TEST_ASSERT_OK(c.rc_recv);
+	OVE_TEST_ASSERT_OK(a.rc);
+	OVE_TEST_ASSERT_OK(b.rc);
+	assert_true(a.us < 250000 && b.us < 250000);
+	assert_int_equal(a.moved, 1);
+	assert_int_equal(b.moved, 1);
+	if (writers) {
+		assert_int_equal(c.received, reset ? 0 : 2);
+		assert_int_equal(remaining, reset ? 2 : 8);
+		OVE_TEST_ASSERT_OK(drain);
+		assert_int_equal(n, remaining);
+		if (!reset)
+			assert_memory_equal(rx, tx + 2, 6);
+		assert_true((rx[n - 2] == 9 && rx[n - 1] == 10) ||
+			    (rx[n - 2] == 10 && rx[n - 1] == 9));
+	} else {
+		assert_int_equal(c.sent, 3);
+		assert_int_equal(remaining, 1);
+		assert_true((a.byte == 1 && b.byte == 2) || (a.byte == 2 && b.byte == 1));
+	}
+}
+
+static void test_stream_send_wakes_readers(void **state)
+{
+	(void)state;
+	check_stream_peers(false, false, false);
+}
+
+static void test_stream_isr_send_wakes_readers(void **state)
+{
+	(void)state;
+	check_stream_peers(false, true, false);
+}
+
+static void test_stream_receive_wakes_writers(void **state)
+{
+	(void)state;
+	check_stream_peers(true, false, false);
+}
+
+static void test_stream_isr_receive_wakes_writers(void **state)
+{
+	(void)state;
+	check_stream_peers(true, true, false);
+}
+
+static void test_stream_reset_wakes_writers(void **state)
+{
+	(void)state;
+	check_stream_peers(true, false, true);
+}
+
 struct reset_sender {
 	ove_stream_t s;
 	int rc;
@@ -899,6 +1022,11 @@ int test_stream_run(void)
 		cmocka_unit_test(test_stream_zero_len_from_isr),
 		cmocka_unit_test(test_stream_receive_from_isr_ignores_trigger),
 		cmocka_unit_test(test_stream_reset_wakes_sender),
+		cmocka_unit_test(test_stream_send_wakes_readers),
+		cmocka_unit_test(test_stream_isr_send_wakes_readers),
+		cmocka_unit_test(test_stream_receive_wakes_writers),
+		cmocka_unit_test(test_stream_isr_receive_wakes_writers),
+		cmocka_unit_test(test_stream_reset_wakes_writers),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
 }
