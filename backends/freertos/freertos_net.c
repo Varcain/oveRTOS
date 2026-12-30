@@ -1050,22 +1050,16 @@ int ove_socket_get_error(ove_socket_t sock)
 
 /* ---------- DNS ---------- */
 
-/* DNS with timeout via lwIP raw API + semaphore */
-
-/* DNS shared state is guarded by s_dns_mutex (one resolve in flight at a
- * time) plus a per-call generation token passed through lwIP's callback_arg.
- * lwIP cannot cancel a pending query, so a request that we timed out on may
- * still complete later; the callback checks its token against s_dns_gen and
- * drops the result if a newer call has superseded it — preventing a stale
- * completion from corrupting the next resolve or leaving a phantom sem token. */
+/* The DNS mutex serializes callers. The lwIP core lock protects first use
+ * and all state shared with the callback, which already holds that lock. */
+_Static_assert(LWIP_TCPIP_CORE_LOCKING, "FreeRTOS DNS requires lwIP core locking");
 static SemaphoreHandle_t s_dns_mutex;
 static StaticSemaphore_t s_dns_mutex_buf;
 static SemaphoreHandle_t s_dns_sem;
 static StaticSemaphore_t s_dns_sem_buf;
 static ip_addr_t s_dns_result;
-static volatile int s_dns_done;
-static volatile uintptr_t s_dns_gen;
-static int s_dns_inited;
+static int s_dns_done;
+static uintptr_t s_dns_gen;
 
 static void dns_found_cb(const char *name, const ip_addr_t *ipaddr, void *callback_arg)
 {
@@ -1083,6 +1077,14 @@ static void dns_found_cb(const char *name, const ip_addr_t *ipaddr, void *callba
 	xSemaphoreGive(s_dns_sem);
 }
 
+static int dns_address(ove_sockaddr_t *addr, const ip_addr_t *ip)
+{
+	memset(addr, 0, sizeof(*addr));
+	addr->family = OVE_AF_INET;
+	memcpy(addr->addr, &ip->addr, 4);
+	return OVE_OK;
+}
+
 int ove_dns_resolve(const char *hostname, ove_sockaddr_t *addr, uint64_t timeout_ns)
 {
 	if (!hostname || !addr)
@@ -1090,15 +1092,35 @@ int ove_dns_resolve(const char *hostname, ove_sockaddr_t *addr, uint64_t timeout
 	if (timeout_ns == 0)
 		timeout_ns = OVE_SEC(10);
 
-	if (!s_dns_inited) {
-		s_dns_mutex = xSemaphoreCreateMutexStatic(&s_dns_mutex_buf);
-		s_dns_sem = xSemaphoreCreateBinaryStatic(&s_dns_sem_buf);
-		s_dns_inited = 1;
+	ip_addr_t resolved;
+	if (!__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE)) {
+		/* The core mutex may not exist yet. Only resolve local forms. */
+#if LWIP_HAVE_LOOPIF
+		if (strcmp(hostname, "localhost") == 0) {
+			ip_addr_set_loopback(0, &resolved);
+			return dns_address(addr, &resolved);
+		}
+#endif
+		if (ip4addr_aton(hostname, &resolved))
+			return dns_address(addr, &resolved);
+		return OVE_ERR_NET_DNS_FAIL;
 	}
 
-	/* Serialize: the result/done/sem globals have a single owner per call. */
-	xSemaphoreTake(s_dns_mutex, portMAX_DELAY);
+	LOCK_TCPIP_CORE();
+	if (!s_dns_mutex)
+		s_dns_mutex = xSemaphoreCreateMutexStatic(&s_dns_mutex_buf);
+	if (s_dns_mutex && !s_dns_sem)
+		s_dns_sem = xSemaphoreCreateBinaryStatic(&s_dns_sem_buf);
+	if (!s_dns_mutex || !s_dns_sem) {
+		UNLOCK_TCPIP_CORE();
+		return OVE_ERR_NO_MEMORY;
+	}
+	UNLOCK_TCPIP_CORE();
 
+	if (xSemaphoreTake(s_dns_mutex, portMAX_DELAY) != pdTRUE)
+		return OVE_ERR_TIMEOUT;
+
+	LOCK_TCPIP_CORE();
 	/* Unique non-zero generation for this call; the callback echoes it back. */
 	uintptr_t gen = ++s_dns_gen;
 	if (gen == 0)
@@ -1107,31 +1129,27 @@ int ove_dns_resolve(const char *hostname, ove_sockaddr_t *addr, uint64_t timeout
 	/* Drop any stale token a prior late completion may have left. */
 	xSemaphoreTake(s_dns_sem, 0);
 
-	ip_addr_t resolved;
 	int rc;
 	err_t err = dns_gethostbyname(hostname, &resolved, dns_found_cb, (void *)gen);
 	if (err == ERR_OK) {
-		/* Already cached — result is in 'resolved' */
-		memset(addr, 0, sizeof(*addr));
-		addr->family = OVE_AF_INET;
-		memcpy(addr->addr, &resolved.addr, 4);
-		rc = OVE_OK;
+		rc = dns_address(addr, &resolved);
 	} else if (err != ERR_INPROGRESS) {
 		rc = OVE_ERR_NET_DNS_FAIL;
-	} else if (xSemaphoreTake(s_dns_sem, ove_ns_to_ticks(timeout_ns)) != pdTRUE) {
-		/* Timed out — invalidate this call so the eventual late callback
-		 * is recognized as stale and dropped. */
-		s_dns_gen++;
-		rc = OVE_ERR_TIMEOUT;
-	} else if (s_dns_done != 1) {
-		rc = OVE_ERR_NET_DNS_FAIL;
 	} else {
-		memset(addr, 0, sizeof(*addr));
-		addr->family = OVE_AF_INET;
-		memcpy(addr->addr, &s_dns_result.addr, 4);
-		rc = OVE_OK;
+		UNLOCK_TCPIP_CORE();
+		BaseType_t received = xSemaphoreTake(s_dns_sem, ove_ns_to_ticks(timeout_ns));
+		LOCK_TCPIP_CORE();
+		if (received != pdTRUE) {
+			/* A post during reacquisition cannot undo the timeout. */
+			s_dns_gen++;
+			rc = OVE_ERR_TIMEOUT;
+		} else if (s_dns_done != 1) {
+			rc = OVE_ERR_NET_DNS_FAIL;
+		} else {
+			rc = dns_address(addr, &s_dns_result);
+		}
 	}
-
+	UNLOCK_TCPIP_CORE();
 	xSemaphoreGive(s_dns_mutex);
 	return rc;
 }

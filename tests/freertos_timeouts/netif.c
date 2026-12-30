@@ -9,6 +9,7 @@
 #include <string.h>
 
 void check_core_locked(void);
+void dns_startup_cases(void);
 struct netif *netif_default;
 static unsigned inits, adds, tasks, starts;
 static bool up, dhcp;
@@ -27,6 +28,7 @@ void vTaskDelay(TickType_t ticks)
 {
 	if (inits == 1)
 		nested = ove_netif_up(rival, NULL);
+	dns_startup_cases();
 	ready(context);
 }
 void vTaskDelete(TaskHandle_t task)

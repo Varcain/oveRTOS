@@ -14,7 +14,7 @@
 
 /* All RTOS entries below are inert observers of initialized byte objects.
  * The task token is a model type, never a native TCB. No kernel, scheduler,
- * lwIP implementation, network or native blocking operation is linked. */
+ * lwIP stack, network or native blocking operation is linked. */
 struct model_task {
 	unsigned token;
 };
@@ -42,7 +42,9 @@ static ove_event_t active_event;
 static bool sending;
 static unsigned hint_count, release_at;
 static int dns_mode;
-static bool dns_active;
+static bool dns_active, dns_finish, dns_starting;
+sys_mutex_t lock_tcpip_core;
+void check_core_locked(void);
 static dns_found_callback dns_callback;
 static void *dns_context;
 static SemaphoreHandle_t dns_mutex, dns_sem;
@@ -276,6 +278,8 @@ static void task_pool_cases(void)
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *s)
 {
 	preempt(&on_create);
+	if (dns_active)
+		check_core_locked();
 	if (reject_create)
 		return NULL;
 	s->initialized = true;
@@ -300,6 +304,8 @@ SemaphoreHandle_t xSemaphoreCreateCountingStatic(unsigned maximum, unsigned init
 }
 SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *s)
 {
+	if (dns_active)
+		check_core_locked();
 	SemaphoreHandle_t result = xSemaphoreCreateCountingStatic(1, 0, s);
 	dns_sem = result;
 	return result;
@@ -310,16 +316,37 @@ void vSemaphoreDelete(SemaphoreHandle_t s)
 	retire(s);
 	s->initialized = false;
 }
+static void dns_deliver(void)
+{
+	sys_mutex_lock(&lock_tcpip_core);
+	dns_callback("model", &dns_value, dns_context);
+	sys_mutex_unlock(&lock_tcpip_core);
+}
 BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks)
 {
 	struct resource *r = find(s);
+	if (dns_active && s == lock_tcpip_core) {
+		check(!dns_starting, "no DNS core lock during startup");
+		check(r->count == 1, "DNS core lock is nonrecursive");
+		r->count = 0;
+		dns_finish = false;
+		return pdTRUE;
+	}
 	record(ticks);
-	if (dns_callback && s == dns_sem && ticks != 0 && dns_mode == 2)
-		dns_callback("model", &dns_value, dns_context);
-	BaseType_t result = (cv_mode && r->kind == MUTEX) || s == dns_mutex ? pdTRUE
-									    : native_result;
-	if (s == dns_sem)
-		result = (ticks != 0 && dns_mode == 2) ? pdTRUE : pdFALSE;
+	BaseType_t result = (cv_mode && r->kind == MUTEX) ? pdTRUE : native_result;
+	if (dns_active && (s == dns_mutex || s == dns_sem)) {
+		if (ticks)
+			check(find(lock_tcpip_core)->count == 1, "DNS waits outside core lock");
+		if (s == dns_sem && ticks) {
+			if (dns_mode == 2 || dns_mode == 4)
+				dns_deliver();
+			dns_finish = true;
+			/* Mode 4 delivers after timeout but before the task resumes. */
+			if (dns_mode == 4)
+				return pdFALSE;
+		}
+		result = r->count ? pdTRUE : pdFALSE;
+	}
 	if (wake)
 		wake();
 	if (result == pdTRUE && r->count > 0)
@@ -329,6 +356,15 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks)
 BaseType_t xSemaphoreGive(SemaphoreHandle_t s)
 {
 	struct resource *r = find(s);
+	if (dns_active && s == lock_tcpip_core) {
+		check_core_locked();
+		r->count = 1;
+		return pdTRUE;
+	}
+	if (dns_active && s == dns_mutex)
+		check(!dns_finish, "DNS finishes under core lock after waiting");
+	if (dns_active && s == dns_sem)
+		check_core_locked();
 	if (r->count < r->maximum)
 		++r->count;
 	++posted;
@@ -507,6 +543,7 @@ err_t dns_gethostbyname(const char *name, ip_addr_t *value, dns_found_callback c
 			void *context)
 {
 	(void)name;
+	check_core_locked();
 	dns_callback = callback;
 	dns_context = context;
 	if (dns_mode == 1) {
@@ -815,31 +852,45 @@ static void lwip_clock_cases(void)
 	lwip_wait(start, expected(1000000), 1, false);
 	lwip_wait(start, expected((uint64_t)UINT32_MAX * 1000000), UINT32_MAX, false);
 }
+void dns_startup_cases(void)
+{
+	dns_active = dns_starting = true;
+	ove_sockaddr_t addr;
+	unsigned before = native_calls;
+	check(!ove_dns_resolve("192.0.2.87", &addr, 1) && addr.family == OVE_AF_INET &&
+		      addr.addr[3] == 87,
+	      "numeric IPv4 during startup");
+	check(!ove_dns_resolve("localhost", &addr, 1) && addr.family == OVE_AF_INET &&
+		      addr.addr[0] == 127 && addr.addr[3] == 1,
+	      "localhost during startup");
+	check(ove_dns_resolve("model", &addr, 1) == OVE_ERR_NET_DNS_FAIL,
+	      "DNS unavailable during startup");
+	check(native_calls == before && !dns_callback, "startup bypasses core and raw DNS");
+	dns_active = dns_starting = false;
+}
 static void dns_cases(void)
 {
 	dns_active = true;
 	ip_addr_set_zero(&dns_value);
 	dns_value.addr = UINT32_C(0x0100007f);
 	ove_sockaddr_t address;
+	reset();
+	reject_create = true;
+	check(ove_dns_resolve("model", &address, 1) == OVE_ERR_NO_MEMORY,
+	      "DNS initialization failure permits retry");
+	reject_create = false;
 	for (unsigned i = 0; i < 8; ++i) {
 		reset();
-		dns_mode = 0;
+		dns_mode = i == 0 ? 4 : 0;
 		dns_callback = NULL;
-		unsigned before = live;
-		/* The first initialized mutex is discovered by the ordinary static factory. */
 		int rc = ove_dns_resolve("model", &address, inputs[i]);
-		if (before != live) {
-			for (unsigned j = 0; j < 64; ++j)
-				if (resources[j].live && resources[j].kind == MUTEX)
-					dns_mutex = resources[j].object;
-		}
 		check(rc == OVE_ERR_TIMEOUT, "DNS pending timeout result retained");
 		conversion(inputs[i] ? inputs[i] : OVE_SEC(10), true);
 		check(native_calls == 3 && arguments[0] == portMAX_DELAY && arguments[1] == 0 &&
 			      arguments[2] == expected(inputs[i] ? inputs[i] : OVE_SEC(10)),
 		      "DNS serialization/default/drain/completion arguments retained");
 		unsigned posts_before = posted;
-		dns_callback("late", &dns_value, dns_context);
+		dns_deliver();
 		check(posted == posts_before, "timed-out DNS generation rejects late callback");
 	}
 	reset();
@@ -862,12 +913,12 @@ static void dns_cases(void)
 	check(find(dns_mutex)->count == 1, "DNS releases serialization mutex on every return");
 	dns_callback = NULL;
 	dns_context = NULL;
+	dns_active = false;
 }
 void socket_cases(void (*check)(bool, const char *));
-sys_mutex_t lock_tcpip_core;
 void check_core_locked(void)
 {
-	check(find(lock_tcpip_core)->count == 0, "netif operation holds core lock");
+	check(find(lock_tcpip_core)->count == 0, "lwIP operation holds core lock");
 }
 void netif_cases(void (*check)(bool, const char *), const unsigned *takes);
 int main(void)
@@ -877,7 +928,6 @@ int main(void)
 	group_cases();
 	stream_cases();
 	lwip_clock_cases();
-	dns_cases();
 	socket_cases(check);
 	reset();
 	native_result = pdTRUE;
@@ -885,6 +935,8 @@ int main(void)
 	lock_tcpip_core = xSemaphoreCreateMutexStatic(&core);
 	netif_cases(check, &native_calls);
 	check(native_calls == posted && find(lock_tcpip_core)->count == 1, "balanced core lock");
+	dns_cases();
+	check(find(lock_tcpip_core)->count == 1, "DNS releases core lock");
 	vSemaphoreDelete(lock_tcpip_core);
 	check(depth == 0 && live == 2, "only inert DNS static state remains after public cleanup");
 #ifdef CONFIG_OVE_ZERO_HEAP

@@ -3625,7 +3625,7 @@ unsafe extern "C" {
     pub fn ove_socket_destroy(sock: ove_socket_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Resolve a hostname to an address.\n\n FreeRTOS DNS uses the same exact finite tick conversion and\n portMAX_DELAY - 1 saturation for its completion wait. A zero argument\n selects its existing ten-second default. The preceding serialization\n mutex wait is outside this budget. Encoded FOREVER requires native\n INCLUDE_vTaskSuspend=1 for indefinite waiting. Other engines use their\n own DNS timeout policies.\n\n @param[in]  hostname   Null-terminated hostname string.\n @param[out] addr       Resolved address written here.\n @param[in]  timeout_ns Timeout in nanoseconds.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Resolve a hostname to an address.\n\n On FreeRTOS, resolve names from an application task outside the lwIP\n core lock. Before TCP/IP startup completes, only IPv4 literals and\n localhost (with loopback enabled) resolve. Other names fail with a\n DNS error. Calls serialize after startup. The timeout covers only\n the completion wait and excludes mutex waits. Finite waits round up\n to ticks and saturate at portMAX_DELAY - 1. Zero selects ten seconds.\n Encoded FOREVER requires native INCLUDE_vTaskSuspend=1 for indefinite\n waiting. Other engines use their own DNS timeout policies.\n\n @param[in]  hostname   Null-terminated hostname string.\n @param[out] addr       Resolved address written here.\n @param[in]  timeout_ns Timeout in nanoseconds.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_dns_resolve(
         hostname: *const core::ffi::c_char,
         addr: *mut ove_sockaddr_t,

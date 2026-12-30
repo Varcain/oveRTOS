@@ -11,13 +11,6 @@ static int mode, fail_cmd, connects, selects, reads;
 static int recv_flags;
 static enum { WOULD_BLOCK, FAIL_OPTION, SUCCESS } outcome;
 
-#ifndef lwip_htons
-u16_t lwip_htons(u16_t value)
-{
-	return PP_HTONS(value);
-}
-#endif
-
 static int64_t milliseconds(const struct timeval *tv)
 {
 	check(tv->tv_sec >= 0 && tv->tv_usec >= 0 && tv->tv_usec < 1000000 &&

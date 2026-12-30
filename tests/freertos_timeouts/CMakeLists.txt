@@ -45,6 +45,8 @@ foreach(bits 16 32 64)
             endif()
             file(WRITE "${folder}/ove_config.h" "${config}")
             add_executable(${name} native.c sockets.c netif.c
+                "${OVE_LWIP_DIR}/src/core/ipv4/ip4_addr.c"
+                "${OVE_LWIP_DIR}/src/core/def.c"
                 "${OVE_ROOT}/backends/freertos/freertos_queue.c"
                 "${OVE_ROOT}/backends/freertos/freertos_sync.c"
                 "${OVE_ROOT}/backends/freertos/freertos_stream.c"

@@ -403,12 +403,14 @@ void ove_socket_destroy(ove_socket_t sock);
 /**
  * @brief Resolve a hostname to an address.
  *
- * FreeRTOS DNS uses the same exact finite tick conversion and
- * portMAX_DELAY - 1 saturation for its completion wait. A zero argument
- * selects its existing ten-second default. The preceding serialization
- * mutex wait is outside this budget. Encoded FOREVER requires native
- * INCLUDE_vTaskSuspend=1 for indefinite waiting. Other engines use their
- * own DNS timeout policies.
+ * On FreeRTOS, resolve names from an application task outside the lwIP
+ * core lock. Before TCP/IP startup completes, only IPv4 literals and
+ * localhost (with loopback enabled) resolve. Other names fail with a
+ * DNS error. Calls serialize after startup. The timeout covers only
+ * the completion wait and excludes mutex waits. Finite waits round up
+ * to ticks and saturate at portMAX_DELAY - 1. Zero selects ten seconds.
+ * Encoded FOREVER requires native INCLUDE_vTaskSuspend=1 for indefinite
+ * waiting. Other engines use their own DNS timeout policies.
  *
  * @param[in]  hostname   Null-terminated hostname string.
  * @param[out] addr       Resolved address written here.
