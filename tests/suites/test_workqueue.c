@@ -598,7 +598,6 @@ static void test_wq_submit_from_isr(void **state)
 	ove_test_workqueue_destroy(wq);
 }
 
-#if defined(CONFIG_OVE_RTOS_POSIX) || defined(CONFIG_OVE_RTOS_NUTTX)
 static void test_wq_earlier_deadlines(void **state)
 {
 	(void)state;
@@ -636,6 +635,7 @@ static void test_wq_earlier_deadlines(void **state)
 	assert_int_equal(atomic_load(&s_work_count), 1);
 }
 
+#ifndef CONFIG_OVE_RTOS_ZEPHYR
 static void test_wq_delays_reserve_slots(void **state)
 {
 	(void)state;
@@ -662,8 +662,9 @@ static void test_wq_delays_reserve_slots(void **state)
 	(void)ove_test_run_in_isr(isr_submit_twice, &s);
 	bool pending = ove_work_is_pending(work[slots]);
 	int cancel = ove_work_cancel(work[slots - 1]);
-	int reuse = ove_work_schedule_delayed(work[slots], 1000);
-	/* Remove the first sleeper last so even a FIFO worker waits only once. */
+	int reuse = ove_work_schedule_delayed(work[slots], 40);
+	for (int i = 0; i < 250 && atomic_load(&s_work_count) == 0; i++)
+		test_msleep(1);
 	for (int i = slots; i >= 0; i--)
 		ove_work_deinit(work[i]);
 	ove_test_workqueue_destroy(wq);
@@ -675,7 +676,7 @@ static void test_wq_delays_reserve_slots(void **state)
 	assert_false(pending);
 	OVE_TEST_ASSERT_OK(cancel);
 	OVE_TEST_ASSERT_OK(reuse);
-	assert_int_equal(atomic_load(&s_work_count), 0);
+	assert_int_equal(atomic_load(&s_work_count), 1);
 }
 #endif
 
@@ -902,8 +903,8 @@ int test_workqueue_run(void)
 		cmocka_unit_test_setup(test_wq_work_is_pending, wq_setup),
 		cmocka_unit_test_setup(test_wq_busy_resubmit_keeps_delay, wq_setup),
 		cmocka_unit_test_setup(test_wq_submit_from_isr, wq_setup),
-#if defined(CONFIG_OVE_RTOS_POSIX) || defined(CONFIG_OVE_RTOS_NUTTX)
 		cmocka_unit_test_setup(test_wq_earlier_deadlines, wq_setup),
+#ifndef CONFIG_OVE_RTOS_ZEPHYR
 		cmocka_unit_test_setup(test_wq_delays_reserve_slots, wq_setup),
 #endif
 #if !defined(CONFIG_OVE_ZERO_HEAP) && !defined(CONFIG_OVE_RTOS_ZEPHYR)

@@ -12,21 +12,16 @@
 #include "ove_work_owner.h"
 #include "ove/storage.h"
 #include "ove_freertos_priority.h"
-#include "ove_ns_to_ticks.h"
+#include "ove_work_pending.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "queue.h"
 #include "semphr.h"
 #include "timers.h"
 
-#include <string.h>
-
 enum {
 	WORK_IDLE,
-	WORK_DELAYED,
 	WORK_QUEUED,
 	WORK_RUNNING,
-	WORK_CANCELLED,
 };
 
 static bool can_wait(void)
@@ -40,31 +35,46 @@ static void work_complete(struct ove_work *work)
 	/* A stale binary token is harmless. Keep a woken waiter from running
 	 * before the final access publishes idle on this single-core port. */
 	taskENTER_CRITICAL();
-	work->target_wq = NULL;
 	(void)xSemaphoreGive(work->completion_sem);
 	__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
 	taskEXIT_CRITICAL();
 }
 
+static uint64_t work_now(void)
+{
+	TimeOut_t now;
+	vTaskSetTimeOutState(&now);
+	return (UBaseType_t)now.xOverflowCount * ((uint64_t)portMAX_DELAY + 1) +
+	       now.xTimeOnEntering;
+}
+
 static void wq_thread(void *arg)
 {
-	struct ove_workqueue *wq = (struct ove_workqueue *)arg;
-	struct ove_work *work;
-
+	ove_workqueue_t wq = arg;
 	while (1) {
-		if (xQueueReceive(wq->queue, &work, portMAX_DELAY) == pdPASS) {
-			if (work == NULL) {
-				break; /* poison pill — shutdown */
-			}
-			int expected = WORK_QUEUED;
-			if (wq->running &&
-			    __atomic_compare_exchange_n(&work->state, &expected, WORK_RUNNING, 0,
-							__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) &&
-			    work->handler != NULL) {
-				work->handler(work);
-			}
-			work_complete(work);
+		taskENTER_CRITICAL();
+		if (!wq->running) {
+			taskEXIT_CRITICAL();
+			break;
 		}
+		uint64_t now = work_now(), next;
+		ove_work_t work = ove_work_take_ready(wq, now, &next);
+		if (work)
+			__atomic_store_n(&work->state, WORK_RUNNING, __ATOMIC_RELEASE);
+		taskEXIT_CRITICAL();
+		if (work) {
+			work->handler(work);
+			work_complete(work);
+			continue;
+		}
+
+		/* Binary wakeups may coalesce. Recheck all deadlines after every
+		 * wake and split long waits below the indefinite sentinel. */
+		TickType_t wait = portMAX_DELAY;
+		if (next)
+			wait = next - now >= portMAX_DELAY ? portMAX_DELAY - 1
+							   : (TickType_t)(next - now);
+		(void)xSemaphoreTake(wq->wake_sem, wait);
 	}
 	/* Signal that worker has finished processing */
 	if (xSemaphoreGive(wq->done_sem) != pdTRUE)
@@ -82,33 +92,9 @@ static void wait_for_completion(struct ove_work *w)
 
 static void wait_for_ack(SemaphoreHandle_t done)
 {
-	/* An interrupted wait cannot revoke the worker's or daemon's borrow. */
+	/* An interrupted wait cannot revoke the worker's borrow. */
 	while (xSemaphoreTake(done, portMAX_DELAY) != pdTRUE) {
 	}
-}
-
-static void work_timer_drain_done(void *param1, uint32_t param2)
-{
-	(void)param2;
-	if (xSemaphoreGive((SemaphoreHandle_t)param1) != pdTRUE)
-		__builtin_trap();
-}
-
-static void drain_timer_daemon(void)
-{
-	StaticSemaphore_t sem_buf;
-	SemaphoreHandle_t done = xSemaphoreCreateBinaryStatic(&sem_buf);
-	if (done == NULL ||
-	    xTimerPendFunctionCall(work_timer_drain_done, done, 0, portMAX_DELAY) != pdPASS)
-		__builtin_trap();
-	wait_for_ack(done);
-	vSemaphoreDelete(done);
-}
-
-static TickType_t work_delay_ticks(uint32_t delay_ms)
-{
-	TickType_t ticks = ove_ms_to_ticks(delay_ms);
-	return ticks > 0 ? ticks : 1;
 }
 
 /* ─── _init / _deinit ────────────────────────────────────────────────── */
@@ -127,8 +113,8 @@ int ove_workqueue_init(ove_workqueue_t *wq, ove_workqueue_storage_t *storage, co
 #endif
 
 	storage->bound_items = 0;
-	storage->queue = xQueueCreateStatic(OVE_WQ_QUEUE_DEPTH, sizeof(struct ove_work *),
-					    storage->queue_storage, &storage->static_queue);
+	storage->count = 0;
+	storage->wake_sem = xSemaphoreCreateBinaryStatic(&storage->static_wake_sem);
 	storage->done_sem = xSemaphoreCreateBinaryStatic(&storage->static_done_sem);
 	storage->running = 1;
 
@@ -160,10 +146,10 @@ int ove_workqueue_deinit_checked(ove_workqueue_t wq)
 	if (!can_wait() || xTaskGetCurrentTaskHandle() == wq->task)
 		return OVE_ERR_BUSY;
 
-	struct ove_work *poison = NULL;
+	taskENTER_CRITICAL();
 	wq->running = 0;
-	if (xQueueSend(wq->queue, &poison, portMAX_DELAY) != pdPASS)
-		__builtin_trap();
+	taskEXIT_CRITICAL();
+	(void)xSemaphoreGive(wq->wake_sem);
 	wait_for_ack(wq->done_sem);
 	vTaskDelete(wq->task);
 	return OVE_OK;
@@ -177,8 +163,7 @@ int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 	}
 
 	storage->handler = handler;
-	storage->delay_timer = NULL;
-	storage->target_wq = NULL;
+	storage->deadline = 0;
 	storage->state = WORK_IDLE;
 	storage->completion_sem = xSemaphoreCreateBinaryStatic(&storage->static_completion_sem);
 
@@ -192,12 +177,6 @@ int ove_work_deinit_checked(ove_work_t work)
 	int rc = ove_work_cancel(work);
 	if (rc != OVE_OK && rc != OVE_ERR_INVAL)
 		return rc;
-	if (work->delay_timer != NULL) {
-		if (xTimerDelete(work->delay_timer, portMAX_DELAY) != pdPASS)
-			__builtin_trap();
-		drain_timer_daemon();
-		work->delay_timer = NULL;
-	}
 	work->handler = NULL;
 	ove_work_release_owner(work);
 	return OVE_OK;
@@ -205,24 +184,22 @@ int ove_work_deinit_checked(ove_work_t work)
 
 /* ─── Operations ─────────────────────────────────────────────────────── */
 
+/* Caller holds task or interrupt exclusion. A delay reserves its slot now. */
+static int enqueue(ove_workqueue_t wq, ove_work_t work, uint64_t deadline)
+{
+	if (!wq->running || __atomic_load_n(&work->state, __ATOMIC_ACQUIRE) != WORK_IDLE)
+		return OVE_ERR_BUSY;
+	if (wq->count == OVE_WQ_QUEUE_DEPTH)
+		return OVE_ERR_QUEUE_FULL;
+	work->deadline = deadline;
+	wq->queue[wq->count++] = work;
+	__atomic_store_n(&work->state, WORK_QUEUED, __ATOMIC_RELEASE);
+	return OVE_OK;
+}
+
 int ove_work_schedule(ove_work_t work)
 {
-	ove_workqueue_t wq = ove_work_owner(work);
-	if (!wq)
-		return OVE_ERR_INVALID_PARAM;
-	if (!wq->running)
-		return OVE_ERR_BUSY;
-	int expected = WORK_IDLE;
-	if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_QUEUED, 0, __ATOMIC_ACQ_REL,
-					 __ATOMIC_ACQUIRE))
-		return OVE_ERR_BUSY;
-	work->target_wq = wq;
-	if (xQueueSend(wq->queue, &work, 0) != pdPASS) {
-		work->target_wq = NULL;
-		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_TIMEOUT;
-	}
-	return OVE_OK;
+	return ove_work_schedule_delayed(work, 0);
 }
 
 int ove_work_schedule_from_isr(ove_work_t work)
@@ -230,33 +207,15 @@ int ove_work_schedule_from_isr(ove_work_t work)
 	ove_workqueue_t wq = ove_work_owner(work);
 	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
-	if (!wq->running)
-		return OVE_ERR_BUSY;
-	int expected = WORK_IDLE;
-	if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_QUEUED, 0, __ATOMIC_ACQ_REL,
-					 __ATOMIC_ACQUIRE))
-		return OVE_ERR_BUSY;
-	work->target_wq = wq;
-	BaseType_t yield_required = pdFALSE;
-	if (xQueueSendFromISR(wq->queue, &work, &yield_required) != pdPASS) {
-		work->target_wq = NULL;
-		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_QUEUE_FULL;
+	UBaseType_t mask = taskENTER_CRITICAL_FROM_ISR();
+	int rc = enqueue(wq, work, 0);
+	taskEXIT_CRITICAL_FROM_ISR(mask);
+	if (rc == OVE_OK) {
+		BaseType_t yield_required = pdFALSE;
+		(void)xSemaphoreGiveFromISR(wq->wake_sem, &yield_required);
+		portYIELD_FROM_ISR(yield_required);
 	}
-	portYIELD_FROM_ISR(yield_required);
-	return OVE_OK;
-}
-
-static void delay_timer_cb(TimerHandle_t xTimer)
-{
-	struct ove_work *fw = pvTimerGetTimerID(xTimer);
-	ove_workqueue_t fwq = fw->target_wq;
-	int expected = WORK_DELAYED;
-	if (!__atomic_compare_exchange_n(&fw->state, &expected, WORK_QUEUED, 0, __ATOMIC_ACQ_REL,
-					 __ATOMIC_ACQUIRE))
-		return;
-	if (fwq == NULL || !fwq->running || xQueueSend(fwq->queue, &fw, 0) != pdPASS)
-		work_complete(fw);
+	return rc;
 }
 
 int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
@@ -264,80 +223,52 @@ int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
 	ove_workqueue_t wq = ove_work_owner(work);
 	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
-	if (!wq->running)
-		return OVE_ERR_BUSY;
-	int expected = WORK_IDLE;
-	if (!__atomic_compare_exchange_n(&work->state, &expected, WORK_DELAYED, 0, __ATOMIC_ACQ_REL,
-					 __ATOMIC_ACQUIRE))
-		return OVE_ERR_BUSY;
-	work->target_wq = wq;
 
-	if (work->delay_timer == NULL) {
-		work->delay_timer = xTimerCreateStatic("wq_delay", work_delay_ticks(delay_ms),
-						       pdFALSE, (void *)work, delay_timer_cb,
-						       &work->static_timer);
-		if (work->delay_timer == NULL) {
-			work->target_wq = NULL;
-			__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-			return OVE_ERR_NO_MEMORY;
-		}
-	} else {
-		if (xTimerChangePeriod(work->delay_timer, work_delay_ticks(delay_ms),
-				       portMAX_DELAY) != pdPASS) {
-			work->target_wq = NULL;
-			__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-			return OVE_ERR_TIMEOUT;
-		}
-		return OVE_OK;
-	}
-
-	if (xTimerStart(work->delay_timer, portMAX_DELAY) != pdPASS) {
-		work->target_wq = NULL;
-		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_TIMEOUT;
-	}
-	return OVE_OK;
+	/* Round up and allow for the partial first tick of a positive delay. */
+	uint64_t ticks = ((uint64_t)delay_ms * configTICK_RATE_HZ + 999) / 1000;
+	taskENTER_CRITICAL();
+	int rc = enqueue(wq, work, delay_ms ? work_now() + ticks + 1 : 0);
+	taskEXIT_CRITICAL();
+	if (rc == OVE_OK)
+		(void)xSemaphoreGive(wq->wake_sem);
+	return rc;
 }
 
 int ove_work_cancel(ove_work_t work)
 {
-	if (work == NULL) {
+	ove_workqueue_t wq = ove_work_owner(work);
+	if (!wq)
 		return OVE_ERR_INVALID_PARAM;
-	}
 	if (!can_wait())
 		return OVE_ERR_BUSY;
 
-	/* Snapshot the target and claim pending work before the worker or
-	 * daemon can advance it. The worker cannot drain its own siblings. */
-	TaskHandle_t caller = xTaskGetCurrentTaskHandle();
 	taskENTER_CRITICAL();
 	int state = __atomic_load_n(&work->state, __ATOMIC_ACQUIRE);
-	if (work->target_wq != NULL && work->target_wq->task == caller) {
+	if (state != WORK_IDLE && wq->task == xTaskGetCurrentTaskHandle()) {
 		taskEXIT_CRITICAL();
 		return OVE_ERR_BUSY;
 	}
-	if (state == WORK_DELAYED || state == WORK_QUEUED)
-		__atomic_store_n(&work->state, WORK_CANCELLED, __ATOMIC_RELEASE);
+	if (state == WORK_QUEUED) {
+		unsigned i = 0;
+		while (i < wq->count && wq->queue[i] != work)
+			i++;
+		if (i == wq->count)
+			__builtin_trap();
+		ove_work_remove_at(wq, i);
+		__atomic_store_n(&work->state, WORK_IDLE, __ATOMIC_RELEASE);
+	}
 	taskEXIT_CRITICAL();
 
-	if (state == WORK_IDLE)
-		return OVE_ERR_INVAL;
-	if (state == WORK_DELAYED) {
-		if (xTimerStop(work->delay_timer, portMAX_DELAY) != pdPASS)
-			__builtin_trap();
-		drain_timer_daemon();
-		work_complete(work);
+	if (state == WORK_QUEUED) {
+		(void)xSemaphoreGive(wq->wake_sem);
 		return OVE_OK;
 	}
-	wait_for_completion(work);
-	return state == WORK_QUEUED ? OVE_OK : OVE_ERR_INVAL;
+	if (state == WORK_RUNNING)
+		wait_for_completion(work);
+	return OVE_ERR_INVAL;
 }
 
 bool ove_work_is_pending(ove_work_t work)
 {
-	if (work == NULL) {
-		return false;
-	}
-	int state = __atomic_load_n(&work->state, __ATOMIC_ACQUIRE);
-	return state == WORK_DELAYED || state == WORK_QUEUED;
+	return work && __atomic_load_n(&work->state, __ATOMIC_ACQUIRE) == WORK_QUEUED;
 }

@@ -180,13 +180,11 @@ typedef struct ove_eventgroup ove_eventgroup_storage_t;
 
 struct ove_work {
 	void (*handler)(struct ove_work *);
-	TimerHandle_t delay_timer;
-	StaticTimer_t static_timer;
-	struct ove_workqueue *target_wq;
+	uint64_t deadline;
 	/* Synchronous cancel/deinit acknowledgement. */
 	StaticSemaphore_t static_completion_sem;
 	SemaphoreHandle_t completion_sem;
-	/* 0 idle, 1 delayed, 2 queued, 3 running, 4 cancellation requested. */
+	/* 0 idle, 1 queued (including delayed), 2 running. */
 	int state;
 	struct ove_workqueue *owner;
 };
@@ -194,9 +192,10 @@ struct ove_work {
 struct ove_workqueue {
 	TaskHandle_t task;
 	StaticTask_t static_task;
-	StaticQueue_t static_queue;
-	uint8_t queue_storage[OVE_WQ_QUEUE_DEPTH * sizeof(struct ove_work *)];
-	QueueHandle_t queue;
+	struct ove_work *queue[OVE_WQ_QUEUE_DEPTH];
+	unsigned count;
+	StaticSemaphore_t static_wake_sem;
+	SemaphoreHandle_t wake_sem;
 	StaticSemaphore_t static_done_sem;
 	SemaphoreHandle_t done_sem;
 	volatile int running;
