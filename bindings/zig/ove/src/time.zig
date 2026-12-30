@@ -8,7 +8,7 @@
 //!
 //! `Duration.millis(N)` / `.secs(N)` / `.nanos(N)` produce timeouts that
 //! every bounded-wait API in the binding accepts. `Instant.now()` reads the
-//! monotonic clock; `Instant + Duration` yields a deadline for `*Until`
+//! monotonic clock when available. `Instant.addDuration` yields a deadline for `*Until`
 //! variants. The raw FFI sentinel `WAIT_FOREVER` is also re-exported for
 //! direct C-call use.
 
@@ -16,6 +16,10 @@ const std = @import("std");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
+
+inline fn finiteNs(ns: u64) u64 {
+    return @min(ns, err.wait_forever - 1);
+}
 
 /// Typed duration value, used throughout the binding for bounded waits.
 ///
@@ -34,19 +38,24 @@ pub const Duration = struct {
 
     /// Construct from a raw nanosecond count.
     pub inline fn nanos(n: u64) Duration {
-        return .{ .ns = n };
+        return .{ .ns = finiteNs(n) };
+    }
+
+    /// Keep struct literals finite at the C wait boundary too.
+    pub inline fn timeoutNs(self: Duration) u64 {
+        return finiteNs(self.ns);
     }
     /// Construct from microseconds.
     pub inline fn micros(us: u64) Duration {
-        return .{ .ns = us *| std.time.ns_per_us };
+        return nanos(us *| std.time.ns_per_us);
     }
     /// Construct from milliseconds.
     pub inline fn millis(ms: u64) Duration {
-        return .{ .ns = ms *| std.time.ns_per_ms };
+        return nanos(ms *| std.time.ns_per_ms);
     }
     /// Construct from seconds.
     pub inline fn secs(s: u64) Duration {
-        return .{ .ns = s *| std.time.ns_per_s };
+        return nanos(s *| std.time.ns_per_s);
     }
 
     /// Zero duration — a non-blocking probe.  Prefer the primitive's
@@ -98,55 +107,49 @@ pub inline fn delayUs(microseconds: u32) void {
 //   try mutex.lockFor(.secs(5));
 // Raw u64 nanosecond timeouts are only used at the FFI boundary now.
 
-/// Return the current monotonic time in nanoseconds.
-///
-/// Like `getNs()` but skips the error-mapping branch — the substrate's
-/// `ove_time_get_ns` is infallible on every supported backend.  Use
-/// this when composing raw nanosecond deadlines; the typed deadline
-/// path uses `Instant.now().addDuration(...)` paired with `lockUntil`.
-pub inline fn nowSteadyNs() u64 {
-    var out: u64 = 0;
-    _ = c.ove_time_get_ns(&out);
-    return out;
+/// A disabled clock reports NotSupported. Other read failures report Io.
+pub const ClockError = error{ NotSupported, Io };
+
+/// Read the steady clock for deadline arithmetic, reserving FOREVER.
+/// Use `getNs()` for the unmodified counter and native error mapping.
+pub inline fn nowSteadyNs() ClockError!u64 {
+    const ns = getNs() catch |e| switch (e) {
+        error.NotSupported => return error.NotSupported,
+        else => return error.Io,
+    };
+    return finiteNs(ns);
 }
 
 /// Typed monotonic timestamp for `*Until(deadline)` methods.
-///
-/// Wraps a nanosecond count from the substrate's steady clock.
-/// Construct only via `Instant.now()`, the `.forever` sentinel, or
-/// arithmetic on an existing `Instant` — direct `@as(Instant, u64)`
-/// is rejected at compile time by the `pub fn` boundary.  Prevents
-/// the wrong-epoch / wrong-unit footgun:
-/// `std.time.nanoTimestamp()` (wall clock), `ove.time.getUs()`
-/// (wrong unit), or relative offsets all fail the type check at the
-/// call site.
+/// Construct deadlines from `try Instant.now()` or use `.forever`.
 ///
 /// ```zig
-/// const deadline = ove.time.Instant.now().addDuration(.millis(100));
+/// const deadline = (try ove.Instant.now()).addDuration(.millis(100));
 /// try mtx.lockUntil(deadline);
 /// try mtx.lockUntil(.forever);  // sentinel — block indefinitely
 /// ```
 pub const Instant = struct {
     ns: u64,
 
-    /// Read the substrate's steady clock.  Infallible.
-    pub inline fn now() Instant {
-        return .{ .ns = nowSteadyNs() };
+    /// Read the substrate's steady clock. Requires CONFIG_OVE_TIME.
+    pub inline fn now() ClockError!Instant {
+        return .{ .ns = try nowSteadyNs() };
     }
 
     /// Sentinel "wait indefinitely" — maps to OVE_WAIT_FOREVER.  Pass
     /// to any `*Until` method to block forever via the deadline path.
-    pub const forever: Instant = .{ .ns = std.math.maxInt(u64) };
+    pub const forever: Instant = .{ .ns = err.wait_forever };
 
     /// Offset this instant by `d`.  Saturating add — does not wrap.
     pub inline fn addDuration(self: Instant, d: Duration) Instant {
-        return .{ .ns = self.ns +| d.ns };
+        if (self.ns == forever.ns) return forever;
+        return .{ .ns = finiteNs(self.ns +| d.ns) };
     }
 
     /// Duration between `self` and an earlier `other`.  Saturating
     /// subtract — returns `.zero` if `other` is later than `self`.
     pub inline fn sub(self: Instant, other: Instant) Duration {
-        return .{ .ns = self.ns -| other.ns };
+        return Duration.nanos(self.ns -| other.ns);
     }
 };
 
@@ -154,11 +157,8 @@ pub const Instant = struct {
 /// nanoseconds, preserving the `OVE_WAIT_FOREVER` sentinel.  Returns
 /// 0 when the deadline is in the past.
 ///
-/// Used internally by every binding's `*Until` variant.  The substrate
-/// exposes the same helper as `ove_time_deadline_to_timeout_ns` (a
-/// `static inline` in `<ove/time.h>` that `@cImport` doesn't surface).
-pub inline fn deadlineToTimeoutNs(deadline: Instant) u64 {
-    if (deadline.ns == @import("error.zig").wait_forever) return deadline.ns;
-    const now_ns = nowSteadyNs();
-    return if (deadline.ns > now_ns) deadline.ns - now_ns else 0;
+/// Only finite deadlines require a clock read.
+pub inline fn deadlineToTimeoutNs(deadline: Instant) ClockError!u64 {
+    if (deadline.ns == err.wait_forever) return deadline.ns;
+    return deadline.ns -| try nowSteadyNs();
 }

@@ -205,7 +205,8 @@ try std.fmt.format(w, "value = {d}\n", .{42});
 | `ove.Thread(N).spawn(alloc, cfg, entry, args)` | `ove_thread_init` | Thread with an optional context pointer |
 | `ove.Timer.create(alloc, cfg, cb, args)` | `ove_timer_init` | Periodic / one-shot timer |
 | `Duration` (`.millis`/`.secs`/...) | `uint64_t timeout_ns` | Typed timeouts |
-| `Instant` + `.forever` | `OVE_WAIT_FOREVER` | Typed deadlines |
+| `(try ove.Instant.now()).addDuration(.millis(N))` | Monotonic time plus a duration | [Finite deadline](../../internals/binding-semantics.md#zig-deadlines), requires TIME |
+| `ove.Instant.forever` | `OVE_WAIT_FOREVER` | Indefinite deadline, skips the clock |
 | `.sendFor(item, .millis(N))` | `ove_queue_send(..., timeout_ns)` | Bounded wait |
 | `.recv()` (infallible) | `ove_queue_receive(..., OVE_WAIT_FOREVER)` | Forever wait |
 | `error{ QueueFull, Timeout }` | `int rc` | Narrow per-op error sets |

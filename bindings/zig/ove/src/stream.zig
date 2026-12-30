@@ -10,7 +10,7 @@
 //! Wraps `ove/stream.h`. Unlike `Queue`, streams transport raw bytes (not
 //! typed items) and surface a `trigger` threshold at construction time: a
 //! receiver wakes only after at least `trigger` bytes are available.
-//! Available when `CONFIG_OVE_STREAM` is enabled.
+//! Deadline waits also return `time.ClockError`. Available when `CONFIG_OVE_STREAM` is enabled.
 //!
 //! On NuttX, positive finite waits round up to ticks and saturate at
 //! min(WDOG_MAX_DELAY - 2, INT32_MAX - 1) ticks: 1,073,741,821 with
@@ -35,9 +35,9 @@ const Duration = time_mod.Duration;
 const Instant = time_mod.Instant;
 const WAIT_FOREVER = c.OVE_WAIT_FOREVER;
 
-/// Error set for `Stream.sendFor` / `sendUntil` / `sendFromIsr`.
+/// Error set for `Stream.sendFor` / `sendFromIsr`.
 pub const SendError = error{Timeout};
-/// Error set for `Stream.recvFor` / `recvUntil` / `receiveFromIsr`.
+/// Error set for `Stream.recvFor` / `receiveFromIsr`.
 pub const RecvError = error{Timeout};
 
 inline fn mapTimeoutOnly(comptime ctx: []const u8, rc: c_int) error{Timeout} {
@@ -111,13 +111,13 @@ pub fn Stream(comptime size: usize) type {
 
         pub inline fn sendFor(self: Self, data: []const u8, d: Duration) SendError!usize {
             var sent: usize = 0;
-            const rc = c.ove_stream_send(self.handle, data.ptr, data.len, d.ns, &sent);
+            const rc = c.ove_stream_send(self.handle, data.ptr, data.len, d.timeoutNs(), &sent);
             if (rc < 0) return mapTimeoutOnly("Stream.sendFor", rc);
             return sent;
         }
 
-        pub inline fn sendUntil(self: Self, data: []const u8, deadline: Instant) SendError!usize {
-            const t = time_mod.deadlineToTimeoutNs(deadline);
+        pub inline fn sendUntil(self: Self, data: []const u8, deadline: Instant) (SendError || time_mod.ClockError)!usize {
+            const t = try time_mod.deadlineToTimeoutNs(deadline);
             var sent: usize = 0;
             const rc = c.ove_stream_send(self.handle, data.ptr, data.len, t, &sent);
             if (rc < 0) return mapTimeoutOnly("Stream.sendUntil", rc);
@@ -136,13 +136,13 @@ pub fn Stream(comptime size: usize) type {
 
         pub inline fn recvFor(self: Self, buf: []u8, d: Duration) RecvError!usize {
             var received: usize = 0;
-            const rc = c.ove_stream_receive(self.handle, buf.ptr, buf.len, d.ns, &received);
+            const rc = c.ove_stream_receive(self.handle, buf.ptr, buf.len, d.timeoutNs(), &received);
             if (rc < 0) return mapTimeoutOnly("Stream.recvFor", rc);
             return received;
         }
 
-        pub inline fn recvUntil(self: Self, buf: []u8, deadline: Instant) RecvError!usize {
-            const t = time_mod.deadlineToTimeoutNs(deadline);
+        pub inline fn recvUntil(self: Self, buf: []u8, deadline: Instant) (RecvError || time_mod.ClockError)!usize {
+            const t = try time_mod.deadlineToTimeoutNs(deadline);
             var received: usize = 0;
             const rc = c.ove_stream_receive(self.handle, buf.ptr, buf.len, t, &received);
             if (rc < 0) return mapTimeoutOnly("Stream.recvUntil", rc);

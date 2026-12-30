@@ -62,11 +62,10 @@ const WAIT_FOREVER = c.OVE_WAIT_FOREVER;
 // Per-operation narrow error sets (A3).
 // ---------------------------------------------------------------------------
 
-/// Error set for `Mutex.lock*` / `RecursiveMutex.lock*` / `acquire*`.
+/// Relative lock and guard errors. Deadline waits also return `time.ClockError`.
 pub const LockError = error{Timeout};
 
-/// Error set for `Semaphore.timedWait*` / `Event.timedWait*` /
-/// `CondVar.timedWait*`.
+/// Relative wait errors. Deadline waits also return `time.ClockError`.
 pub const WaitError = error{Timeout};
 
 inline fn panicUnexpected(comptime ctx: []const u8, rc: c_int) noreturn {
@@ -141,13 +140,13 @@ pub const Mutex = struct {
 
     /// Lock with a bounded duration.
     pub inline fn lockFor(self: Mutex, d: Duration) LockError!void {
-        const rc = c.ove_mutex_lock(self.handle, d.ns);
+        const rc = c.ove_mutex_lock(self.handle, d.timeoutNs());
         if (rc < 0) return mapTimeoutOnly("Mutex.lockFor", rc);
     }
 
     /// Lock with an absolute deadline.
-    pub inline fn lockUntil(self: Mutex, deadline: Instant) LockError!void {
-        const t = time_mod.deadlineToTimeoutNs(deadline);
+    pub inline fn lockUntil(self: Mutex, deadline: Instant) (LockError || time_mod.ClockError)!void {
+        const t = try time_mod.deadlineToTimeoutNs(deadline);
         const rc = c.ove_mutex_lock(self.handle, t);
         if (rc < 0) return mapTimeoutOnly("Mutex.lockUntil", rc);
     }
@@ -174,7 +173,7 @@ pub const Mutex = struct {
         return .{ .mutex = self };
     }
 
-    pub fn acquireUntil(self: Mutex, deadline: Instant) LockError!Guard {
+    pub fn acquireUntil(self: Mutex, deadline: Instant) (LockError || time_mod.ClockError)!Guard {
         try self.lockUntil(deadline);
         return .{ .mutex = self };
     }
@@ -223,12 +222,12 @@ pub const RecursiveMutex = struct {
     }
 
     pub inline fn lockFor(self: RecursiveMutex, d: Duration) LockError!void {
-        const rc = c.ove_recursive_mutex_lock(self.handle, d.ns);
+        const rc = c.ove_recursive_mutex_lock(self.handle, d.timeoutNs());
         if (rc < 0) return mapTimeoutOnly("RecursiveMutex.lockFor", rc);
     }
 
-    pub inline fn lockUntil(self: RecursiveMutex, deadline: Instant) LockError!void {
-        const t = time_mod.deadlineToTimeoutNs(deadline);
+    pub inline fn lockUntil(self: RecursiveMutex, deadline: Instant) (LockError || time_mod.ClockError)!void {
+        const t = try time_mod.deadlineToTimeoutNs(deadline);
         const rc = c.ove_recursive_mutex_lock(self.handle, t);
         if (rc < 0) return mapTimeoutOnly("RecursiveMutex.lockUntil", rc);
     }
@@ -254,7 +253,7 @@ pub const RecursiveMutex = struct {
         return .{ .mutex = self };
     }
 
-    pub fn acquireUntil(self: RecursiveMutex, deadline: Instant) LockError!Guard {
+    pub fn acquireUntil(self: RecursiveMutex, deadline: Instant) (LockError || time_mod.ClockError)!Guard {
         try self.lockUntil(deadline);
         return .{ .mutex = self };
     }
@@ -307,12 +306,12 @@ pub const Semaphore = struct {
     }
 
     pub inline fn timedWait(self: Semaphore, d: Duration) WaitError!void {
-        const rc = c.ove_sem_take(self.handle, d.ns);
+        const rc = c.ove_sem_take(self.handle, d.timeoutNs());
         if (rc < 0) return mapTimeoutOnly("Semaphore.timedWait", rc);
     }
 
-    pub inline fn timedWaitUntil(self: Semaphore, deadline: Instant) WaitError!void {
-        const t = time_mod.deadlineToTimeoutNs(deadline);
+    pub inline fn timedWaitUntil(self: Semaphore, deadline: Instant) (WaitError || time_mod.ClockError)!void {
+        const t = try time_mod.deadlineToTimeoutNs(deadline);
         const rc = c.ove_sem_take(self.handle, t);
         if (rc < 0) return mapTimeoutOnly("Semaphore.timedWaitUntil", rc);
     }
@@ -366,12 +365,12 @@ pub const Event = struct {
     }
 
     pub inline fn timedWait(self: Event, d: Duration) WaitError!void {
-        const rc = c.ove_event_wait(self.handle, d.ns);
+        const rc = c.ove_event_wait(self.handle, d.timeoutNs());
         if (rc < 0) return mapTimeoutOnly("Event.timedWait", rc);
     }
 
-    pub inline fn timedWaitUntil(self: Event, deadline: Instant) WaitError!void {
-        const t = time_mod.deadlineToTimeoutNs(deadline);
+    pub inline fn timedWaitUntil(self: Event, deadline: Instant) (WaitError || time_mod.ClockError)!void {
+        const t = try time_mod.deadlineToTimeoutNs(deadline);
         const rc = c.ove_event_wait(self.handle, t);
         if (rc < 0) return mapTimeoutOnly("Event.timedWaitUntil", rc);
     }
@@ -438,12 +437,12 @@ pub const CondVar = struct {
     }
 
     pub inline fn timedWait(self: CondVar, mutex: Mutex, d: Duration) WaitError!void {
-        const rc = c.ove_condvar_wait(self.handle, mutex.handle, d.ns);
+        const rc = c.ove_condvar_wait(self.handle, mutex.handle, d.timeoutNs());
         if (rc < 0) return mapTimeoutOnly("CondVar.timedWait", rc);
     }
 
-    pub inline fn timedWaitUntil(self: CondVar, mutex: Mutex, deadline: Instant) WaitError!void {
-        const t = time_mod.deadlineToTimeoutNs(deadline);
+    pub inline fn timedWaitUntil(self: CondVar, mutex: Mutex, deadline: Instant) (WaitError || time_mod.ClockError)!void {
+        const t = try time_mod.deadlineToTimeoutNs(deadline);
         const rc = c.ove_condvar_wait(self.handle, mutex.handle, t);
         if (rc < 0) return mapTimeoutOnly("CondVar.timedWaitUntil", rc);
     }
@@ -455,10 +454,12 @@ pub const CondVar = struct {
         deadline: Instant,
         comptime pred: anytype,
         args: anytype,
-    ) WaitError!void {
+    ) (WaitError || time_mod.ClockError)!void {
         while (@call(.auto, pred, args)) {
-            if (Instant.now().ns >= deadline.ns) return error.Timeout;
-            try self.timedWaitUntil(mutex, deadline);
+            const t = try time_mod.deadlineToTimeoutNs(deadline);
+            if (t == 0) return error.Timeout;
+            const rc = c.ove_condvar_wait(self.handle, mutex.handle, t);
+            if (rc < 0) return mapTimeoutOnly("CondVar.waitWhileUntil", rc);
         }
     }
 

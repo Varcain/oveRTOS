@@ -10,8 +10,8 @@
 //! so `T` must be trivially-copyable. Forever-blocking forms (`send`, `recv`)
 //! return `void` / `T`; bounded forms (`sendFor`, `recvFor`, `sendUntil`,
 //! `recvUntil`) take a typed `Duration`/`Instant` and surface a narrow error
-//! set (`SendError`, `RecvError`). Available when `CONFIG_OVE_QUEUE` is
-//! enabled.
+//! set (`SendError`, `RecvError`) plus `time.ClockError` for deadlines.
+//! Available when `CONFIG_OVE_QUEUE` is enabled.
 //!
 //! On NuttX, positive finite waits round up to ticks and saturate at
 //! min(WDOG_MAX_DELAY - 2, INT32_MAX - 1) ticks: 1,073,741,821 with
@@ -37,12 +37,12 @@ const Instant = time_mod.Instant;
 const WAIT_FOREVER = c.OVE_WAIT_FOREVER;
 
 // Per-operation narrow error sets.
-/// Error set returned by `Queue.sendFor` / `sendUntil` / `sendFromIsr`.
+/// Error set returned by `Queue.sendFor` / `sendFromIsr`.
 /// Bounded waits surface both substrate codes; ISR sends never see
 /// `Timeout` in practice but the set is unified for ergonomic
 /// `try`/`catch` composition.
 pub const SendError = error{ QueueFull, Timeout };
-/// Error set returned by `Queue.recvFor` / `recvUntil` / `receiveFromIsr`.
+/// Error set returned by `Queue.recvFor` / `receiveFromIsr`.
 /// Bounded waits surface both substrate codes; ISR receives never see
 /// `Timeout` in practice but the set is unified for ergonomic
 /// `try`/`catch` composition.
@@ -169,12 +169,12 @@ pub fn Queue(comptime T: type, comptime N: comptime_int) type {
         }
 
         pub inline fn sendFor(self: Self, item: *const T, d: Duration) SendError!void {
-            const rc = c.ove_queue_send(self.handle, @ptrCast(item), d.ns);
+            const rc = c.ove_queue_send(self.handle, @ptrCast(item), d.timeoutNs());
             if (rc < 0) return mapSendError("Queue.sendFor", rc);
         }
 
-        pub inline fn sendUntil(self: Self, item: *const T, deadline: Instant) SendError!void {
-            const t = time_mod.deadlineToTimeoutNs(deadline);
+        pub inline fn sendUntil(self: Self, item: *const T, deadline: Instant) (SendError || time_mod.ClockError)!void {
+            const t = try time_mod.deadlineToTimeoutNs(deadline);
             const rc = c.ove_queue_send(self.handle, @ptrCast(item), t);
             if (rc < 0) return mapSendError("Queue.sendUntil", rc);
         }
@@ -200,13 +200,13 @@ pub fn Queue(comptime T: type, comptime N: comptime_int) type {
 
         pub inline fn recvFor(self: Self, d: Duration) RecvError!T {
             var val: T = undefined;
-            const rc = c.ove_queue_receive(self.handle, @ptrCast(&val), d.ns);
+            const rc = c.ove_queue_receive(self.handle, @ptrCast(&val), d.timeoutNs());
             if (rc < 0) return mapRecvError("Queue.recvFor", rc);
             return val;
         }
 
-        pub inline fn recvUntil(self: Self, deadline: Instant) RecvError!T {
-            const t = time_mod.deadlineToTimeoutNs(deadline);
+        pub inline fn recvUntil(self: Self, deadline: Instant) (RecvError || time_mod.ClockError)!T {
+            const t = try time_mod.deadlineToTimeoutNs(deadline);
             var val: T = undefined;
             const rc = c.ove_queue_receive(self.handle, @ptrCast(&val), t);
             if (rc < 0) return mapRecvError("Queue.recvUntil", rc);

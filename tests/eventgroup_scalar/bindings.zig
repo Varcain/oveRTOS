@@ -15,7 +15,7 @@ pub fn main() !void {
     try std.testing.expectEqual(@as(u32, 0), group.clearBits(0));
     try std.testing.expectError(error.InvalidParam, group.waitBitsFor(0, 0, ove.Duration.nanos(0)));
     try std.testing.expectError(error.InvalidParam, group.waitBitsFor(1, 4, ove.Duration.nanos(0)));
-    const deadline = ove.Instant.now();
+    const deadline = try ove.Instant.now();
     const before = eventgroup_test_clocks();
     try std.testing.expectError(error.InvalidParam, group.waitBitsUntil(0, 0, deadline));
     try std.testing.expectEqual(before, eventgroup_test_clocks());

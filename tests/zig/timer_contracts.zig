@@ -173,7 +173,73 @@ fn checkClosedOps(t: ove.Timer) !void {
     try expect(t.period().ns == 0 and op_calls == before);
 }
 
+var clock_ns: ?u64 = null;
+var reads: usize = 0;
+var waits: usize = 0;
+var budget: u64 = 0;
+
+export fn ove_time_get_ns(out: [*c]u64) callconv(.c) c_int {
+    reads += 1;
+    out.* = clock_ns orelse return c.OVE_ERR_NOT_SUPPORTED;
+    return 0;
+}
+
+export fn ove_mutex_lock(_: c.ove_mutex_t, ns: u64) callconv(.c) c_int {
+    waits += 1;
+    budget = ns;
+    return 0;
+}
+
+export fn ove_condvar_wait(_: c.ove_condvar_t, m: c.ove_mutex_t, ns: u64) callconv(.c) c_int {
+    return ove_mutex_lock(m, ns);
+}
+
+export fn ove_eventgroup_valid_mask() callconv(.c) u32 {
+    return 0xff;
+}
+
+export fn ove_eventgroup_wait_bits(_: c.ove_eventgroup_t, _: u32, _: u32, _: u64, _: [*c]u32) callconv(.c) c_int {
+    unreachable;
+}
+
+fn pending(limit: usize) bool {
+    return waits < limit;
+}
+
+fn checkDeadlines() !void {
+    const m: ove.Mutex = .{ .allocator = undefined, .handle = null, .storage = null };
+    const cv: ove.CondVar = .{ .allocator = undefined, .handle = null, .storage = null };
+    const eg: ove.EventGroup = .{ .allocator = undefined, .handle = null, .storage = null };
+    const end: ove.Instant = .{ .ns = 15 };
+    try expectErrorIs(eg.waitBitsUntil(0, 0, end), error.InvalidParam);
+    try cv.waitWhileUntil(m, end, pending, .{0});
+    try cv.waitWhileUntil(m, .forever, pending, .{1});
+    try expect(reads == 0 and waits == 1 and budget == ove.wait_forever);
+    try m.lockFor(.{ .ns = ove.wait_forever });
+    try expect(reads == 0 and waits == 2 and budget == ove.wait_forever - 1);
+    try expectErrorIs(ove.Instant.now(), error.NotSupported);
+    try expectErrorIs(eg.waitBitsUntil(1, 0, end), error.NotSupported);
+    try expectErrorIs(m.acquireUntil(end), error.NotSupported);
+    try expectErrorIs(cv.timedWaitUntil(m, end), error.NotSupported);
+    try expectErrorIs(cv.waitWhileUntil(m, end, pending, .{3}), error.NotSupported);
+    try expect(waits == 2);
+
+    reads = 0;
+    clock_ns = 10;
+    try cv.waitWhileUntil(m, end, pending, .{4});
+    try expect(reads == 2 and waits == 4 and budget == 5);
+    clock_ns = 15;
+    try expectErrorIs(cv.waitWhileUntil(m, end, pending, .{5}), error.Timeout);
+    try expect(reads == 3 and waits == 4);
+    clock_ns = ove.wait_forever;
+    try expect(try ove.time.getNs() == ove.wait_forever);
+    try expect((try ove.Instant.now()).ns == ove.wait_forever - 1);
+    try m.lockUntil(end);
+    try expect(budget == 0);
+}
+
 pub fn main() !void {
+    try checkDeadlines();
     resetFake();
     var buf: [4096]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);

@@ -122,6 +122,29 @@ waits and condition-variable mutex reacquisition can extend elapsed time.
   `min(WDOG_MAX_DELAY - 2, INT32_MAX - 1)` ticks.
 - Other engines use their own DNS timeout policies.
 
+### Zig deadlines
+
+Use `try` when reading the steady clock or converting an absolute deadline.
+
+```zig
+const deadline = (try ove.Instant.now()).addDuration(.millis(50));
+try mutex.lockUntil(deadline);
+defer mutex.unlock();
+```
+
+`ove.Instant.now()`, `ove.time.nowSteadyNs()`, `ove.time.deadlineToTimeoutNs()`
+and all `*Until` methods can return `ove.time.ClockError`. A disabled
+`CONFIG_OVE_TIME` gives `error.NotSupported`. Other read failures give
+`error.Io`. Relative waits and `.forever` skip the clock. Relative and ISR
+operations retain their existing error sets.
+
+Durations and finite deadline arithmetic saturate at `ove.wait_forever - 1`
+nanoseconds. Relative waits also clamp raw duration literals. Only
+`ove.Instant.forever` encodes an indefinite deadline, and adding a duration
+to it preserves that value. Expired deadlines probe with a zero timeout.
+`CondVar.waitWhileUntil` checks the predicate first and returns
+`error.Timeout` without waiting if the predicate remains true at expiry.
+
 ---
 
 ## Strings passed to C
@@ -449,7 +472,7 @@ returns `Error::BadHandle` even for an empty span.
 | Wraps the guarded data? | no (bare lock) | **yes** — `Mutex<T>` over `UnsafeCell<T>` | no (bare lock) |
 | Blocking lock | `lock()` (abort on fail) | `with_lock(f) -> Result<R>` | `lock()` (panic on fail) |
 | Non-blocking try | `try_lock() -> bool` | `try_with_lock(f) -> Result<R>` | `tryLock() -> bool` |
-| Bounded-wait try | `try_lock_for/until() -> Result<void>` | `try_with_lock_for/until(..., f) -> Result<R>` | `lockFor/lockUntil() -> LockError!void` |
+| Bounded-wait try | `try_lock_for/until() -> Result<void>` | `try_with_lock_for/until(..., f) -> Result<R>` | `lockFor() -> LockError!void`, `lockUntil()` adds [clock errors](#zig-deadlines) |
 | Scoped access | `LockGuard` / `std::lock_guard<ove::Mutex>` | nonowning `MutexAccess` inside callback | `Guard` (from `acquire()`) |
 | Native release | guard destructor | private binding lease at callback end | explicit `guard.release()` / `defer` |
 | Recursive variant | `RecursiveMutex` | `RecursiveMutex` | `RecursiveMutex` |
@@ -549,7 +572,8 @@ Keep callbacks short and nonblocking; the
   valid. Task clear returns the full prior value.
 - NuttX snapshots share writer exclusion. Zephyr clear shares the native event
   lock through a private syscall that keeps granted user-mode callers working.
-- Zig timed waits return InvalidParam alongside Timeout; its forever wait
+- Zig timed waits return InvalidParam alongside Timeout. Deadline waits
+  also propagate [clock errors](#zig-deadlines). The forever wait
   requires valid inputs and panics on an unexpected error.
 - FreeRTOS deferred commands use stable internal tokens. Teardown cancels queued
   work before native deletion and releases the backing at once; external

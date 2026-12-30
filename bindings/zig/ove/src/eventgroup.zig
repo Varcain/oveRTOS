@@ -7,8 +7,8 @@
 //! Event group — bitmask-based wakeups with `wait`/`waitFor`/`waitUntil`
 //! and an ISR-safe `setBitsFromIsr` producer.
 //!
-//! Wraps `ove/eventgroup.h`. Per-op narrow error sets surface only the
-//! Timeout/InvalidParam cases; bounded waits accept a typed
+//! Wraps `ove/eventgroup.h`. Deadline waits add `time.ClockError` to
+//! Timeout and InvalidParam. Bounded waits accept a typed
 //! `Duration` or `Instant`. Available when `CONFIG_OVE_EVENTGROUP` is
 //! enabled.
 //!
@@ -137,15 +137,15 @@ pub const EventGroup = struct {
 
     pub inline fn waitBitsFor(self: EventGroup, bits: EventBits, flags: u32, d: Duration) WaitError!EventBits {
         var result: EventBits = 0;
-        const rc = c.ove_eventgroup_wait_bits(self.handle, bits, flags, d.ns, &result);
+        const rc = c.ove_eventgroup_wait_bits(self.handle, bits, flags, d.timeoutNs(), &result);
         if (rc < 0) return mapWaitError("EventGroup.waitBitsFor", rc);
         return result;
     }
 
-    pub inline fn waitBitsUntil(self: EventGroup, bits: EventBits, flags: u32, deadline: Instant) WaitError!EventBits {
+    pub inline fn waitBitsUntil(self: EventGroup, bits: EventBits, flags: u32, deadline: Instant) (WaitError || time_mod.ClockError)!EventBits {
         if (bits == 0 or (bits & ~validMask()) != 0 or (flags & ~(WAIT_ALL | CLEAR_ON_EXIT)) != 0)
             return error.InvalidParam;
-        const t = time_mod.deadlineToTimeoutNs(deadline);
+        const t = try time_mod.deadlineToTimeoutNs(deadline);
         var result: EventBits = 0;
         const rc = c.ove_eventgroup_wait_bits(self.handle, bits, flags, t, &result);
         if (rc < 0) return mapWaitError("EventGroup.waitBitsUntil", rc);

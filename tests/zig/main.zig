@@ -1370,8 +1370,47 @@ fn testEventGroupRaiiDrop() !void {
 }
 
 // ---------------------------------------------------------------------------
-// Time tests (4)
+// Time tests (6)
 // ---------------------------------------------------------------------------
+
+fn testTimeFiniteBounds() !void {
+    const max = ove.wait_forever;
+    const last: ove.Instant = .{ .ns = max - 1 };
+    const start: ove.Instant = .{ .ns = 0 };
+    for ([_]ove.Duration{ .nanos(max), .micros(max), .millis(max), .secs(max), ove.Instant.forever.sub(start) }) |d| {
+        try expectEqual(u64, last.ns, d.ns);
+    }
+    try expectEqual(u64, last.ns, last.addDuration(.nanos(1)).ns);
+    try expectEqual(u64, last.ns, start.addDuration(.{ .ns = max }).ns);
+    try expectEqual(u64, max, ove.Instant.forever.addDuration(.secs(1)).ns);
+    try expectEqual(u64, 0, start.sub(last).ns);
+}
+
+fn testTimeExpiredProbes() !void {
+    const expired = try ove.Instant.now();
+    var rm = try ove.RecursiveMutex.create(test_allocator);
+    defer rm.deinit();
+    const guard = try rm.acquireUntil(expired);
+    defer guard.release();
+    var sem = try ove.Semaphore.create(test_allocator, 1, 1);
+    defer sem.deinit();
+    try sem.timedWaitUntil(expired);
+    var event = try ove.Event.create(test_allocator);
+    defer event.deinit();
+    event.signal();
+    try event.timedWaitUntil(expired);
+    var queue = try Q5.create(test_allocator);
+    defer queue.deinit();
+    const value: i32 = 42;
+    try queue.sendUntil(&value, expired);
+    try expectEqual(i32, value, try queue.recvUntil(expired));
+    var stream = try ove.Stream(16).create(test_allocator, 1);
+    defer stream.deinit();
+    var buf: [1]u8 = undefined;
+    try expectEqual(usize, 1, try stream.sendUntil("z", expired));
+    try expectEqual(usize, 1, try stream.recvUntil(&buf, expired));
+    try expectEqual(u8, 'z', buf[0]);
+}
 
 fn testTimeGetUsReturnsOk() !void {
     const us = try ove.time.getUs();
@@ -2460,6 +2499,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     runSuite("Time", &.{
+        .{ .name = "finite_bounds", .func = testTimeFiniteBounds },
+        .{ .name = "expired_probes", .func = testTimeExpiredProbes },
         .{ .name = "get_us_returns_ok", .func = testTimeGetUsReturnsOk },
         .{ .name = "get_us_monotonic", .func = testTimeGetUsMonotonic },
         .{ .name = "delay_ms", .func = testTimeDelayMs },
