@@ -21,9 +21,9 @@ _Static_assert(OVE_GPIO_PORT_COUNT *OVE_GPIO_PINS_PER_PORT <= 0xffffU,
 	       "GPIO line must fit in the dispatch word");
 
 struct gpio_irq_entry {
-	unsigned int line;
 	ove_gpio_irq_cb callback;
 	void *user_data;
+	unsigned int line;
 	atomic_uint dispatch;
 };
 
