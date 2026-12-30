@@ -41,7 +41,7 @@
  *   - @ref Mutex::lock calls @c OVE_STATIC_INIT_ASSERT on failure and
  *     aborts if the hook returns, even in release builds.  The same
  *     applies to direct construction of queues, streams, threads,
- *     network interfaces, sockets, listeners and SPI and I2C controllers.
+ *     network interfaces, sockets, listeners and SPI, I2C and UART controllers.
  *     For checked startup in place, construct these owners with
  *     @c ove::defer_init.
  *
@@ -88,6 +88,7 @@
 #include <ove/gpio.hpp>
 #include <ove/spi.hpp>
 #include <ove/i2c.hpp>
+#include <ove/uart.hpp>
 #include <ove/led.hpp>
 #include <ove/bsp.hpp>
 #include <ove/audio.hpp>

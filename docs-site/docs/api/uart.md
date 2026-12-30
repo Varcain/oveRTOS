@@ -76,4 +76,40 @@ if (ove_uart_read(uart, buf, sizeof(buf), 1000, &n) == OVE_OK) {
 ove_uart_destroy(uart);
 ```
 
+## C++ ownership
+
+Include `<ove/uart.hpp>` or `<ove/ove.hpp>`. In both allocation modes,
+`ove::Uart<N>` uses `N` bytes for RX and ignores `cfg.rx_buf_size`.
+Choose a positive capacity and omit that field. Use `ove::defer_init`
+when the application can recover from a failed open.
+
+```cpp
+ove_uart_cfg cfg{};
+cfg.instance = OVE_UART_DATA;
+cfg.baudrate = 115200;
+cfg.data_bits = 8;
+ove::Uart<256> port{ove::defer_init};
+if (!port.open(cfg))
+    return;
+
+std::byte buffer[32];
+auto received = port.read(buffer, std::chrono::milliseconds{100});
+if (!received || !*received)
+    return;
+auto sent = port.write(std::span{buffer}.first(*received));
+if (!sent || *sent != *received)
+    return;
+```
+
+An empty owner can retry after failure. Opening a live owner returns
+`ove::Error::Busy` and leaves the port unchanged. Direct construction
+with `ove::Uart<256> port{cfg}` calls `OVE_STATIC_INIT_ASSERT` on failure
+and aborts if the hook returns, even in release builds.
+
+The pointer and length overloads remain available. Check the returned byte
+count for short transfers. A reader and a writer can share the owner.
+Coordinate opening, moving and destruction with all users, including
+borrowers of `handle()`. Only heap owners can move. On NuttX, destruction
+and move assignment that closes a port must run in its opening task group.
+
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).
