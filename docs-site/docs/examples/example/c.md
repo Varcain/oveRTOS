@@ -79,36 +79,55 @@ static void consumer_thread(void *arg)
 }
 ```
 
-The consumer blocks indefinitely on `ove_queue_receive`. The mutex protects `last_value` from the UI timer callback.
+The consumer blocks indefinitely on `ove_queue_receive`. The mutex protects `last_value` while the consumer stores a new count.
 
-## LVGL UI timer callback
+## UI refresh
+
+The periodic timer requests a refresh every 200 ms. Its callback must never block.
 
 ```c
+#include <stdatomic.h>
+#include <stdbool.h>
+
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "UI timer requires a lock-free flag");
+static atomic_bool ui_pending;
+
 static void ui_timer_cb(ove_timer_t timer, void *user_data)
 {
-    ove_mutex_lock(value_mutex, OVE_WAIT_FOREVER);
-    uint32_t val = last_value;
-    ove_mutex_unlock(value_mutex);
-
-    ove_lvgl_lock();
-    snprintf(buf, sizeof(buf), "Count: %u", (unsigned int)val);
-    lv_label_set_text(count_label, buf);
-    lv_bar_set_value(bar, (int32_t)(val % 101), LV_ANIM_ON);
-    ove_lvgl_unlock();
+    (void)timer;
+    (void)user_data;
+    atomic_store_explicit(&ui_pending, true, memory_order_relaxed);
 }
 ```
 
-`ove_lvgl_lock()` / `ove_lvgl_unlock()` serialise LVGL widget access with the graphics thread.
+Once per frame the graphics thread calls
+`atomic_exchange_explicit(&ui_pending, false, memory_order_relaxed)`.
+Multiple requests before the exchange produce one update. A request arriving
+after the exchange remains pending for the next frame.
+
+Relaxed ordering suffices because the flag carries only a refresh request.
+The graphics thread copies `last_value` under `value_mutex`, releases the
+mutex and takes the LVGL lock. It advances the tick,
+updates the label and bar if requested, and runs the handler every frame.
+
+Heap mode formats the count in a local buffer before taking the LVGL lock.
+In zero-heap mode LVGL borrows the static `count_buf` through
+`lv_label_set_text_static()`, so graphics rewrites it under the LVGL lock.
 
 ## Entry point
 
 After creating the queue and mutex, the heap example calls `ove_lvgl_init()`.
 If initialization fails, it destroys the mutex and queue and returns.
 On success it builds the UI under the LVGL lock, releases the lock and
-creates the inactive UI timer. It then launches graphics, the producer
-and the consumer.
+creates the graphics, producer and consumer threads in that order. It then
+creates the UI timer.
 
 Both modes start the timer after creating the workers and call `ove_run()`.
+
+If checked timer destruction fails during heap cleanup, the timer can still
+set the static flag. Once the workers have stopped, the app can safely
+destroy the value mutex and queue. Zero-heap workers run indefinitely, so
+the static objects stay live even if `ove_run()` returns.
 
 ## Key APIs demonstrated
 

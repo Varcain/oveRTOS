@@ -1,18 +1,18 @@
 # Basic Example (Producer-Consumer)
 
-The basic example demonstrates oveRTOS core APIs using a producer-consumer pattern with optional LVGL display output. It runs identically across all supported backends and in both heap and zero-heap modes.
+The basic example demonstrates oveRTOS core APIs using a producer-consumer pattern with optional LVGL display output.
 
 ## What it does
 
-Three concurrent threads communicate through a shared queue and mutex:
+Both C examples use three threads and a periodic timer.
 
 ```mermaid
 graph LR
     P[Producer Thread] -->|queue_send| Q[(Queue 8 slots)]
     Q -->|queue_receive| C[Consumer Thread]
     C -->|mutex| S[Shared State]
-    T[UI Timer 200ms] -->|mutex| S
-    T -->|lvgl_lock| G[Graphics Thread]
+    T[UI Timer 200ms] -->|atomic flag| G[Graphics Thread]
+    S -->|mutex| G
     G -->|30 fps| D[LVGL Display]
 ```
 
@@ -20,7 +20,7 @@ graph LR
 2. **Consumer** — blocks on the queue, stores latest value behind a mutex
 3. **Graphics** (optional) — drives LVGL display at ~30 fps with title, counter label, and progress bar
 
-A periodic software timer fires every 200 ms to read the shared counter and update the LVGL widgets.
+Every 200 ms the timer requests a refresh. The graphics thread combines pending requests into one update, reads the latest counter under the mutex and releases it before taking the LVGL lock.
 
 ## Language implementations
 

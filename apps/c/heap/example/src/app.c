@@ -26,6 +26,8 @@
 
 #include "ove/ove.h"
 #include "ove/lvgl.h"
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -37,6 +39,10 @@
 /* --- Shared state --- */
 
 static uint32_t last_value;
+
+/* The flag carries no data. The mutex protects last_value. */
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "UI timer requires a lock-free flag");
+static atomic_bool ui_pending;
 
 static lv_obj_t *title_label;
 static lv_obj_t *count_label;
@@ -109,20 +115,18 @@ static void ui_timer_cb(ove_timer_t timer, void *user_data)
 {
 	(void)timer;
 	(void)user_data;
-	char buf[32];
-	uint32_t val;
+	atomic_store_explicit(&ui_pending, true, memory_order_relaxed);
+}
 
+static bool take_ui_update(uint32_t *val)
+{
+	if (!atomic_exchange_explicit(&ui_pending, false, memory_order_relaxed))
+		return false;
 	if (ove_mutex_lock(value_mutex, OVE_WAIT_FOREVER) != OVE_OK)
-		return;
-	val = last_value;
+		return false;
+	*val = last_value;
 	ove_mutex_unlock(value_mutex);
-
-	ove_trace_mark(4);
-	ove_lvgl_lock();
-	snprintf(buf, sizeof(buf), "Count: %u", (unsigned int)val);
-	lv_label_set_text(count_label, buf);
-	lv_bar_set_value(bar, (int32_t)(val % 101), LV_ANIM_ON);
-	ove_lvgl_unlock();
+	return true;
 }
 
 static void graphics_thread(void *arg)
@@ -136,6 +140,12 @@ static void graphics_thread(void *arg)
 	while (!ove_thread_should_stop(self)) {
 		uint64_t now_us = 0;
 		uint32_t elapsed_ms;
+		uint32_t val = 0;
+		bool update = take_ui_update(&val);
+		char buf[32];
+
+		if (update)
+			snprintf(buf, sizeof(buf), "Count: %u", (unsigned int)val);
 
 		ove_time_get_us(&now_us);
 		elapsed_ms = (uint32_t)((now_us - last_us) / 1000);
@@ -144,6 +154,11 @@ static void graphics_thread(void *arg)
 		ove_trace_zone_begin(3);
 		ove_lvgl_lock();
 		ove_lvgl_tick(elapsed_ms);
+		if (update) {
+			ove_trace_mark(4);
+			lv_label_set_text(count_label, buf);
+			lv_bar_set_value(bar, (int32_t)(val % 101), LV_ANIM_ON);
+		}
 		ove_lvgl_handler();
 		ove_lvgl_unlock();
 		ove_trace_zone_end(3);
@@ -209,7 +224,6 @@ static void stop_consumer(void)
 void ove_main(void)
 {
 	int ret;
-	int timer_cleanup_rc = OVE_OK;
 
 	OVE_LOG_INF("C example (heap mode): init");
 
@@ -283,11 +297,9 @@ void ove_main(void)
 	OVE_LOG_INF("C example (heap mode): shutdown");
 
 cleanup_timer:
-	timer_cleanup_rc = ove_timer_destroy_checked(ui_timer);
-	if (timer_cleanup_rc != OVE_OK) {
-		/* The callback may still use the value mutex and UI. */
-		OVE_LOG_ERR("Retaining UI timer and callback state: %d", timer_cleanup_rc);
-	}
+	ret = ove_timer_destroy_checked(ui_timer);
+	if (ret != OVE_OK)
+		OVE_LOG_ERR("Retaining UI timer: %d", ret);
 cleanup_consumer:
 	stop_consumer();
 cleanup_producer:
@@ -295,8 +307,7 @@ cleanup_producer:
 cleanup_graphics:
 	stop_thread(graphics_thread_handle);
 cleanup_mutex:
-	if (timer_cleanup_rc == OVE_OK)
-		ove_mutex_destroy(value_mutex);
+	ove_mutex_destroy(value_mutex);
 cleanup_queue:
 	ove_queue_destroy(counter_queue);
 }

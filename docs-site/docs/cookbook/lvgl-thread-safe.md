@@ -1,6 +1,8 @@
 # Show a value on LVGL with thread-safe locking
 
-**Pattern** — a worker thread produces values (sensor reading, network response, model output); a UI timer updates an LVGL widget with the latest value. LVGL is not internally locked, so all widget access goes through `ove_lvgl_lock()` / `ove_lvgl_unlock()`.
+A worker thread produces values. A periodic timer requests a refresh by setting
+a lock-free flag. The graphics thread reads the latest value and updates the
+widgets. Timer callbacks must never wait for a mutex or enter LVGL.
 
 **What to enable** (in your `app.yaml`'s `defconfig:` list):
 
@@ -16,12 +18,13 @@ defconfig:
 
 ## Why two locks?
 
-The pattern uses **two** mutexes and that surprises people:
+The producer and graphics thread share `latest_value` through `value_mutex`.
+The graphics thread copies the value and releases that mutex before taking
+the LVGL lock for widget updates and the handler.
 
-1. **App-side mutex** (`value_mutex`) protects the shared variable between producer and UI timer.
-2. **LVGL-side lock** (`ove_lvgl_lock()`) serialises every LVGL call against the LVGL graphics task that runs `lv_timer_handler()`.
-
-Keep the app-side critical section short: copy the value out, drop the mutex, *then* acquire the LVGL lock and update the widget. Holding both at once invites priority inversion and ugly tearing.
+The flag carries only a request, so relaxed atomic operations suffice.
+One exchange per frame combines pending requests and leaves any later
+request for the next frame.
 
 ## Code
 
@@ -29,6 +32,8 @@ Keep the app-side critical section short: copy the value out, drop the mutex, *t
 #include "ove/ove.h"
 #include "ove/log.h"
 #include "ove/lvgl.h"
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 static ove_mutex_t  value_mutex;
@@ -37,6 +42,9 @@ static ove_thread_t producer;
 static ove_thread_t graphics;
 
 static uint32_t latest_value;     /* shared, protected by value_mutex */
+
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "UI timer requires a lock-free flag");
+static atomic_bool ui_pending;
 
 static lv_obj_t *value_label;
 static lv_obj_t *value_bar;
@@ -56,6 +64,24 @@ static void producer_fn(void *arg)
     }
 }
 
+static void ui_tick(ove_timer_t t, void *arg)
+{
+    (void)t;
+    (void)arg;
+    atomic_store_explicit(&ui_pending, true, memory_order_relaxed);
+}
+
+static bool take_ui_update(uint32_t *v)
+{
+    if (!atomic_exchange_explicit(&ui_pending, false, memory_order_relaxed))
+        return false;
+    if (ove_mutex_lock(value_mutex, OVE_WAIT_FOREVER) != OVE_OK)
+        return false;
+    *v = latest_value;
+    ove_mutex_unlock(value_mutex);
+    return true;
+}
+
 /* --- Graphics thread: the only caller of the LVGL handler. --- */
 static void graphics_fn(void *arg)
 {
@@ -64,33 +90,25 @@ static void graphics_fn(void *arg)
     ove_time_get_us(&last_us);
     while (1) {
         uint64_t now_us = 0;
+        uint32_t v = 0;
+        bool update = take_ui_update(&v);
+        char buf[32];
+
+        if (update)
+            snprintf(buf, sizeof(buf), "Count: %u", (unsigned)v);
+
         ove_time_get_us(&now_us);
         ove_lvgl_lock();
         ove_lvgl_tick((uint32_t)((now_us - last_us) / 1000));
+        if (update) {
+            lv_label_set_text(value_label, buf);
+            lv_bar_set_value(value_bar, (int32_t)(v % 101), LV_ANIM_ON);
+        }
         ove_lvgl_handler();
         ove_lvgl_unlock();
         last_us = now_us;
         ove_thread_sleep_ms(33);
     }
-}
-
-/* --- UI timer: snapshot value, then update LVGL widgets. --- */
-static void ui_tick(ove_timer_t t, void *arg)
-{
-    (void)t; (void)arg;
-
-    uint32_t v;
-    if (ove_mutex_lock(value_mutex, OVE_WAIT_FOREVER) != OVE_OK)
-        return;
-    v = latest_value;
-    ove_mutex_unlock(value_mutex);     /* drop app-side lock FIRST */
-
-    ove_lvgl_lock();
-    char buf[32];
-    snprintf(buf, sizeof(buf), "Count: %u", (unsigned)v);
-    lv_label_set_text(value_label, buf);
-    lv_bar_set_value(value_bar, (int32_t)(v % 101), LV_ANIM_ON);
-    ove_lvgl_unlock();
 }
 
 static void build_ui(void)
@@ -154,18 +172,16 @@ If your update touches many widgets, take one lock around the whole batch rather
 
 ## Binding flavors
 
-The same pattern in the C++/Rust/Zig bindings uses RAII:
+The bindings provide guards for the LVGL lock.
 
-**C++**: `ove::LvglGuard guard;`
-
-**Rust**: `let _g = ove::lvgl::lock();`
-
-**Zig**: `var g = ove.lvgl.lock(); defer g.deinit();`
+- **C++** `ove::lvgl::LvglGuard guard;`
+- **Rust** `let _g = ove::lvgl::lock();`
+- **Zig** `const g = ove.lvgl.lock(); defer g.deinit();`
 
 All three release on scope exit.
 
 ## Where else in the tree
 
 - [API: Synchronization](../api/sync.md) — mutex, semaphore, condvar semantics.
-- [`apps/c/heap/example/src/app.c`](https://github.com/Varcain/oveRTOS/tree/main/apps/c/heap/example/src/app.c) — same double-lock pattern in the canonical example.
+- [`apps/c/heap/example/src/app.c`](https://github.com/Varcain/oveRTOS/tree/main/apps/c/heap/example/src/app.c) — timer requests and graphics updates in the C heap example.
 - [`apps/cpp/heap/lvgl_gallery/`](https://github.com/Varcain/oveRTOS/tree/main/apps/cpp/heap/lvgl_gallery) — comprehensive LVGL widget showcase.

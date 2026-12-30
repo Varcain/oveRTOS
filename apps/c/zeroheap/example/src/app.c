@@ -35,11 +35,17 @@
 
 #include "ove/ove.h"
 #include "ove/lvgl.h"
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 /* --- Shared state --- */
 
 static uint32_t last_value;
+
+/* The flag carries no data. The mutex protects last_value. */
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "UI timer requires a lock-free flag");
+static atomic_bool ui_pending;
 
 static lv_obj_t *title_label;
 static lv_obj_t *count_label;
@@ -126,21 +132,18 @@ static void ui_timer_cb(ove_timer_t timer, void *user_data)
 {
 	(void)timer;
 	(void)user_data;
-	uint32_t val;
+	atomic_store_explicit(&ui_pending, true, memory_order_relaxed);
+}
 
+static bool take_ui_update(uint32_t *val)
+{
+	if (!atomic_exchange_explicit(&ui_pending, false, memory_order_relaxed))
+		return false;
 	if (ove_mutex_lock(value_mutex, OVE_WAIT_FOREVER) != OVE_OK)
-		return;
-	val = last_value;
+		return false;
+	*val = last_value;
 	ove_mutex_unlock(value_mutex);
-
-	ove_lvgl_lock();
-	/* Refresh the static buffer in place.  lv_label_set_text_static()
-	 * stored its address once at create_ui() time; calling it again
-	 * with the same pointer just triggers a redraw — no allocation. */
-	snprintf(count_buf, sizeof(count_buf), "Count: %u", (unsigned int)val);
-	lv_label_set_text_static(count_label, count_buf);
-	lv_bar_set_value(bar, (int32_t)(val % 101), LV_ANIM_ON);
-	ove_lvgl_unlock();
+	return true;
 }
 
 static void graphics_thread(void *arg)
@@ -153,6 +156,8 @@ static void graphics_thread(void *arg)
 	while (1) {
 		uint64_t now_us = 0;
 		uint32_t elapsed_ms;
+		uint32_t val = 0;
+		bool update = take_ui_update(&val);
 
 		ove_time_get_us(&now_us);
 		elapsed_ms = (uint32_t)((now_us - last_us) / 1000);
@@ -160,6 +165,12 @@ static void graphics_thread(void *arg)
 
 		ove_lvgl_lock();
 		ove_lvgl_tick(elapsed_ms);
+		if (update) {
+			/* LVGL borrows count_buf, so write it under the LVGL lock. */
+			snprintf(count_buf, sizeof(count_buf), "Count: %u", (unsigned int)val);
+			lv_label_set_text_static(count_label, count_buf);
+			lv_bar_set_value(bar, (int32_t)(val % 101), LV_ANIM_ON);
+		}
 		ove_lvgl_handler();
 		ove_lvgl_unlock();
 
@@ -182,12 +193,12 @@ static void graphics_thread(void *arg)
  * Builds the entire UI once at startup.  All lv_*_create() and style
  * calls land in the bounded LV_MEM_SIZE pool.  After this returns no
  * widgets are ever created or destroyed for the lifetime of the app —
- * only existing widgets are updated in place from the timer callback.
+ * the graphics thread updates existing widgets in place.
  *
  * The two label texts use lv_label_set_text_static() with caller-owned
  * storage:
  *   - APP_TITLE is a string literal (`.rodata`)
- *   - count_buf is a static char array (BSS)
+ *   - count_buf is a static char array
  * Neither path triggers a per-update allocation in lv_label_*.
  */
 static void create_ui(void)
@@ -253,13 +264,5 @@ void ove_main(void)
 
 	ove_run();
 
-	/* Cleanup: only reached if the scheduler returns.  The
-	 * statically declared handles outlive ove_main(); _deinit() simply
-	 * releases the kernel side without freeing the storage. */
-	OVE_LOG_INF("C example (zero-heap mode): shutdown");
-
-	ove_timer_stop(ui_timer);
-	ove_timer_deinit(ui_timer);
-	ove_mutex_deinit(value_mutex);
-	ove_queue_deinit(counter_queue);
+	/* Permanent workers can still use the static objects after ove_run returns. */
 }
