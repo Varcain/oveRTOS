@@ -47,7 +47,7 @@ static void parser_fn(void *arg)
 void ove_main(void)
 {
     const struct ove_uart_cfg cfg = {
-        .instance     = 1,          /* a free UART; 0 is usually the console */
+        .instance     = OVE_UART_DATA,
         .baudrate     = 115200,
         .data_bits    = 8,
         .parity       = OVE_UART_PARITY_NONE,

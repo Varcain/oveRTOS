@@ -12,22 +12,13 @@
 
 /* ── tests ───────────────────────────────────────────────────────────── */
 
-/*
- * In zero-heap mode `ove_uart_create(p, cfg)` expands to a per-call-site
- * `static uint8_t buf[(cfg)->rx_buf_size]` — a VLA in standard C — so cfg
- * must have a literal compile-time `rx_buf_size`.  Test cases that pass
- * a runtime cfg struct can't satisfy that and are gated to heap mode;
- * the equivalent zero-heap variants below use `ove_uart_init` directly
- * with caller-supplied static storage.
- */
-
 #ifndef CONFIG_OVE_ZERO_HEAP
 static void test_uart_create_destroy(void **state)
 {
 	(void)state;
 	ove_uart_t uart;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -44,7 +35,7 @@ static void test_uart_null_params(void **state)
 {
 	(void)state;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -61,7 +52,7 @@ static void test_uart_zero_baudrate(void **state)
 	(void)state;
 	ove_uart_t uart;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 0,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -78,7 +69,7 @@ static void test_uart_read_null_buf(void **state)
 	(void)state;
 	ove_uart_t uart;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -102,7 +93,7 @@ static void test_uart_create_destroy(void **state)
 	(void)state;
 	ove_uart_t uart;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -119,7 +110,7 @@ static void test_uart_null_params(void **state)
 {
 	(void)state;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -136,7 +127,7 @@ static void test_uart_zero_baudrate(void **state)
 	(void)state;
 	ove_uart_t uart;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 0,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -153,7 +144,7 @@ static void test_uart_read_null_buf(void **state)
 	(void)state;
 	ove_uart_t uart;
 	struct ove_uart_cfg cfg = {
-		.instance = 0,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,

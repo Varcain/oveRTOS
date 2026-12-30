@@ -355,6 +355,8 @@ pub const OVE_HTTPD_ERROR_ESCAPED_SIZE: u32 = 192;
 pub const OVE_HTTPD_MAX_ROUTES: u32 = 16;
 #[doc = " @brief Maximum path segments for parsing (e.g. /api/leds/0 = 3)."]
 pub const OVE_HTTPD_MAX_SEGMENTS: u32 = 8;
+#[doc = " @brief Logical data port. FreeRTOS on STM32F746G-Discovery routes it\n to USART6 (PC6 TX, PC7 RX) and reserves instance 0 for the console.\n Other targets may use native index 1. Availability depends on the board."]
+pub const OVE_UART_DATA: u32 = 1;
 #[doc = " Maximum data bytes per ove_i2c_reg_write() call."]
 pub const OVE_I2C_REG_WRITE_MAX: u32 = 32;
 #[doc = "< Whenever the state changes."]
@@ -4306,7 +4308,7 @@ pub type ove_uart_flow_t = core::ffi::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_uart_cfg {
-    #[doc = "< Port index (0–999 on NuttX/POSIX, else 0–31)."]
+    #[doc = "< Logical port, e.g. OVE_UART_DATA."]
     pub instance: core::ffi::c_uint,
     #[doc = "< Baud rate in bps (e.g. 115200)."]
     pub baudrate: u32,

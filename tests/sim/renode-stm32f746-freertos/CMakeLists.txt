@@ -265,6 +265,7 @@ target_compile_definitions(ove_test_renode_stm32f746_freertos PRIVATE
     # OVE_HW propagated to C code so sim_main.c skips the post-summary
     # semihosting_exit() trap on real silicon.
     $<$<BOOL:${OVE_HW}>:OVE_HW>
+    $<$<BOOL:${OVE_HW}>:OVE_F746_UART_DATA>
     # Legacy name for the bare-metal ARM branches in the stubs and suites.
     OVE_QEMU_ARM
     STM32F746xx

@@ -81,10 +81,17 @@ typedef enum {
 /* ── Configuration ───────────────────────────────────────────────── */
 
 /**
+ * @brief Logical data port. FreeRTOS on STM32F746G-Discovery routes it
+ * to USART6 (PC6 TX, PC7 RX) and reserves instance 0 for the console.
+ * Other targets may use native index 1. Availability depends on the board.
+ */
+#define OVE_UART_DATA 1U
+
+/**
  * @brief UART configuration descriptor.
  */
 struct ove_uart_cfg {
-	unsigned int instance;	      /**< Port index (0–999 on NuttX/POSIX, else 0–31). */
+	unsigned int instance;	      /**< Logical port, e.g. OVE_UART_DATA. */
 	uint32_t baudrate;	      /**< Baud rate in bps (e.g. 115200). */
 	uint8_t data_bits;	      /**< Data bits: 7, 8, or 9. */
 	ove_uart_parity_t parity;     /**< Parity mode. */

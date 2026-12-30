@@ -15,10 +15,7 @@
  *      stm32f7_discovery-bb platform attaches one at I2C3:0x38, so a
  *      real bus probe + register read round-trips through the
  *      ove_i2c_*  →  HAL_I2C_*  →  STM32F7_I2C  →  FT5336 model chain.
- *   2. ove_uart on USART2 — bytes written via ove_uart_write should be
- *      observable by Renode's UART analyzer.  We capture them through
- *      the firmware's own loopback by reading the ODR/TDR-equivalent
- *      from the modelled STM32F7_USART register layout.
+ *   2. UART data port selection, interrupt lifetime and transmit count.
  */
 
 #include "../framework/ove_test.h"
@@ -132,27 +129,23 @@ static void test_renode_i2c_before_scheduler(void **state)
 	assert_int_equal(g_i2c_boot_rc[2], OVE_ERR_NOT_SUPPORTED);
 }
 
-/* ── 2. UART tx observable in USART2 register state ───────────────── */
-
-/* USART2 lives at 0x40004400 on STM32F7; the TDR (transmit data) is at
- * offset 0x28.  After ove_uart_write Renode's STM32F7_USART model
- * accepts the byte and transmits it (the analyzer captures it).  We
- * confirm the API path doesn't error and that the configured baudrate
- * is what we requested — exercising the HAL config flow. */
-#define USART2_INSTANCE 1 /* driver indexes from 0; USART2 is index 1 */
+/* ── 2. UART data port ──────────────────────────────────────────── */
 
 static void test_renode_uart_tx_completes(void **state)
 {
 	(void)state;
 
-	/* ove_uart_create's zero-heap shim wants a compile-time
-	 * rx_buf_size so it can declare a `static` VLA — runtime configs
-	 * don't qualify.  Use ove_uart_init directly with explicit
-	 * static storage to keep the test heap-mode-agnostic. */
+#ifdef OVE_HW
+	USART_TypeDef *expected = USART6;
+	const IRQn_Type irq = USART6_IRQn;
+#else
+	USART_TypeDef *expected = USART2;
+	const IRQn_Type irq = USART2_IRQn;
+#endif
 	static ove_uart_storage_t storage;
 	static uint8_t rx_buf[64];
 	struct ove_uart_cfg cfg = {
-		.instance = USART2_INSTANCE,
+		.instance = OVE_UART_DATA,
 		.baudrate = 115200,
 		.data_bits = 8,
 		.parity = OVE_UART_PARITY_NONE,
@@ -164,6 +157,8 @@ static void test_renode_uart_tx_completes(void **state)
 	int rc = ove_uart_init(&uart, &storage, rx_buf, &cfg);
 	assert_int_equal(rc, OVE_OK);
 	assert_non_null(uart);
+	assert_ptr_equal(uart->hal_handle.Instance, expected);
+	assert_int_equal(NVIC_GetEnableIRQ(irq), 1);
 
 	const char msg[] = "renode-uart\n";
 	size_t written = 0;
@@ -172,6 +167,7 @@ static void test_renode_uart_tx_completes(void **state)
 	assert_int_equal(written, sizeof(msg) - 1);
 
 	ove_uart_deinit(uart);
+	assert_int_equal(NVIC_GetEnableIRQ(irq), 0);
 }
 
 /* ── 3. SPI loopback through Renode's SPI.SPILoopback peripheral ──── */

@@ -19,55 +19,38 @@
 /* Forward declaration of the portable ISR push helper */
 extern void ove_uart_rx_isr_push(ove_uart_t uart, const void *data, size_t len);
 
-/* Static table mapping instance → handle for ISR dispatch */
-#define UART_MAX_INSTANCES 4
-static ove_uart_t uart_instances[UART_MAX_INSTANCES];
-
-static USART_TypeDef *instance_to_periph(unsigned int instance)
-{
-	switch (instance) {
-	case 0:
-		return USART1;
-	case 1:
-		return USART2;
-	case 2:
-		return USART3;
+static const struct {
+	USART_TypeDef *periph;
+	IRQn_Type irq;
+} uart_ports[] = {
+#ifdef OVE_F746_UART_DATA
+	[OVE_UART_DATA] = {USART6, USART6_IRQn},
+#else
+	[0] = {USART1, USART1_IRQn},
+	[1] = {USART2, USART2_IRQn},
+	[2] = {USART3, USART3_IRQn},
 #ifdef UART4
-	case 3:
-		return UART4;
+	[3] = {UART4, UART4_IRQn},
 #endif
-	default:
-		return NULL;
-	}
-}
+#endif
+};
 
-static IRQn_Type instance_to_irqn(unsigned int instance)
-{
-	switch (instance) {
-	case 0:
-		return USART1_IRQn;
-	case 1:
-		return USART2_IRQn;
-	case 2:
-		return USART3_IRQn;
-#ifdef UART4_IRQn
-	case 3:
-		return UART4_IRQn;
-#endif
-	default:
-		return USART1_IRQn;
-	}
-}
+#define UART_MAX_INSTANCES (sizeof(uart_ports) / sizeof(uart_ports[0]))
+static ove_uart_t volatile uart_instances[UART_MAX_INSTANCES];
 
 int ove_hal_uart_open(ove_uart_t uart, const struct ove_uart_cfg *cfg)
 {
-	USART_TypeDef *periph = instance_to_periph(cfg->instance);
-
-	if (periph == NULL || cfg->instance >= UART_MAX_INSTANCES)
+	unsigned int instance = cfg->instance;
+#ifdef OVE_F746_UART_DATA
+	if (instance == 0)
+		return OVE_ERR_BUSY;
+#endif
+	if (instance >= UART_MAX_INSTANCES || uart_ports[instance].periph == NULL)
 		return OVE_ERR_INVALID_PARAM;
 
+	HAL_NVIC_DisableIRQ(uart_ports[instance].irq);
 	memset(&uart->hal_handle, 0, sizeof(uart->hal_handle));
-	uart->hal_handle.Instance = periph;
+	uart->hal_handle.Instance = uart_ports[instance].periph;
 	uart->hal_handle.Init.BaudRate = cfg->baudrate;
 	uart->hal_handle.Init.StopBits = (cfg->stop_bits == OVE_UART_STOP_2) ? UART_STOPBITS_2
 									     : UART_STOPBITS_1;
@@ -92,18 +75,25 @@ int ove_hal_uart_open(ove_uart_t uart, const struct ove_uart_cfg *cfg)
 		break;
 	}
 
-	if (HAL_UART_Init(&uart->hal_handle) != HAL_OK)
+	if (HAL_UART_Init(&uart->hal_handle) != HAL_OK) {
+		ove_hal_uart_close(uart);
 		return OVE_ERR_NOT_SUPPORTED;
+	}
 
-	uart_instances[cfg->instance] = uart;
 	return OVE_OK;
 }
 
 void ove_hal_uart_close(ove_uart_t uart)
 {
-	if (uart->instance < UART_MAX_INSTANCES)
-		uart_instances[uart->instance] = NULL;
+	IRQn_Type irq = uart_ports[uart->instance].irq;
+
+	/* Thread context on a single core. Disable dispatch before detaching
+	 * the target and clear any pending request after stopping the source. */
+	HAL_NVIC_DisableIRQ(irq);
+	__HAL_UART_DISABLE_IT(&uart->hal_handle, UART_IT_RXNE);
+	uart_instances[uart->instance] = NULL;
 	HAL_UART_DeInit(&uart->hal_handle);
+	HAL_NVIC_ClearPendingIRQ(irq);
 }
 
 int ove_hal_uart_tx(ove_uart_t uart, const void *data, size_t len, uint64_t timeout_ns,
@@ -125,10 +115,14 @@ int ove_hal_uart_tx(ove_uart_t uart, const void *data, size_t len, uint64_t time
 
 int ove_hal_uart_rx_enable(ove_uart_t uart)
 {
-	/* Enable RXNE interrupt */
+	IRQn_Type irq = uart_ports[uart->instance].irq;
+
+	HAL_NVIC_SetPriority(irq, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
+	HAL_NVIC_ClearPendingIRQ(irq);
+	uart_instances[uart->instance] = uart;
+	__DMB();
 	__HAL_UART_ENABLE_IT(&uart->hal_handle, UART_IT_RXNE);
-	HAL_NVIC_SetPriority(instance_to_irqn(uart->instance), 6, 0);
-	HAL_NVIC_EnableIRQ(instance_to_irqn(uart->instance));
+	HAL_NVIC_EnableIRQ(irq);
 	return OVE_OK;
 }
 
@@ -158,6 +152,12 @@ static void uart_irq_handler(unsigned int instance)
 		__HAL_UART_CLEAR_OREFLAG(&uart->hal_handle);
 }
 
+#ifdef OVE_F746_UART_DATA
+void USART6_IRQHandler(void)
+{
+	uart_irq_handler(OVE_UART_DATA);
+}
+#else
 void USART1_IRQHandler(void)
 {
 	uart_irq_handler(0);
@@ -176,5 +176,6 @@ void UART4_IRQHandler(void)
 	uart_irq_handler(3);
 }
 #endif
+#endif /* OVE_F746_UART_DATA */
 
 #endif /* CONFIG_OVE_UART */

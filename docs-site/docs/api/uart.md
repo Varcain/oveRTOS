@@ -8,6 +8,8 @@ Multi-instance UART driver with configurable baud rate and framing, interrupt-dr
 
 Each instance has one owner. The common layer accepts indices 0–999 on NuttX and POSIX and 0–31 elsewhere. The backend determines which ports exist. A competing open returns `OVE_ERR_BUSY` until cleanup finishes. Both open functions leave the output handle unchanged on failure.
 
+Use `OVE_UART_DATA` to select the board data port. On STM32F746G-Discovery with FreeRTOS this selects USART6 on the Arduino header (PC6 TX, PC7 RX). Instance 0 is reserved for the USART1 console and returns `OVE_ERR_BUSY`. Other indices are invalid on this board with FreeRTOS. Simulators retain their native mapping for index 1.
+
 Give each static owner separate storage and a separate RX buffer of at least `cfg.rx_buf_size` bytes through deinit. A reader can run alongside a writer. Writes and flushes share a TX mutex with an unlimited lock wait, even for timed writes.
 
 Before closing, prevent new calls and wait for outstanding operations. Never close from an RX callback. Keep callback data alive until all callbacks finish.
@@ -17,7 +19,7 @@ Before closing, prevent new calls and wait for outstanding operations. Never clo
 <!-- ove:body -->
 ```c
 struct ove_uart_cfg {
-    unsigned int      instance;      // Peripheral index (0, 1, 2...)
+    unsigned int      instance;      // Logical port selector
     uint32_t          baudrate;      // Baud rate in bps (e.g. 115200)
     uint8_t           data_bits;     // 7, 8, or 9
     ove_uart_parity_t parity;        // NONE, ODD, EVEN
@@ -44,7 +46,7 @@ struct ove_uart_cfg {
 <!-- ove:body -->
 ```c
 struct ove_uart_cfg cfg = {
-    .instance    = 0,
+    .instance    = OVE_UART_DATA,
     .baudrate    = 115200,
     .data_bits   = 8,
     .parity      = OVE_UART_PARITY_NONE,

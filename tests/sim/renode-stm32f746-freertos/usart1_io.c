@@ -36,6 +36,32 @@
 static UART_HandleTypeDef s_console_uart;
 static int s_console_ready;
 
+/* The hardware suite uses USART6 for data alongside the USART1 console. */
+void HAL_UART_MspInit(UART_HandleTypeDef *huart)
+{
+	if (huart->Instance != USART6)
+		return;
+
+	__HAL_RCC_USART6_CLK_ENABLE();
+	__HAL_RCC_GPIOC_CLK_ENABLE();
+	GPIO_InitTypeDef gpio = {
+		.Pin = GPIO_PIN_6 | GPIO_PIN_7,
+		.Mode = GPIO_MODE_AF_PP,
+		.Pull = GPIO_PULLUP,
+		.Speed = GPIO_SPEED_FREQ_HIGH,
+		.Alternate = GPIO_AF8_USART6,
+	};
+	HAL_GPIO_Init(GPIOC, &gpio);
+}
+
+void HAL_UART_MspDeInit(UART_HandleTypeDef *huart)
+{
+	if (huart->Instance == USART6) {
+		__HAL_RCC_USART6_CLK_DISABLE();
+		HAL_GPIO_DeInit(GPIOC, GPIO_PIN_6 | GPIO_PIN_7);
+	}
+}
+
 static void usart1_console_init(void)
 {
 	if (s_console_ready) {

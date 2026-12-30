@@ -33,6 +33,7 @@ ove_add_compile_definitions(
     ARM_MATH_CM7
     $<$<OR:$<BOOL:${OVE_NET}>,$<BOOL:${OVE_ASYNC_NET}>>:HAL_ETH_MODULE_ENABLED>
     $<$<BOOL:${OVE_SPI}>:HAL_SPI_MODULE_ENABLED>
+    $<$<BOOL:${OVE_UART}>:OVE_F746_UART_DATA>
 )
 
 ove_add_compile_options(
