@@ -8,6 +8,7 @@ rust-version = "1.95"
 async-semaphore = ["ove/async"]
 async-queue = ["ove/async", "dep:static_cell"]
 freertos-posix = []
+uart = ["ove/async"]
 
 [[bin]]
 name = "ove-tests"
@@ -27,6 +28,11 @@ required-features = ["async-queue"]
 name = "freertos-posix"
 path = "src/freertos_posix.rs"
 required-features = ["freertos-posix"]
+
+[[bin]]
+name = "uart"
+path = "uart.rs"
+required-features = ["uart"]
 
 [dependencies]
 ove = { path = "../../bindings/rust/ove", features = ["std", "embedded-hal", "embedded-io"], default-features = false }

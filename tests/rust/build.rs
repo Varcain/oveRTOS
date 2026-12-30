@@ -15,6 +15,13 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=pthread");
         println!("cargo:rerun-if-changed={lib_dir}/libove_freertos_posix.a");
         println!("cargo:rerun-if-env-changed=FREERTOS_POSIX_LIB_DIR");
+    } else if env::var_os("CARGO_FEATURE_UART").is_some() {
+        let lib_dir = env::var("OVE_GEN_DIR").expect("OVE_GEN_DIR must point to the UART build");
+        println!("cargo:rustc-link-search=native={lib_dir}");
+        println!("cargo:rustc-link-lib=static=ove_uart_test");
+        println!("cargo:rustc-link-lib=dylib=pthread");
+        println!("cargo:rustc-link-lib=dylib=rt");
+        println!("cargo:rerun-if-changed={lib_dir}/libove_uart_test.a");
     } else {
         let stub_lib_dir =
             env::var("STUB_LIB_DIR").expect("STUB_LIB_DIR must be set (path to libove_stub.a)");

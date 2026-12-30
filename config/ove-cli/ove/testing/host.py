@@ -424,6 +424,33 @@ def _rust_test_env(ove_dir, output_dir, target_dir, *, zero_heap=False):
     return rust_dir, env
 
 
+def _run_rust_uart(ove_dir, output_dir, result, *, zero_heap):
+    """Run the UART binding with the same native fixture as Zig."""
+    suffix = "_zh" if zero_heap else ""
+    native = os.path.join(output_dir, "tests", "rust_uart_c" + suffix)
+    _cmake_build(os.path.join(ove_dir, "tests", "rust_uart"), native,
+                 extra_args=["-DOVE_ZERO_HEAP=" + ("ON" if zero_heap else "OFF")])
+    env = dict(os.environ)
+    env.pop("DOCS_RS", None)
+    env.update({
+        "OVE_DIR": ove_dir,
+        "OVE_GEN_DIR": native,
+        "RUST_IS_NATIVE": "1",
+        "OVE_STORAGE_SIZES": os.path.join(native, "ove_storage_sizes.env"),
+        "CARGO_TARGET_DIR": os.path.join(output_dir, "tests", "rust_uart" + suffix),
+    })
+    rc = _run_owned_test_process(
+        ["cargo", "run", "--release", "--locked", "--manifest-path",
+         os.path.join(ove_dir, "tests", "rust", "Cargo.toml"),
+         "--features", "uart", "--bin", "uart"], env=env, timeout=180)
+    if rc == 0:
+        result.passed += 1
+    else:
+        logger.error("Rust UART contracts failed with status %d", rc)
+        result.failed += 1
+        result.failed_names.append("uart")
+
+
 def test_rust(ove_dir, output_dir):
     """Build and run Rust tests."""
     target_dir = os.path.join(output_dir, "tests", "rust")
@@ -432,8 +459,10 @@ def test_rust(ove_dir, output_dir):
     logger.info("Building Rust tests")
     run(["cargo", "build", "--release"], env=env, cwd=rust_dir)
     logger.info("Running Rust tests")
-    return _run_test_binary(
+    result = _run_test_binary(
         [os.path.join(target_dir, "release", "ove-tests")], "rust", summary=True)
+    _run_rust_uart(ove_dir, output_dir, result, zero_heap=False)
+    return result
 
 
 def test_rust_freertos_posix(ove_dir, output_dir):
@@ -1485,8 +1514,10 @@ def test_rust_zeroheap(ove_dir, output_dir):
     logger.info("Building Rust tests (zero-heap)")
     run(["cargo", "build", "--release"], env=env, cwd=rust_dir)
     logger.info("Running Rust tests (zero-heap)")
-    return _run_test_binary(
+    result = _run_test_binary(
         [os.path.join(target_dir, "release", "ove-tests")], "rust-zeroheap", summary=True)
+    _run_rust_uart(ove_dir, output_dir, result, zero_heap=True)
+    return result
 
 
 def test_rust_coverage(ove_dir, output_dir):
@@ -1781,6 +1812,7 @@ def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=Fa
     """Check storage and context diagnostics, timers and bus owners."""
     _run_zig_bus(ove_dir, output_dir, result, "i2c", debug=debug, zero_heap=zero_heap)
     _run_zig_bus(ove_dir, output_dir, result, "spi", debug=debug, zero_heap=zero_heap)
+    _run_zig_bus(ove_dir, output_dir, result, "uart", debug=debug, zero_heap=zero_heap)
     zig = _find_zig(ove_dir)
     gen_dir = os.path.join(output_dir, "tests",
                            "zig_zh_gen" if zero_heap else "zig_gen")
