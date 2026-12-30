@@ -2218,6 +2218,14 @@ fn testI2cDisabled() !void {
     try expectErrorIs(ove.I2c.initIn(&slot, .{ .instance = 1 }), error.NotSupported);
 }
 
+fn testUartDisabled() !void {
+    var slot: ove.Uart.Storage(8) = .{};
+    var empty = std.heap.FixedBufferAllocator.init(&.{});
+    const config: ove.Uart.Config = .{ .instance = .data, .baudrate = 115200 };
+    try expectErrorIs(ove.Uart.init(empty.allocator(), 8, config), error.NotSupported);
+    try expectErrorIs(ove.Uart.initIn(&slot, config), error.NotSupported);
+}
+
 fn testSpiDisabled() !void {
     var slot: ove.Spi.Storage = .{};
     var empty = std.heap.FixedBufferAllocator.init(&.{});
@@ -2630,6 +2638,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     runSuite("I2C", &.{
         .{ .name = "disabled", .func = testI2cDisabled },
+    });
+
+    runSuite("UART", &.{
+        .{ .name = "disabled", .func = testUartDisabled },
     });
 
     runSuite("SPI", &.{

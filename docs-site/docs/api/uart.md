@@ -148,4 +148,34 @@ Use one pending async reader per port. Even a failed arm permanently
 retains the wrapper and its port. On NuttX the opening task group must
 therefore stay alive permanently for either outcome.
 
+## Zig
+
+`ove.Uart.Storage(N)` includes the native storage and an `N`-byte RX
+buffer. Choose a positive capacity. Both constructors work in either
+heap mode when UART is enabled.
+
+```zig
+const config: ove.Uart.Config = .{ .instance = .data, .baudrate = 115200 };
+var slot: ove.Uart.Storage(256) = .{};
+var port = try ove.Uart.initIn(&slot, config);
+defer port.deinit();
+
+var buf: [32]u8 = undefined;
+const received = try port.read(&buf, .millis(100));
+if (received > 0) {
+    const sent = try port.write(buf[0..received], null);
+    if (sent != received) return error.ShortWrite;
+}
+```
+
+For dynamic capacity, use `try ove.Uart.init(allocator, rx_capacity, config)`.
+Keep the allocator alive or the caller's slot stationary and dedicated
+through `deinit`. Use `.instance = @enumFromInt(index)` for a native port.
+Pass `null` to wait indefinitely. Write timeouts are best effort.
+
+Share a pointer for concurrent RX and TX. Never copy a live owner.
+Stop all users before closing. On NuttX, close in the opening task group
+before it exits. For raw C handles, call `ove.ffi.ove_uart_*` directly
+in place of the former `ove.uart` helpers.
+
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).
