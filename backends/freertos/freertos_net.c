@@ -92,7 +92,8 @@ _Static_assert(DEFAULT_THREAD_PRIO == tskIDLE_PRIORITY + OVE_PRIO_BELOW_NORMAL,
 	       "lwIP's other threads run at OVE_PRIO_BELOW_NORMAL");
 
 static struct netif s_netif;
-static volatile int s_tcpip_ready;
+static int s_tcpip_ready;
+static int s_claimed;
 
 #if defined(CONFIG_OVE_NET_RX_FAIR_SCHEDULING)
 /*
@@ -114,7 +115,7 @@ static void rx_ready_publish(void *ctx)
 }
 #endif
 
-/* Report that frames were handed to lwIP. tcpip_input only queued them: lwIP
+/* Report that frames were handed to lwIP. tcpip_inpkt only queued them: lwIP
  * hands their data to the sockets when tcpip_thread processes them. Publish
  * from that thread, behind the frames in its FIFO mailbox, so a subscriber's
  * recheck finds the data. Publishing before then made the recheck miss it, and
@@ -279,14 +280,25 @@ int ove_netif_init(ove_netif_t *netif, ove_netif_storage_t *storage)
 	if (!storage)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_netif *n = (struct ove_netif *)storage;
+	n->lwip_netif = NULL;
 	n->initialized = 1;
 	*netif = n;
 	return OVE_OK;
 }
 
+/* The attachment moves with inline storage. Never retain the wrapper address. */
+static void detach_netif(ove_netif_t netif)
+{
+	if (netif->lwip_netif) {
+		netif->lwip_netif = NULL;
+		__atomic_store_n(&s_claimed, 0, __ATOMIC_RELEASE);
+	}
+}
+
 void ove_netif_deinit(ove_netif_t netif)
 {
 	if (netif) {
+		detach_netif(netif);
 		netif->initialized = 0;
 	}
 }
@@ -294,18 +306,41 @@ void ove_netif_deinit(ove_netif_t netif)
 static void tcpip_init_done(void *arg)
 {
 	(void)arg;
-	s_tcpip_ready = 1;
+	__atomic_store_n(&s_tcpip_ready, 1, __ATOMIC_RELEASE);
+}
+
+/* Both drivers deliver Ethernet frames. Queue them without tcpip_input's
+ * unlocked read of the mutable netif flags on the RX task. */
+static err_t enqueue_ethernet(struct pbuf *p, struct netif *nif)
+{
+	return tcpip_inpkt(p, nif, ethernet_input);
+}
+
+static bool start_rx(void)
+{
+#ifdef CONFIG_OVE_ZERO_HEAP
+	static StaticTask_t s_eth_rx_tcb;
+	static StackType_t s_eth_rx_stack[1024];
+	return xTaskCreateStatic(eth_rx_task, "eth_rx", 1024, NULL,
+				 ove_freertos_map_priority(OVE_PRIO_ABOVE_NORMAL), s_eth_rx_stack,
+				 &s_eth_rx_tcb) != NULL;
+#else
+	return xTaskCreate(eth_rx_task, "eth_rx", 1024, NULL,
+			   ove_freertos_map_priority(OVE_PRIO_ABOVE_NORMAL), NULL) == pdPASS;
+#endif
 }
 
 int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 {
-	if (!netif)
+	if (!netif || !netif->initialized)
 		return OVE_ERR_INVALID_PARAM;
+	if (__atomic_exchange_n(&s_claimed, 1, __ATOMIC_ACQUIRE))
+		return OVE_ERR_BUSY;
 
 	/* Initialise the lwIP TCP/IP thread (once) */
-	if (!s_tcpip_ready) {
+	if (!__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE)) {
 		tcpip_init(tcpip_init_done, NULL);
-		while (!s_tcpip_ready) {
+		while (!__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE)) {
 			vTaskDelay(ove_ms_to_ticks(10));
 		}
 	}
@@ -329,18 +364,31 @@ int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 	/* All netif operations must be done under the tcpip core lock */
 	LOCK_TCPIP_CORE();
 
-	struct netif *nif =
-		netif_add(&s_netif, &ipaddr, &netmask, &gw, NULL, ethernetif_init, tcpip_input);
-	if (!nif) {
-		UNLOCK_TCPIP_CORE();
-		return OVE_ERR_NOT_SUPPORTED;
+	static bool registered, rx_created;
+	int ret = OVE_ERR_NO_MEMORY;
+	if (!registered) {
+		if (!netif_add(&s_netif, &ipaddr, &netmask, &gw, NULL, ethernetif_init,
+			       enqueue_ethernet)) {
+			ret = OVE_ERR_NOT_SUPPORTED;
+			goto failed;
+		}
+		registered = true;
+		netif_set_default(&s_netif);
+	} else {
+		dhcp_release_and_stop(&s_netif);
+		netif_set_addr(&s_netif, &ipaddr, &netmask, &gw);
 	}
 
-	netif_set_default(&s_netif);
+	/* A headless driver can end polling permanently. Never reuse its TCB. */
+	if (!rx_created) {
+		if (!start_rx())
+			goto failed;
+		rx_created = true;
+	}
 	netif_set_up(&s_netif);
-
-	if (cfg && cfg->use_dhcp) {
-		dhcp_start(&s_netif);
+	if (cfg && cfg->use_dhcp && dhcp_start(&s_netif) != ERR_OK) {
+		netif_set_down(&s_netif);
+		goto failed;
 	}
 
 	/* Configure DNS server */
@@ -354,20 +402,12 @@ int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 	UNLOCK_TCPIP_CORE();
 
 	netif->lwip_netif = &s_netif;
-
-	/* Start the Ethernet RX polling task */
-#ifdef CONFIG_OVE_ZERO_HEAP
-	static StaticTask_t s_eth_rx_tcb;
-	static StackType_t s_eth_rx_stack[1024];
-	xTaskCreateStatic(eth_rx_task, "eth_rx", 1024, NULL,
-			  ove_freertos_map_priority(OVE_PRIO_ABOVE_NORMAL), s_eth_rx_stack,
-			  &s_eth_rx_tcb);
-#else
-	xTaskCreate(eth_rx_task, "eth_rx", 1024, NULL,
-		    ove_freertos_map_priority(OVE_PRIO_ABOVE_NORMAL), NULL);
-#endif
-
 	return OVE_OK;
+
+failed:
+	UNLOCK_TCPIP_CORE();
+	__atomic_store_n(&s_claimed, 0, __ATOMIC_RELEASE);
+	return ret;
 }
 
 void ove_netif_down(ove_netif_t netif)
@@ -375,8 +415,11 @@ void ove_netif_down(ove_netif_t netif)
 	if (!netif)
 		return;
 	if (netif->lwip_netif) {
+		LOCK_TCPIP_CORE();
+		dhcp_release_and_stop(netif->lwip_netif);
 		netif_set_down(netif->lwip_netif);
-		netif->lwip_netif = NULL;
+		UNLOCK_TCPIP_CORE();
+		detach_netif(netif);
 	}
 }
 
@@ -386,6 +429,7 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 	if (!netif || !netif->lwip_netif)
 		return OVE_ERR_INVALID_PARAM;
 
+	LOCK_TCPIP_CORE();
 	struct netif *nif = (struct netif *)netif->lwip_netif;
 
 	if (ip) {
@@ -407,6 +451,7 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 		memcpy(netmask->addr, &m->addr, 4);
 	}
 
+	UNLOCK_TCPIP_CORE();
 	return OVE_OK;
 }
 
@@ -422,6 +467,7 @@ int ove_netif_set_addr(ove_netif_t netif, const ove_sockaddr_t *ip, const ove_so
 {
 	if (!netif || !netif->lwip_netif)
 		return OVE_ERR_INVALID_PARAM;
+	LOCK_TCPIP_CORE();
 	struct netif *nif = (struct netif *)netif->lwip_netif;
 	ip4_addr_t a;
 	if (ip) {
@@ -436,6 +482,7 @@ int ove_netif_set_addr(ove_netif_t netif, const ove_sockaddr_t *ip, const ove_so
 		ove_sa_to_ip4(gateway, &a);
 		netif_set_gw(nif, &a);
 	}
+	UNLOCK_TCPIP_CORE();
 	return OVE_OK;
 }
 
@@ -443,11 +490,13 @@ int ove_netif_set_up(ove_netif_t netif, int up)
 {
 	if (!netif || !netif->lwip_netif)
 		return OVE_ERR_INVALID_PARAM;
+	LOCK_TCPIP_CORE();
 	struct netif *nif = (struct netif *)netif->lwip_netif;
 	if (up)
 		netif_set_up(nif);
 	else
 		netif_set_down(nif);
+	UNLOCK_TCPIP_CORE();
 	return OVE_OK;
 }
 
@@ -455,8 +504,10 @@ int ove_netif_get_hwaddr(ove_netif_t netif, uint8_t mac[6])
 {
 	if (!netif || !netif->lwip_netif)
 		return OVE_ERR_INVALID_PARAM;
+	LOCK_TCPIP_CORE();
 	struct netif *nif = (struct netif *)netif->lwip_netif;
 	memcpy(mac, nif->hwaddr, 6);
+	UNLOCK_TCPIP_CORE();
 	return OVE_OK;
 }
 
@@ -464,6 +515,7 @@ int ove_netif_get_flags(ove_netif_t netif, unsigned *flags)
 {
 	if (!netif || !netif->lwip_netif || !flags)
 		return OVE_ERR_INVALID_PARAM;
+	LOCK_TCPIP_CORE();
 	struct netif *nif = (struct netif *)netif->lwip_netif;
 	unsigned f = 0;
 	if (netif_is_up(nif))
@@ -473,6 +525,7 @@ int ove_netif_get_flags(ove_netif_t netif, unsigned *flags)
 	if (nif->flags & NETIF_FLAG_BROADCAST)
 		f |= (OVE_NETIF_FLAG_BROADCAST | OVE_NETIF_FLAG_MULTICAST);
 	*flags = f;
+	UNLOCK_TCPIP_CORE();
 	return OVE_OK;
 }
 
@@ -485,6 +538,7 @@ int ove_netif_create(ove_netif_t *netif)
 	struct ove_netif *n = OVE_BACKEND_MALLOC(sizeof(*n));
 	if (!n)
 		return OVE_ERR_NO_MEMORY;
+	n->lwip_netif = NULL;
 	n->initialized = 1;
 	*netif = n;
 	return OVE_OK;
@@ -495,7 +549,7 @@ int ove_netif_create(ove_netif_t *netif)
 void ove_netif_destroy(ove_netif_t netif)
 {
 	if (netif) {
-		netif->initialized = 0;
+		ove_netif_deinit(netif);
 		OVE_BACKEND_FREE(netif);
 	}
 }
@@ -810,7 +864,13 @@ int ove_net_buffer(ove_socket_t sock, ove_sock_type_t type, int tx, int *bytes)
 
 	/* Direct UDP send budget is one ordinary IPv4 payload. Receive counts
 	 * such payloads up to the mailbox depth and shared netbuf pool. */
-	int payload = (int)s_netif.mtu - 20 - 8;
+	int mtu = 0;
+	if (__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE)) {
+		LOCK_TCPIP_CORE();
+		mtu = s_netif.mtu;
+		UNLOCK_TCPIP_CORE();
+	}
+	int payload = mtu - 20 - 8;
 	if (tx)
 		return ove_net_fixed_buffer(bytes, payload);
 #if LWIP_SO_RCVBUF || MEMP_MEM_MALLOC

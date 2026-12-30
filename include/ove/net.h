@@ -98,6 +98,7 @@ OVE_NODISCARD int ove_netif_init(ove_netif_t *netif, ove_netif_storage_t *storag
 
 /**
  * @brief De-initialise a network interface.
+ * FreeRTOS releases the claim and leaves the link as configured.
  *
  * @param[in] netif Handle returned by ove_netif_init().
  */
@@ -105,6 +106,8 @@ void ove_netif_deinit(ove_netif_t netif);
 
 /**
  * @brief Bring the network interface up.
+ * Serialize calls on each handle. On FreeRTOS, competing or repeated up
+ * calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.
  *
  * @param[in] netif Handle returned by ove_netif_init().
  * @param[in] cfg   Interface configuration (DHCP or static).
@@ -114,6 +117,7 @@ OVE_NODISCARD int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 
 /**
  * @brief Tear down the network interface.
+ * FreeRTOS stops DHCP and releases the claim for reuse.
  *
  * @param[in] netif Handle returned by ove_netif_init().
  */
@@ -166,6 +170,7 @@ OVE_NODISCARD int ove_netif_create(ove_netif_t *netif);
 
 /**
  * @brief Destroy a heap-allocated network interface.
+ * FreeRTOS releases the claim and leaves the link as configured.
  *
  * @param[in] netif Handle returned by ove_netif_create().
  */

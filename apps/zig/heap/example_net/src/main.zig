@@ -81,7 +81,7 @@ fn testNetifInit() void {
         failCase("netif_init", errCode(e));
         return;
     };
-    _ = &netif;
+    defer netif.deinit();
     passCase("netif_init");
 
     testCase("netif_up (static IP)");

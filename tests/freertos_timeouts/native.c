@@ -747,6 +747,12 @@ static void dns_cases(void)
 	dns_context = NULL;
 }
 void socket_cases(void (*check)(bool, const char *));
+sys_mutex_t lock_tcpip_core;
+void check_core_locked(void)
+{
+	check(find(lock_tcpip_core)->count == 0, "netif operation holds core lock");
+}
+void netif_cases(void (*check)(bool, const char *), const unsigned *takes);
 int main(void)
 {
 	queue_cases();
@@ -756,6 +762,13 @@ int main(void)
 	lwip_clock_cases();
 	dns_cases();
 	socket_cases(check);
+	reset();
+	native_result = pdTRUE;
+	StaticSemaphore_t core;
+	lock_tcpip_core = xSemaphoreCreateMutexStatic(&core);
+	netif_cases(check, &native_calls);
+	check(native_calls == posted && find(lock_tcpip_core)->count == 1, "balanced core lock");
+	vSemaphoreDelete(lock_tcpip_core);
 	check(depth == 0 && live == 2, "only inert DNS static state remains after public cleanup");
 	check(allocated == freed, "every actual common heap allocation is freed");
 #ifdef CONFIG_OVE_ZERO_HEAP

@@ -230,6 +230,9 @@ impl Default for NetIfConfig {
 /// its current location. Move the owner between calls or guard it with
 /// a mutex to serialize access across threads.
 ///
+/// On FreeRTOS, competing or repeated `up` calls return `Error::Busy` until
+/// `down` or drop releases ownership. Dropping preserves connectivity.
+///
 /// ```compile_fail,E0277
 /// fn shared<T: Sync>() {}
 /// shared::<ove::net::NetIf>();

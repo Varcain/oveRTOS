@@ -165,7 +165,9 @@ ove_sockaddr_ipv4(&cfg.netmask,   255, 255, 255, 0, 0);
 ove_sockaddr_ipv4(&cfg.gateway,   172, 1, 1, 1, 0);
 ove_sockaddr_ipv4(&cfg.dns,       8, 8, 8, 8, 0);
 
-if (ove_netif_up(netif, &cfg) != OVE_OK)
+int status = ove_netif_up(netif, &cfg);
+ove_netif_deinit(netif);
+if (status != OVE_OK)
     return;
 ```
 
@@ -182,6 +184,14 @@ For DHCP, set `cfg.use_dhcp = 1` and leave the address fields zeroed.
 | `ove_netif_up` | Bring interface up with config |
 | `ove_netif_down` | Tear down interface |
 | `ove_netif_get_addr` | Query current IP, gateway, netmask |
+
+Serialize operations on each handle. FreeRTOS registers one interface and
+creates its RX task once. Competing or repeated `ove_netif_up` calls return
+`OVE_ERR_BUSY` while startup is in progress or an owner holds the interface.
+`ove_netif_down` stops DHCP, brings the interface down and releases ownership.
+`ove_netif_set_up` changes administrative state while retaining ownership.
+Deinit or destroy releases ownership and leaves connectivity in place.
+The next successful `ove_netif_up` applies its own address configuration.
 
 ## Sockets (TCP and UDP)
 

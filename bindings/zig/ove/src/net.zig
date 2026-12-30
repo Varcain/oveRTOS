@@ -102,6 +102,10 @@ pub const NetIfConfig = struct {
 
 /// Network interface handle.
 ///
+/// Serialize calls on each handle. On FreeRTOS, competing or repeated `up`
+/// calls return `error.Busy` until `down` or `deinit` releases ownership.
+/// `deinit` preserves connectivity.
+///
 /// Heap mode (value-returning):
 ///
 /// ```zig

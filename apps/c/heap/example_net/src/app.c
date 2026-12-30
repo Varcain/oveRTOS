@@ -69,6 +69,7 @@ static void test_netif_init(void)
 	ret = ove_netif_up(netif, &cfg);
 	if (ret != OVE_OK) {
 		FAIL("netif_up", ret);
+		ove_netif_deinit(netif);
 		return;
 	}
 	PASS("netif_up (static IP)");
@@ -88,6 +89,7 @@ static void test_netif_init(void)
 	} else {
 		FAIL("netif_get_addr", ret);
 	}
+	ove_netif_deinit(netif);
 }
 
 /* ── 2. DNS resolution ──────────────────────────────────────────── */

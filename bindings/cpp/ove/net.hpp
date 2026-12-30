@@ -225,6 +225,9 @@ template <class Handle, class Storage, class Start>
  * changes with all users of the interface. Until init() succeeds, up() and
  * get_addr() return Error::BadHandle.
  *
+ * On FreeRTOS, competing or repeated up() calls return Error::Busy until
+ * down() or destruction releases ownership. Destruction preserves connectivity.
+ *
  * @note Non-copyable. Move-only when heap allocation is enabled.
  */
 class NetIf

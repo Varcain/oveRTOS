@@ -3434,15 +3434,15 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief De-initialise a network interface.\n\n @param[in] netif Handle returned by ove_netif_init()."]
+    #[doc = " @brief De-initialise a network interface.\n FreeRTOS releases the claim and leaves the link as configured.\n\n @param[in] netif Handle returned by ove_netif_init()."]
     pub fn ove_netif_deinit(netif: ove_netif_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Bring the network interface up.\n\n @param[in] netif Handle returned by ove_netif_init().\n @param[in] cfg   Interface configuration (DHCP or static).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Bring the network interface up.\n Serialize calls on each handle. On FreeRTOS, competing or repeated up\n calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.\n\n @param[in] netif Handle returned by ove_netif_init().\n @param[in] cfg   Interface configuration (DHCP or static).\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_netif_up(netif: ove_netif_t, cfg: *const ove_netif_config_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Tear down the network interface.\n\n @param[in] netif Handle returned by ove_netif_init()."]
+    #[doc = " @brief Tear down the network interface.\n FreeRTOS stops DHCP and releases the claim for reuse.\n\n @param[in] netif Handle returned by ove_netif_init()."]
     pub fn ove_netif_down(netif: ove_netif_t);
 }
 unsafe extern "C" {
@@ -3483,7 +3483,7 @@ unsafe extern "C" {
     pub fn ove_netif_create(netif: *mut ove_netif_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Destroy a heap-allocated network interface.\n\n @param[in] netif Handle returned by ove_netif_create()."]
+    #[doc = " @brief Destroy a heap-allocated network interface.\n FreeRTOS releases the claim and leaves the link as configured.\n\n @param[in] netif Handle returned by ove_netif_create()."]
     pub fn ove_netif_destroy(netif: ove_netif_t);
 }
 unsafe extern "C" {
