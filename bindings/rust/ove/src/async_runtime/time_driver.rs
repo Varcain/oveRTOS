@@ -5,8 +5,9 @@
 // This file is part of oveRTOS.
 
 //! `embassy_time_driver::Driver` impl using `ove_time_get_us` for the
-//! clock and a single one-shot `ove_timer` (re-armed via
-//! `ove_timer_init_ns`) for deadline alarms.
+//! clock and a single one-shot `ove_timer` for deadline alarms.
+//! If the backend refuses an arm, the executor times its event wait
+//! against the same deadline until the alarm can take over again.
 //!
 //! Tick rate is pinned to 1 MHz (microseconds) by the
 //! `tick-hz-1_000_000` feature on `embassy-time` — matches the native
@@ -21,6 +22,7 @@
 use core::cell::RefCell;
 use core::ptr;
 use core::task::Waker;
+use core::time::Duration;
 
 use ::critical_section::Mutex as CsMutex;
 use embassy_time_driver::Driver;
@@ -40,27 +42,35 @@ struct AlarmTimer {
 unsafe impl Send for AlarmTimer {}
 unsafe impl Sync for AlarmTimer {}
 
+struct AlarmState {
+    queue: Queue,
+    /// Earliest deadline in µs without a native alarm, or MAX if none.
+    fallback: u64,
+}
+
 pub(crate) struct OveTimeDriver {
-    /// Sorted wake queue keyed by absolute µs deadlines. Lives under
+    /// Wake queue keyed by absolute µs deadlines. Lives under
     /// a critical-section mutex so the alarm callback (running in a
     /// workqueue on Zephyr and NuttX, the timer service task on FreeRTOS,
     /// or an owned dispatcher thread on the host test backend) can drain
     /// expired wakers concurrently with user code registering new ones.
-    queue: CsMutex<RefCell<Queue>>,
+    state: CsMutex<RefCell<AlarmState>>,
     /// Single re-armable one-shot alarm. Initialised lazily by
     /// `schedule_wake` the first time it sees a deadline.
     alarm: InitMut<AlarmTimer>,
 }
 
 // SAFETY: `OveTimeDriver` is the singleton embassy time driver.  Its
-// `queue` field is a `CsMutex<RefCell<Queue<_>>>` which synchronises
-// access via `critical_section`; `alarm: InitMut<AlarmTimer>` is touched
-// only by the scheduler thread once initialised.
+// state and alarm are accessed under the same critical section by
+// the executor, wake registration and the timer callback.
 unsafe impl Send for OveTimeDriver {}
 unsafe impl Sync for OveTimeDriver {}
 
 embassy_time_driver::time_driver_impl!(static DRIVER: OveTimeDriver = OveTimeDriver {
-    queue: CsMutex::new(RefCell::new(Queue::new())),
+    state: CsMutex::new(RefCell::new(AlarmState {
+        queue: Queue::new(),
+        fallback: u64::MAX,
+    })),
     alarm: InitMut::new(),
 });
 
@@ -81,17 +91,7 @@ impl Driver for OveTimeDriver {
     }
 
     fn schedule_wake(&self, at: u64, waker: &Waker) {
-        ::critical_section::with(|cs| {
-            let mut q = self.queue.borrow(cs).borrow_mut();
-            if q.schedule_wake(at, waker) {
-                // The head of the queue has changed (this deadline is
-                // earlier than any pending one). Reprogram the alarm to
-                // fire at the new soonest deadline.
-                let now = self.now();
-                let next = q.next_expiration(now);
-                self.reprogram_alarm(next, now);
-            }
-        });
+        self.update(Some((at, waker)));
     }
 }
 
@@ -99,12 +99,54 @@ impl Driver for OveTimeDriver {
 /// engine's timer range.  Longer waits are covered by re-arming.
 const MAX_ALARM_NS: u64 = 3_600 * 1_000_000_000;
 
+/// Service an expired fallback even if unrelated events keep arriving.
+/// Only the executor calls this, just before blocking outside the lock.
+pub(super) fn fallback_wait() -> Option<Duration> {
+    ::critical_section::with(|cs| {
+        let mut state = DRIVER.state.borrow(cs).borrow_mut();
+        if state.fallback == u64::MAX {
+            return None;
+        }
+        let now = DRIVER.now();
+        if state.fallback <= now {
+            DRIVER.refresh(&mut state, now);
+        }
+        (state.fallback != u64::MAX)
+            .then(|| Duration::from_micros((state.fallback - now).min(MAX_ALARM_NS / 1_000)))
+    })
+}
+
 impl OveTimeDriver {
+    fn update(&self, registration: Option<(u64, &Waker)>) {
+        let notify = ::critical_section::with(|cs| {
+            let mut state = self.state.borrow(cs).borrow_mut();
+            if let Some((at, waker)) = registration
+                && !state.queue.schedule_wake(at, waker)
+            {
+                return false;
+            }
+            let previous = state.fallback;
+            self.refresh(&mut state, self.now());
+            state.fallback < previous
+        });
+        // A callback can fire before any task is due (e.g. a capped
+        // alarm). Interrupt an indefinite or later wait even in that case.
+        if notify {
+            super::executor::signal_pender();
+        }
+    }
+
+    fn refresh(&self, state: &mut AlarmState, now: u64) {
+        let next = state.queue.next_expiration(now);
+        state.fallback = self.reprogram_alarm(next, now);
+    }
+
     /// Re-arm the alarm to fire at absolute deadline `at_us` (in
     /// microseconds), given the current time `now_us`. If `at_us` is
     /// the sentinel `u64::MAX` (queue empty) we disarm; embassy_time_
     /// queue_utils uses MAX to mean "no scheduled wake".
-    fn reprogram_alarm(&self, at_us: u64, now_us: u64) {
+    /// Return the deadline the executor must cover, or MAX if none.
+    fn reprogram_alarm(&self, at_us: u64, now_us: u64) -> u64 {
         // Ensure the alarm exists. Construct on first use.
         if self.alarm.try_get().is_none() {
             self.ensure_alarm();
@@ -112,13 +154,14 @@ impl OveTimeDriver {
         let handle = self.alarm.get().handle;
 
         if at_us == u64::MAX {
-            // Empty queue. Stop the alarm so we don't fire spuriously.
+            // A refused stop is harmless. A stale callback checks the
+            // current queue and clock before waking any task.
             // SAFETY: handle came from ove_timer_init_ns; stop is
             // idempotent.
             unsafe {
                 let _ = bindings::ove_timer_stop(handle);
             }
-            return;
+            return u64::MAX;
         }
 
         // Compute the delay. Saturating sub guards against the wake
@@ -139,7 +182,7 @@ impl OveTimeDriver {
         // because xTimerCreateStatic was called on a slot the kernel
         // still held in its daemon-task list).
         let rc = unsafe { bindings::ove_timer_set_period_ns(handle, delay_ns) };
-        debug_assert_eq!(rc, 0, "alarm re-arm refused");
+        if rc == 0 { u64::MAX } else { at_us }
     }
 
     /// Lazily construct the alarm timer.
@@ -205,10 +248,5 @@ impl OveTimeDriver {
 ///  - FreeRTOS: timer service task (non-ISR).
 ///  - NuttX: high-priority workqueue thread (non-ISR).
 extern "C" fn alarm_fired(_timer: bindings::ove_timer_t, _user_data: *mut ::core::ffi::c_void) {
-    ::critical_section::with(|cs| {
-        let now = DRIVER.now();
-        let mut q = DRIVER.queue.borrow(cs).borrow_mut();
-        let next = q.next_expiration(now);
-        DRIVER.reprogram_alarm(next, now);
-    });
+    DRIVER.update(None);
 }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
+mod async_alarm;
 mod async_gpio;
 
 static CHECKS: AtomicU32 = AtomicU32::new(0);
@@ -123,6 +124,7 @@ fn main() -> std::process::ExitCode {
     );
     // Only the two deliveries above may wake the armed queue.
     check(count.0.load(Ordering::Acquire) == 2, "no_extra_wake");
+    async_alarm::run();
     let failures = FAILURES.load(Ordering::Acquire);
     let mode = if cfg!(zero_heap) { "zero" } else { "heap" };
     println!(

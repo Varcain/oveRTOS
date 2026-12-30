@@ -6,7 +6,7 @@ rust-version = "1.95"
 
 [features]
 async-semaphore = ["ove/async"]
-async-queue = ["ove/async", "dep:static_cell"]
+async-queue = ["ove/async", "dep:static_cell", "dep:embassy-executor", "dep:embassy-time"]
 freertos-posix = []
 uart = ["ove/async", "dep:static_cell"]
 
@@ -41,3 +41,5 @@ embedded-io = "0.7"
 log = "0.4"
 static_assertions = "1.1"
 static_cell = { version = "=2.1.1", optional = true }
+embassy-executor = { version = "0.7", default-features = false, optional = true }
+embassy-time = { version = "0.4", default-features = false, optional = true }

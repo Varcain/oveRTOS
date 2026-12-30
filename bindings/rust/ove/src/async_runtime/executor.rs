@@ -104,7 +104,7 @@ impl Executor {
     /// Run the executor forever. Initialises the pender event, calls
     /// `init(spawner)` once to spawn the initial task set, then loops:
     /// `poll()` to advance ready tasks, then `ove_event_wait` until
-    /// the next waker fires.
+    /// the next waker fires or a refused alarm deadline is due.
     pub fn run(&'static mut self, init: impl FnOnce(Spawner)) -> ! {
         // Lazy-init the pender event on first run.  Idempotent: if a
         // previous Executor::take + run cycle happened we keep the
@@ -125,10 +125,13 @@ impl Executor {
             unsafe {
                 self.inner.poll();
             }
-            // Block on ove_event_wait — yields the CPU to the RTOS
-            // scheduler. SysTick or any other interrupt that signals
-            // a waker will fire __pender, which signals this event.
-            let _ = PENDER_EVENT.get().wait();
+            // A refusal racing this decision latches the same event as
+            // a task wake. Recheck the clock after every poll.
+            let event = PENDER_EVENT.get();
+            let _ = match super::time_driver::fallback_wait() {
+                Some(delay) => event.wait_for(delay),
+                None => event.wait(),
+            };
         }
     }
 }
@@ -157,6 +160,10 @@ fn make_pender_event() -> Result<Event> {
 /// use `null_mut()` and route via the global `PENDER_EVENT`.
 #[unsafe(no_mangle)]
 extern "Rust" fn __pender(_context: *mut ()) {
+    signal_pender();
+}
+
+pub(super) fn signal_pender() {
     // PENDER_EVENT may not be initialised yet if a stray waker fires
     // before run() — e.g. during task setup. Tolerate that.
     let Some(evt) = PENDER_EVENT.try_get() else {

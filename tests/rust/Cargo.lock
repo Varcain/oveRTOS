@@ -424,6 +424,8 @@ dependencies = [
 name = "ove-tests"
 version = "0.1.0"
 dependencies = [
+ "embassy-executor",
+ "embassy-time",
  "embedded-hal 1.0.0",
  "embedded-io 0.7.1",
  "log",

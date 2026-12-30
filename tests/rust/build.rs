@@ -29,6 +29,8 @@ fn main() {
         println!("cargo:rustc-link-search=native={stub_lib_dir}");
         println!("cargo:rustc-link-lib=static:+whole-archive=ove_stub");
         println!("cargo:rustc-link-arg-bin=async-queue=-Wl,--wrap=ove_hal_gpio_irq_hw_enable");
+        println!("cargo:rustc-link-arg-bin=async-queue=-Wl,--wrap=ove_timer_set_period_ns");
+        println!("cargo:rustc-link-arg-bin=async-queue=-Wl,--wrap=ove_timer_stop");
         println!("cargo:rustc-link-lib=dylib=pthread");
         println!("cargo:rustc-link-lib=dylib=rt");
         // Cargo does not track the C library, so without this a rebuilt
