@@ -83,7 +83,7 @@ What each `ove_*` peripheral wrapper resolves to per backend. These are useful w
 |---|---|
 | FreeRTOS/STM32 | `HAL_UART_Init()`, RXNE interrupt, `HAL_UART_Transmit()` |
 | Zephyr | `uart_configure()`, IRQ-driven byte RX and polled TX. F746 uses USART6 for `OVE_UART_DATA` and reserves USART1 for the console. |
-| NuttX | `/dev/ttyS*`, termios, RX polling thread |
+| NuttX | `/dev/ttyS*`, termios, RX polling thread and a retained file for TX and drain. F746 uses USART6 (normally `/dev/ttyS1`) for `OVE_UART_DATA` and reserves USART1 for the console. AN500 reserves the configured CMSDK console. |
 
 ### SPI (`ove/spi.h`)
 

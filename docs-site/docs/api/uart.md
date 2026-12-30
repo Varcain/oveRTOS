@@ -4,11 +4,13 @@ Header: `ove/uart.h` | Kconfig: `CONFIG_OVE_UART` | Selects: `OVE_SYNC`, `OVE_ST
 
 ## Overview
 
-Multi-instance UART driver with configurable baud rate and framing, interrupt-driven RX buffering (via `ove_stream`), and thread-safe TX.
+Multi-instance UART driver with configurable baud rate and framing, RX buffering via `ove_stream`, and thread-safe TX.
 
 Each instance has one owner. The common layer accepts indices 0–999 on NuttX and POSIX and 0–31 elsewhere. The backend determines which ports exist. A competing open returns `OVE_ERR_BUSY` until cleanup finishes. Both open functions leave the output handle unchanged on failure.
 
-Use `OVE_UART_DATA` to select the board data port. On STM32F746G-Discovery with FreeRTOS or Zephyr this selects USART6 on the Arduino header (PC6 TX, PC7 RX). Instance 0 is reserved for the USART1 console and returns `OVE_ERR_BUSY`. These backends reject other indices on this board. Simulators retain their native mapping for index 1.
+Use `OVE_UART_DATA` to select the board data port. On STM32F746G-Discovery this selects USART6 on the Arduino header (PC6 TX, PC7 RX). Instance 0 is reserved for the USART1 console and returns `OVE_ERR_BUSY`. All three backends reject other indices on this board. Simulators retain their native mapping for index 1.
+
+On NuttX, close the UART in the task group that opened it, before that group exits. This lets the owner join the RX polling thread and close its descriptor. Other task groups may read, write and flush. A failed drain returns `OVE_ERR_BUS_ERROR`. On AN500, the configured CMSDK console port is reserved.
 
 Zephyr reserves the device selected by `zephyr,console` on all boards. Its byte-oriented RX path rejects nine data bits with `OVE_ERR_NOT_SUPPORTED`. Open and close from thread context on single-core targets.
 

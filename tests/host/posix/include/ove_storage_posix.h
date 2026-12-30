@@ -347,6 +347,9 @@ typedef struct ove_mqtt_client ove_mqtt_client_storage_t;
 
 #ifdef CONFIG_OVE_UART
 struct ove_uart {
+#ifdef UART_TEST_NUTTX
+	struct file *file;
+#endif
 	unsigned int instance;
 	uint32_t baudrate;
 	ove_stream_storage_t rx_stream_storage;

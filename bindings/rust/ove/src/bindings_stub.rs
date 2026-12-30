@@ -355,7 +355,7 @@ pub const OVE_HTTPD_ERROR_ESCAPED_SIZE: u32 = 192;
 pub const OVE_HTTPD_MAX_ROUTES: u32 = 16;
 #[doc = " @brief Maximum path segments for parsing (e.g. /api/leds/0 = 3)."]
 pub const OVE_HTTPD_MAX_SEGMENTS: u32 = 8;
-#[doc = " @brief Logical data port. FreeRTOS on STM32F746G-Discovery routes it\n to USART6 (PC6 TX, PC7 RX) and reserves instance 0 for the console.\n Other targets may use native index 1. Availability depends on the board."]
+#[doc = " @brief Logical data port. STM32F746G-Discovery routes it\n to USART6 (PC6 TX, PC7 RX) and reserves instance 0 for the console.\n Other targets may use native index 1. Availability depends on the board."]
 pub const OVE_UART_DATA: u32 = 1;
 #[doc = " Maximum data bytes per ove_i2c_reg_write() call."]
 pub const OVE_I2C_REG_WRITE_MAX: u32 = 32;
@@ -4388,7 +4388,7 @@ unsafe extern "C" {
     pub fn ove_uart_bytes_available(uart: ove_uart_t) -> usize;
 }
 unsafe extern "C" {
-    #[doc = " @brief Flush the TX hardware buffer.\n\n Waits for the TX mutex without a timeout. RX is untouched. FreeRTOS\n STM32 waits for transmission complete and NuttX calls tcdrain().\n Zephyr performs no additional drain after acquiring the mutex, so\n the last byte may still be on the wire.\n\n @param[in] uart  UART handle.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Flush the TX hardware buffer.\n\n Waits for the TX mutex without a timeout. RX is untouched. FreeRTOS\n STM32 waits for transmission complete. NuttX requests a terminal\n drain and returns @c OVE_ERR_BUS_ERROR if that request fails.\n Zephyr performs no additional drain after acquiring the mutex, so\n the last byte may still be on the wire.\n\n @param[in] uart  UART handle.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_uart_flush(uart: ove_uart_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

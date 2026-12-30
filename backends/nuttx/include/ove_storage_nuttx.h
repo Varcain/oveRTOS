@@ -342,6 +342,7 @@ typedef struct ove_mqtt_client ove_mqtt_client_storage_t;
 /* ── Bus drivers ─────────────────────────────────────────────────── */
 
 #ifdef CONFIG_OVE_UART
+struct file;
 struct ove_uart {
 	unsigned int instance;
 	uint32_t baudrate;
@@ -351,9 +352,10 @@ struct ove_uart {
 	size_t rx_buf_size;
 	ove_mutex_storage_t tx_mtx_storage;
 	ove_mutex_t tx_mtx;
+	struct file *file;
 	int fd;
 	pthread_t rx_thread;
-	volatile int running;
+	int running;
 };
 
 typedef struct ove_uart ove_uart_storage_t;

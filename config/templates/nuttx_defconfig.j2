@@ -147,6 +147,9 @@ CONFIG_LIBCXXTOOLCHAIN=y
 CONFIG_{{ console.instance }}_BAUD={{ console.baud }}
 CONFIG_{{ console.instance }}_RXBUFSIZE={{ console.rx_buffer_size }}
 {% endif %}
+{% if config.get("CONFIG_OVE_BOARD_STM32F746G_DISCO") == True and config.get("CONFIG_OVE_UART") == True %}
+CONFIG_STM32F7_USART6=y
+{% endif %}
 
 {% set display = board.get("display", {}) %}
 {% if board.get("board", {}).get("mcu_family") == "stm32f7" and display %}

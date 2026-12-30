@@ -15,11 +15,11 @@
  * @brief UART serial bus driver.
  *
  * Provides a portable, multi-instance UART API with configurable baud
- * rate and framing, interrupt-driven RX buffering, thread-safe TX, and
+ * rate and framing, RX buffering, thread-safe TX, and
  * blocking read/write with timeout.
  *
- * RX bytes are buffered internally via an @ref ove_stream.  Backend ISR
- * handlers push received bytes through @ref ove_uart_rx_isr_push() which
+ * RX bytes are buffered internally via an @ref ove_stream. Backend ISRs
+ * or a polling thread push bytes through @ref ove_uart_rx_isr_push() which
  * the portable layer provides.
  *
  * Each instance has one owner from open through cleanup. A competing
@@ -29,7 +29,8 @@
  *
  * Coordinate all users before closing. Finish outstanding operations,
  * prevent new calls and keep callback data alive through the last callback.
- * Never close from an RX callback.
+ * Never close from an RX callback. On NuttX, close in the opening task
+ * group before it exits. Other task groups may read, write and flush.
  *
  * Two allocation strategies are supported:
  * - @c _create() / @c _destroy() — heap-allocated.  Available only when
@@ -81,7 +82,7 @@ typedef enum {
 /* ── Configuration ───────────────────────────────────────────────── */
 
 /**
- * @brief Logical data port. FreeRTOS on STM32F746G-Discovery routes it
+ * @brief Logical data port. STM32F746G-Discovery routes it
  * to USART6 (PC6 TX, PC7 RX) and reserves instance 0 for the console.
  * Other targets may use native index 1. Availability depends on the board.
  */
@@ -185,7 +186,8 @@ size_t ove_uart_bytes_available(ove_uart_t uart);
  * @brief Flush the TX hardware buffer.
  *
  * Waits for the TX mutex without a timeout. RX is untouched. FreeRTOS
- * STM32 waits for transmission complete and NuttX calls tcdrain().
+ * STM32 waits for transmission complete. NuttX requests a terminal
+ * drain and returns @c OVE_ERR_BUS_ERROR if that request fails.
  * Zephyr performs no additional drain after acquiring the mutex, so
  * the last byte may still be on the wire.
  *
