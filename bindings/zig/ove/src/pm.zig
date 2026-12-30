@@ -50,8 +50,9 @@ pub const Cfg = struct {
 
 /// Initialise the PM subsystem.
 ///
-/// Serialize initialization and teardown. Keep other application threads
-/// and ISRs out of PM during both calls. Never call either from a PM callback.
+/// Only one setup can succeed. Ordinary calls require completed setup.
+/// Activity and state reads remain ISR-safe. Never initialize or tear
+/// down PM from a PM callback. NuttX workers use a separate file table.
 pub fn init(cfg: Cfg) Error!void {
     const c_cfg = c.ove_pm_cfg{
         .idle_threshold_ms = cfg.idle_threshold_ms,
@@ -63,10 +64,12 @@ pub fn init(cfg: Cfg) Error!void {
 
 /// Tear down the PM subsystem.
 ///
-/// On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
-/// After startup, call from a thread that can block. Teardown joins the
-/// worker, waiting for any sleep interval and callbacks to finish. The join
-/// may consume pending or incoming notifications in the caller's slot 0.
+/// During setup this returns without stopping PM. Otherwise it waits for
+/// any shutdown in progress or closes admission and waits for the worker,
+/// active calls and callbacks. Keep callback data alive through shutdown.
+/// Call from a thread that can block. FreeRTOS removes a dormant worker
+/// before scheduler startup. Its join after startup may consume pending
+/// or incoming notifications in the caller's slot 0.
 pub fn deinit() void {
     c.ove_pm_deinit();
 }
@@ -162,8 +165,7 @@ pub fn setPolicy(
 /// Register a transition notification callback using a comptime function.
 ///
 /// The callback runs on the PM thread with the PM lock held, so it must not
-/// call PM functions other than `activity` and `getState`; unregistering
-/// waits for a running call.
+/// call PM functions other than `activity` and `getState`.
 pub fn notifyRegister(
     comptime callback: fn (Event, State, State) void,
 ) Error!void {
@@ -175,7 +177,9 @@ pub fn notifyRegister(
     try err.fromCode(c.ove_pm_notify_register(&Trampoline.invoke, null));
 }
 
-/// Register a raw C notification callback.
+/// Register a raw C notification callback under the same lock as `notifyRegister`.
+/// Keep data alive until all matching registrations have been removed
+/// successfully or shutdown completes.
 pub fn notifyRegisterRaw(
     cb: ?*const fn (c.ove_pm_event_t, c.ove_pm_state_t, c.ove_pm_state_t, ?*anyopaque) callconv(.c) void,
     user_data: ?*anyopaque,
@@ -184,6 +188,8 @@ pub fn notifyRegisterRaw(
 }
 
 /// Unregister a raw C notification callback.
+/// Success waits for any running call and removes one registration.
+/// Refusal during shutdown can return while the callback is running.
 pub fn notifyUnregisterRaw(
     cb: ?*const fn (c.ove_pm_event_t, c.ove_pm_state_t, c.ove_pm_state_t, ?*anyopaque) callconv(.c) void,
     user_data: ?*anyopaque,

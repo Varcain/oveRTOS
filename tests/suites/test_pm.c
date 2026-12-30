@@ -1108,6 +1108,54 @@ static void test_pm_idle_process_no_transition_when_active(void **state)
 	ove_pm_deinit();
 }
 
+static volatile int policy_entered;
+static volatile int shutdown_started;
+static volatile int shutdown_done;
+static int shutdown_waited;
+
+static ove_pm_state_t blocking_policy(ove_pm_state_t current, uint32_t idle_ms,
+				      uint32_t next_timeout_ms, void *user_data)
+{
+	(void)current;
+	(void)idle_ms;
+	(void)next_timeout_ms;
+	(void)user_data;
+	TEST_FLAG_SET(policy_entered, 1);
+	shutdown_waited = wait_for_flag(&shutdown_started, 1, 5000) &&
+			  !wait_for_flag(&shutdown_done, 1, 50);
+	/* Avoid reacquiring the mutex even if shutdown returned early. */
+	return OVE_PM_STATE_ACTIVE;
+}
+
+static void shutdown_entry(void *arg)
+{
+	(void)arg;
+	if (wait_for_flag(&policy_entered, 1, 5000)) {
+		TEST_FLAG_SET(shutdown_started, 1);
+		ove_pm_deinit();
+		TEST_FLAG_SET(shutdown_done, 1);
+	}
+}
+
+static void test_pm_deinit_waits_for_policy(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(ove_pm_init(&default_cfg));
+	OVE_TEST_ASSERT_OK(ove_pm_set_policy(blocking_policy, NULL));
+	policy_entered = shutdown_started = shutdown_done = shutdown_waited = 0;
+	OVE_TEST_STORAGE(ove_thread_storage_t, t_stor);
+	OVE_TEST_STACK(t_stack, 2048);
+	ove_thread_t th;
+	OVE_TEST_ASSERT_OK(
+		ove_test_thread_run(&th, &t_stor, "pm_stop", shutdown_entry, NULL, t_stack, 2048));
+	ove_pm_idle_process();
+	int done = wait_for_flag(&shutdown_done, 1, 5000);
+	ove_test_thread_destroy(th);
+	ove_pm_deinit();
+	assert_true(done);
+	assert_true(shutdown_waited);
+}
+
 static void test_pm_rapid_init_deinit_cycles(void **state)
 {
 	(void)state;
@@ -1211,6 +1259,7 @@ int test_pm_run(void)
 
 		/* 9. Integration */
 		cmocka_unit_test_setup(test_pm_idle_process_no_transition_when_active, pm_setup),
+		cmocka_unit_test_setup(test_pm_deinit_waits_for_policy, pm_setup),
 		cmocka_unit_test_setup(test_pm_rapid_init_deinit_cycles, pm_setup),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

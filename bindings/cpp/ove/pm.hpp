@@ -53,8 +53,9 @@ using Stats = ove_pm_stats;
 /**
  * @brief Initialise the PM subsystem.
  *
- * Serialize initialization and teardown. Keep other application threads
- * and ISRs out of PM during both calls. Never call either from a PM callback.
+ * Only one setup can succeed. Ordinary calls require completed setup.
+ * Activity and state reads remain ISR-safe. Never initialize or tear
+ * down PM from a PM callback. NuttX workers use a separate file table.
  *
  * @param[in] cfg Configuration parameters.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error
@@ -68,10 +69,12 @@ using Stats = ove_pm_stats;
 /**
  * @brief Tear down the PM subsystem and release resources.
  *
- * On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
- * After startup, call from a thread that can block. Teardown joins the
- * worker, waiting for any sleep interval and callbacks to finish. The join
- * may consume pending or incoming notifications in the caller's slot 0.
+ * During setup this returns without stopping PM. Otherwise it waits for
+ * any shutdown in progress or closes admission and waits for the worker,
+ * active calls and callbacks. Keep callback data alive through shutdown.
+ * Call from a thread that can block. FreeRTOS removes a dormant worker
+ * before scheduler startup. Its join after startup may consume pending
+ * or incoming notifications in the caller's slot 0.
  */
 inline void deinit()
 {
@@ -199,7 +202,8 @@ inline void activity()
  *
  * The callback runs on the PM thread with the PM lock held, so it must not
  * call PM functions other than activity() and get_state(); see
- * @ref ove_pm_notify_fn.
+ * @ref ove_pm_notify_fn. Keep data alive through successful removal of
+ * every matching registration or shutdown.
  *
  * @param[in] cb Callback invoked on PRE_SLEEP and POST_WAKE.
  * @param[in] user_data Opaque pointer forwarded to the callback.
@@ -214,6 +218,8 @@ inline void activity()
 
 /**
  * @brief Unregister a transition notification callback.
+ * Success waits for any running call and removes one registration.
+ * Refusal during shutdown can return while the callback is running.
  * @param[in] cb Previously registered callback.
  * @param[in] user_data Pointer that was passed at registration time.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error

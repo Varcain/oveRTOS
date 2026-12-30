@@ -13,6 +13,7 @@
 #include "ove/pm.h"
 #include "ove/hal/hal_pm.h"
 #include "ove/sync.h"
+#include "ove/thread.h"
 #include "ove/time.h"
 #include "ove/log.h"
 #include "ove_backend_common.h"
@@ -48,8 +49,6 @@ struct pm_notifier_entry {
 
 static struct {
 	/* State machine */
-	ove_pm_state_t current_state;
-	int activity_flag;
 	uint64_t last_activity_us;
 	uint64_t state_entry_us;
 
@@ -80,18 +79,55 @@ static struct {
 	/* Thread safety */
 	ove_mutex_storage_t mtx_storage;
 	ove_mutex_t mtx;
-
-	int initialized;
 } pm_ctx;
+
+/* ISR access remains atomic even while setup clears pm_ctx. */
+static ove_pm_state_t current_state;
+static int activity_flag;
+
+/* The low two bits control admission. Count users before they can wait
+ * for the mutex, including idle processing while its policy runs unlocked. */
+enum { PM_OFF, PM_STARTING, PM_RUNNING, PM_STOPPING, PM_USER = 4, PM_PHASE_MASK = PM_USER - 1 };
+static uint32_t lifecycle;
+
+static bool pm_admit(void)
+{
+	uint32_t state = __atomic_load_n(&lifecycle, __ATOMIC_ACQUIRE);
+	while ((state & PM_PHASE_MASK) == PM_RUNNING && state <= UINT32_MAX - PM_USER) {
+		if (__atomic_compare_exchange_n(&lifecycle, &state, state + PM_USER, false,
+						__ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
+			return true;
+	}
+	return false;
+}
+
+static void pm_leave(void)
+{
+	__atomic_fetch_sub(&lifecycle, PM_USER, __ATOMIC_RELEASE);
+}
+
+static bool pm_lock(void)
+{
+	if (!pm_admit())
+		return false;
+	OVE_LOCK_INFINITE(pm_ctx.mtx);
+	return true;
+}
+
+static void pm_unlock(void)
+{
+	ove_mutex_unlock(pm_ctx.mtx);
+	pm_leave();
+}
 
 static inline ove_pm_state_t current_state_load(void)
 {
-	return __atomic_load_n(&pm_ctx.current_state, __ATOMIC_ACQUIRE);
+	return __atomic_load_n(&current_state, __ATOMIC_ACQUIRE);
 }
 
 static inline void current_state_store(ove_pm_state_t state)
 {
-	__atomic_store_n(&pm_ctx.current_state, state, __ATOMIC_RELEASE);
+	__atomic_store_n(&current_state, state, __ATOMIC_RELEASE);
 }
 
 /* ── Default policy ─────────────────────────────────────────────────── */
@@ -164,30 +200,35 @@ int ove_pm_init(const struct ove_pm_cfg *cfg)
 	if (!cfg)
 		return OVE_ERR_INVALID_PARAM;
 
-	if (pm_ctx.initialized)
+	uint32_t expected = PM_OFF;
+	if (!__atomic_compare_exchange_n(&lifecycle, &expected, PM_STARTING, false,
+					 __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 		return OVE_ERR_INVALID_PARAM;
 
 	memset(&pm_ctx, 0, sizeof(pm_ctx));
 	pm_ctx.cfg = *cfg;
+	__atomic_store_n(&activity_flag, 0, __ATOMIC_RELEASE);
 	current_state_store(OVE_PM_STATE_ACTIVE);
 	pm_ctx.policy_fn = default_policy;
 	pm_ctx.last_activity_us = pm_now_us();
 	pm_ctx.state_entry_us = pm_ctx.last_activity_us;
 
 	rc = ove_mutex_init(&pm_ctx.mtx, &pm_ctx.mtx_storage);
-	if (rc != OVE_OK)
+	if (rc != OVE_OK) {
+		__atomic_store_n(&lifecycle, PM_OFF, __ATOMIC_RELEASE);
 		return rc;
+	}
 
-	pm_ctx.initialized = 1;
 	pm_ctx.transition_count[OVE_PM_STATE_ACTIVE] = 1;
 
 	rc = ove_hal_pm_setup();
 	if (rc != OVE_OK) {
 		ove_mutex_deinit(pm_ctx.mtx);
-		pm_ctx.initialized = 0;
+		__atomic_store_n(&lifecycle, PM_OFF, __ATOMIC_RELEASE);
 		return rc;
 	}
 
+	__atomic_store_n(&lifecycle, PM_RUNNING, __ATOMIC_RELEASE);
 	OVE_LOG_INF("pm: initialized (idle=%u ms, standby=%u ms, deep=%u ms)",
 		    (unsigned int)cfg->idle_threshold_ms, (unsigned int)cfg->standby_threshold_ms,
 		    (unsigned int)cfg->deep_sleep_threshold_ms);
@@ -196,12 +237,26 @@ int ove_pm_init(const struct ove_pm_cfg *cfg)
 
 void ove_pm_deinit(void)
 {
-	if (!pm_ctx.initialized)
-		return;
+	uint32_t state = __atomic_load_n(&lifecycle, __ATOMIC_ACQUIRE);
+	for (;;) {
+		if ((state & PM_PHASE_MASK) != PM_RUNNING) {
+			while ((state & PM_PHASE_MASK) == PM_STOPPING) {
+				ove_thread_sleep_ms(1);
+				state = __atomic_load_n(&lifecycle, __ATOMIC_ACQUIRE);
+			}
+			return;
+		}
+		uint32_t closing = state - PM_RUNNING + PM_STOPPING;
+		if (__atomic_compare_exchange_n(&lifecycle, &state, closing, false,
+						__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			break;
+	}
 
 	ove_hal_pm_teardown();
+	while (__atomic_load_n(&lifecycle, __ATOMIC_ACQUIRE) != PM_STOPPING)
+		ove_thread_sleep_ms(1);
 	ove_mutex_deinit(pm_ctx.mtx);
-	pm_ctx.initialized = 0;
+	__atomic_store_n(&lifecycle, PM_OFF, __ATOMIC_RELEASE);
 
 	OVE_LOG_INF("pm: deinitialized");
 }
@@ -213,16 +268,12 @@ int ove_pm_set_state(ove_pm_state_t state)
 	uint64_t now;
 	ove_pm_state_t old;
 
-	if (!pm_ctx.initialized)
+	if (state >= OVE_PM_STATE_COUNT || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
-	if (state >= OVE_PM_STATE_COUNT)
-		return OVE_ERR_INVALID_PARAM;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	old = current_state_load();
 	if (old == state) {
-		ove_mutex_unlock(pm_ctx.mtx);
+		pm_unlock();
 		return OVE_OK;
 	}
 
@@ -243,7 +294,7 @@ int ove_pm_set_state(ove_pm_state_t state)
 		pm_ctx.last_activity_us = now;
 	}
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_OK;
 }
 
@@ -254,7 +305,7 @@ ove_pm_state_t ove_pm_get_state(void)
 
 void ove_pm_activity(void)
 {
-	__atomic_store_n(&pm_ctx.activity_flag, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&activity_flag, 1, __ATOMIC_RELEASE);
 }
 
 /* ── Wake sources ───────────────────────────────────────────────────── */
@@ -263,21 +314,19 @@ int ove_pm_wake_register(const struct ove_pm_wake_src *src)
 {
 	int i;
 
-	if (!src || !pm_ctx.initialized)
+	if (!src || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	for (i = 0; i < CONFIG_OVE_PM_MAX_WAKE_SOURCES; i++) {
 		if (!pm_ctx.wake_table[i].registered) {
 			pm_ctx.wake_table[i].src = *src;
 			pm_ctx.wake_table[i].registered = 1;
-			ove_mutex_unlock(pm_ctx.mtx);
+			pm_unlock();
 			return OVE_OK;
 		}
 	}
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_ERR_NO_MEMORY;
 }
 
@@ -285,21 +334,19 @@ int ove_pm_wake_unregister(const struct ove_pm_wake_src *src)
 {
 	int i;
 
-	if (!src || !pm_ctx.initialized)
+	if (!src || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	for (i = 0; i < CONFIG_OVE_PM_MAX_WAKE_SOURCES; i++) {
 		if (pm_ctx.wake_table[i].registered &&
 		    wake_src_match(&pm_ctx.wake_table[i].src, src)) {
 			pm_ctx.wake_table[i].registered = 0;
-			ove_mutex_unlock(pm_ctx.mtx);
+			pm_unlock();
 			return OVE_OK;
 		}
 	}
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_ERR_NOT_REGISTERED;
 }
 
@@ -309,10 +356,8 @@ int ove_pm_domain_request(ove_pm_domain_t domain)
 {
 	int rc = OVE_OK;
 
-	if (domain >= OVE_PM_DOMAIN_COUNT || !pm_ctx.initialized)
+	if (domain >= OVE_PM_DOMAIN_COUNT || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	if (pm_ctx.domain_refcount[domain] == 0)
 		rc = ove_hal_pm_domain_enable(domain);
@@ -320,7 +365,7 @@ int ove_pm_domain_request(ove_pm_domain_t domain)
 	if (rc == OVE_OK)
 		pm_ctx.domain_refcount[domain]++;
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return rc;
 }
 
@@ -328,13 +373,11 @@ int ove_pm_domain_release(ove_pm_domain_t domain)
 {
 	int rc = OVE_OK;
 
-	if (domain >= OVE_PM_DOMAIN_COUNT || !pm_ctx.initialized)
+	if (domain >= OVE_PM_DOMAIN_COUNT || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
 
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
-
 	if (pm_ctx.domain_refcount[domain] <= 0) {
-		ove_mutex_unlock(pm_ctx.mtx);
+		pm_unlock();
 		return OVE_ERR_INVALID_PARAM;
 	}
 
@@ -343,29 +386,30 @@ int ove_pm_domain_release(ove_pm_domain_t domain)
 	if (pm_ctx.domain_refcount[domain] == 0)
 		rc = ove_hal_pm_domain_disable(domain);
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return rc;
 }
 
 int ove_pm_domain_get_refcount(ove_pm_domain_t domain)
 {
-	if (domain >= OVE_PM_DOMAIN_COUNT || !pm_ctx.initialized)
+	if (domain >= OVE_PM_DOMAIN_COUNT || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
 
-	return pm_ctx.domain_refcount[domain];
+	int count = pm_ctx.domain_refcount[domain];
+	pm_unlock();
+	return count;
 }
 
 /* ── Policy ─────────────────────────────────────────────────────────── */
 
 int ove_pm_set_policy(ove_pm_policy_fn policy, void *user_data)
 {
-	if (!pm_ctx.initialized)
+	if (!pm_lock())
 		return OVE_ERR_INVALID_PARAM;
 
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 	pm_ctx.policy_fn = policy ? policy : default_policy;
 	pm_ctx.policy_user_data = policy ? user_data : NULL;
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_OK;
 }
 
@@ -373,13 +417,11 @@ int ove_pm_set_policy(ove_pm_policy_fn policy, void *user_data)
 
 int ove_pm_notify_register(ove_pm_notify_fn cb, void *user_data)
 {
-	if (!cb || !pm_ctx.initialized)
+	if (!cb || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
 
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
-
 	if (pm_ctx.notifier_count >= CONFIG_OVE_PM_MAX_NOTIFIERS) {
-		ove_mutex_unlock(pm_ctx.mtx);
+		pm_unlock();
 		return OVE_ERR_NO_MEMORY;
 	}
 
@@ -387,7 +429,7 @@ int ove_pm_notify_register(ove_pm_notify_fn cb, void *user_data)
 	pm_ctx.notifiers[pm_ctx.notifier_count].user_data = user_data;
 	pm_ctx.notifier_count++;
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_OK;
 }
 
@@ -395,10 +437,8 @@ int ove_pm_notify_unregister(ove_pm_notify_fn cb, void *user_data)
 {
 	int i;
 
-	if (!cb || !pm_ctx.initialized)
+	if (!cb || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	for (i = 0; i < pm_ctx.notifier_count; i++) {
 		if (pm_ctx.notifiers[i].fn == cb && pm_ctx.notifiers[i].user_data == user_data) {
@@ -409,12 +449,12 @@ int ove_pm_notify_unregister(ove_pm_notify_fn cb, void *user_data)
 			pm_ctx.notifier_count--;
 			pm_ctx.notifiers[pm_ctx.notifier_count].fn = NULL;
 			pm_ctx.notifiers[pm_ctx.notifier_count].user_data = NULL;
-			ove_mutex_unlock(pm_ctx.mtx);
+			pm_unlock();
 			return OVE_OK;
 		}
 	}
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_ERR_NOT_REGISTERED;
 }
 
@@ -426,10 +466,8 @@ int ove_pm_get_stats(struct ove_pm_stats *stats)
 	uint64_t total;
 	int i;
 
-	if (!stats || !pm_ctx.initialized)
+	if (!stats || !pm_lock())
 		return OVE_ERR_INVALID_PARAM;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	now = pm_now_us();
 
@@ -449,7 +487,7 @@ int ove_pm_get_stats(struct ove_pm_stats *stats)
 				       total)
 			  : 10000;
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 	return OVE_OK;
 }
 
@@ -457,10 +495,8 @@ void ove_pm_reset_stats(void)
 {
 	uint64_t now;
 
-	if (!pm_ctx.initialized)
+	if (!pm_lock())
 		return;
-
-	OVE_LOCK_INFINITE(pm_ctx.mtx);
 
 	now = pm_now_us();
 	memset(pm_ctx.time_in_state_us, 0, sizeof(pm_ctx.time_in_state_us));
@@ -468,17 +504,18 @@ void ove_pm_reset_stats(void)
 	pm_ctx.state_entry_us = now;
 	pm_ctx.transition_count[current_state_load()] = 1;
 
-	ove_mutex_unlock(pm_ctx.mtx);
+	pm_unlock();
 }
 
 /* ── Power budget ───────────────────────────────────────────────────── */
 
 int ove_pm_set_budget(uint32_t target_low_power_pct_x100)
 {
-	if (!pm_ctx.initialized)
+	if (!pm_lock())
 		return OVE_ERR_INVALID_PARAM;
 
 	pm_ctx.budget_target_x100 = target_low_power_pct_x100;
+	pm_unlock();
 	return OVE_OK;
 }
 
@@ -487,7 +524,7 @@ int ove_pm_get_budget_status(uint32_t *actual_pct_x100)
 	struct ove_pm_stats stats;
 	int rc;
 
-	if (!actual_pct_x100 || !pm_ctx.initialized)
+	if (!actual_pct_x100)
 		return OVE_ERR_INVALID_PARAM;
 
 	rc = ove_pm_get_stats(&stats);
@@ -499,9 +536,9 @@ int ove_pm_get_budget_status(uint32_t *actual_pct_x100)
 	return OVE_OK;
 }
 
-/* ── Idle processing (called from HAL idle hook) ────────────────────── */
+/* ── Idle processing (called by the PM worker)  ────────────────────── */
 
-void ove_pm_idle_process(void)
+static void idle_step(void)
 {
 	uint64_t now;
 	uint64_t last_activity_us;
@@ -513,11 +550,8 @@ void ove_pm_idle_process(void)
 	ove_pm_state_t old_state;
 	int i;
 
-	if (!pm_ctx.initialized)
-		return;
-
 	/* Exchange avoids losing activity posted between a separate load and clear. */
-	if (__atomic_exchange_n(&pm_ctx.activity_flag, 0, __ATOMIC_ACQ_REL)) {
+	if (__atomic_exchange_n(&activity_flag, 0, __ATOMIC_ACQ_REL)) {
 		OVE_LOCK_INFINITE(pm_ctx.mtx);
 		now = pm_now_us();
 		pm_ctx.last_activity_us = now;
@@ -561,7 +595,7 @@ void ove_pm_idle_process(void)
 	 * activity was posted (the next call handles that). */
 	old_state = current_state_load();
 	if (recommended <= old_state || pm_ctx.last_activity_us != last_activity_us ||
-	    __atomic_load_n(&pm_ctx.activity_flag, __ATOMIC_ACQUIRE)) {
+	    __atomic_load_n(&activity_flag, __ATOMIC_ACQUIRE)) {
 		ove_mutex_unlock(pm_ctx.mtx);
 		return;
 	}
@@ -607,6 +641,18 @@ void ove_pm_idle_process(void)
 	fire_notifications(OVE_PM_EVENT_POST_WAKE, recommended, OVE_PM_STATE_ACTIVE);
 
 	ove_mutex_unlock(pm_ctx.mtx);
+}
+
+void ove_pm_idle_process(void)
+{
+	if (!pm_admit()) {
+		/* A poller can outrank the task starting or stopping it. */
+		if (__atomic_load_n(&lifecycle, __ATOMIC_RELAXED) != PM_OFF)
+			ove_thread_sleep_ms(1);
+		return;
+	}
+	idle_step();
+	pm_leave();
 }
 
 #endif /* CONFIG_OVE_PM */

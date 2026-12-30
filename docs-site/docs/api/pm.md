@@ -73,16 +73,28 @@ Initialise the PM subsystem with `ove_pm_init()`, passing a `struct ove_pm_cfg`:
 
 ## Shutdown and reuse
 
-Serialize `ove_pm_init()` and `ove_pm_deinit()`. Before either call, stop
-application threads and ISRs from entering PM and wait for any existing
-application calls to finish. Never call either function from a PM callback.
+Only one `ove_pm_init()` can succeed at a time. During setup,
+`ove_pm_deinit()` returns without stopping PM. Coordinate startup and
+restart when call ordering matters. Ordinary calls fail or do nothing
+until setup succeeds and once shutdown starts. This includes calls from
+a policy. State reads and activity reports remain ISR-safe, though setup
+resets both values.
 
-On FreeRTOS, shutdown before scheduler startup removes the dormant worker.
-After startup, call `ove_pm_deinit()` from a thread that can block. It waits
-for the worker to finish its current sleep interval and callbacks before
-releasing resources. Keep callback data alive through that wait. The join
-may consume pending or incoming notifications in the caller's slot 0.
-Once teardown returns, the application can initialize PM again.
+Call `ove_pm_deinit()` from a thread that can block. It waits for the worker,
+active operations and callbacks, including any sleep interval. Another
+caller observing shutdown waits for it to finish too. Never initialize or
+tear down PM from a PM callback.
+
+Notifications run under the PM lock from PRE_SLEEP through POST_WAKE.
+Only activity reports and state reads are safe in a notifier. Successful
+unregistration waits for the callback and removes one registration.
+A failed attempt can return while the callback runs. Keep its data alive
+until all matching registrations are removed or shutdown completes.
+
+On NuttX the worker has its own file descriptor table and drops inherited
+nonstandard descriptors before setup returns. On FreeRTOS, shutdown before
+scheduler startup removes the dormant worker. After startup the join may
+consume pending or incoming notifications in the caller's slot 0.
 
 ## API Reference
 

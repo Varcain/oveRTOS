@@ -112,11 +112,12 @@ pub struct Stats {
 
 /// Initialise the PM subsystem.
 ///
-/// Serialize initialization and teardown. Keep other application threads
-/// and ISRs out of PM during both calls. Never call either from a PM callback.
+/// Only one setup can succeed. Ordinary calls require completed setup.
+/// Activity and state reads remain ISR-safe. Never initialize or tear
+/// down PM from a PM callback. NuttX workers use a separate file table.
 ///
 /// # Errors
-/// Returns [`Error::InvalidParam`] if `cfg` values are invalid.
+/// Returns [`Error::InvalidParam`] if PM is starting, running or stopping.
 pub fn init(cfg: &Cfg) -> Result<()> {
     let c_cfg = bindings::ove_pm_cfg {
         idle_threshold_ms: cfg.idle_threshold_ms,
@@ -129,10 +130,12 @@ pub fn init(cfg: &Cfg) -> Result<()> {
 
 /// Tear down the PM subsystem and release resources.
 ///
-/// On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
-/// After startup, call from a thread that can block. Teardown joins the
-/// worker, waiting for any sleep interval and callbacks to finish. The join
-/// may consume pending or incoming notifications in the caller's slot 0.
+/// During setup this returns without stopping PM. Otherwise it waits for
+/// any shutdown in progress or closes admission and waits for the worker,
+/// active calls and callbacks. Keep callback data alive through shutdown.
+/// Call from a thread that can block. FreeRTOS removes a dormant worker
+/// before scheduler startup. Its join after startup may consume pending
+/// or incoming notifications in the caller's slot 0.
 pub fn deinit() {
     unsafe { bindings::ove_pm_deinit() }
 }
@@ -355,7 +358,8 @@ pub fn clear_policy() -> Result<()> {
 /// Raw-pointer variant of [`notify_register`].
 ///
 /// # Safety
-/// The callback and `user_data` must remain valid until unregistered.
+/// Keep the callback and `user_data` valid until all matching registrations
+/// have been removed successfully or shutdown completes.
 pub unsafe fn notify_register_raw(
     cb: bindings::ove_pm_notify_fn,
     user_data: *mut core::ffi::c_void,
@@ -364,7 +368,7 @@ pub unsafe fn notify_register_raw(
     Error::from_code(rc)
 }
 
-/// Raw-pointer variant of [`notify_unregister`].
+/// Raw-pointer variant of [`notify_unregister`] with the same waiting rules.
 ///
 /// # Safety
 /// Must match a previously registered (cb, user_data) pair.
@@ -429,7 +433,7 @@ unsafe extern "C" fn notify_trampoline<T: Send + Sync + 'static>(
 ///
 /// The handler runs on the PM thread with the PM lock held (from PRE_SLEEP
 /// through the sleep to POST_WAKE), so it must not call PM functions other
-/// than [`activity`] and [`get_state`]; unregistering waits for a running call.
+/// than [`activity`] and [`get_state`].
 ///
 /// # Errors
 /// Returns [`Error::NoMemory`] if the notifier table is full.
@@ -444,6 +448,8 @@ pub fn notify_register<T: Send + Sync + 'static>(handler: &'static NotifyHandler
 }
 
 /// Unregister a previously registered notification handler.
+/// Success waits for any running call and removes one registration.
+/// Refusal during shutdown can return while the callback is running.
 ///
 /// # Errors
 /// Returns [`Error::NotRegistered`] if the handler was not found.

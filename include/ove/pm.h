@@ -150,7 +150,8 @@ struct ove_pm_stats {
  * the state machine (not the idle hook), without the PM lock held.  Each call
  * receives the @p user_data registered together with this policy.  After
  * ove_pm_set_policy() replaces it, a call that had already started can still
- * run once, so its @p user_data must stay valid until then.
+ * run, so keep its @p user_data valid until all such calls finish.
+ * Ordinary PM calls from the policy can fail during shutdown.
  *
  * @param[in] current         Current power state.
  * @param[in] idle_ms         Milliseconds since last activity.
@@ -167,9 +168,8 @@ typedef ove_pm_state_t (*ove_pm_policy_fn)(ove_pm_state_t current, uint32_t idle
  * Called on the PM thread with the PM lock held, which stays held from the
  * PRE_SLEEP call through the sleep to the POST_WAKE call.  A notifier must
  * therefore not call ove_pm_* functions other than ove_pm_activity() and
- * ove_pm_get_state(), which would deadlock.  ove_pm_notify_unregister() takes
- * the same lock, so once it returns the callback is not running and will not
- * run again.
+ * ove_pm_get_state(). Keep callback data alive until every matching
+ * registration has been removed successfully or shutdown has completed.
  *
  * @param[in] event      PRE_SLEEP or POST_WAKE.
  * @param[in] from_state State being left.
@@ -186,8 +186,9 @@ typedef void (*ove_pm_notify_fn)(ove_pm_event_t event, ove_pm_state_t from_state
 /**
  * @brief Initialise the PM subsystem.
  *
- * Serialize initialization and teardown. Keep other application threads
- * and ISRs out of PM during both calls. Never call either from a PM callback.
+ * Only one setup can succeed. Ordinary calls require completed setup.
+ * Activity and state reads remain ISR-safe. Never initialize or tear
+ * down PM from a PM callback. NuttX workers use a separate file table.
  *
  * @param[in] cfg  Configuration parameters.  Must not be NULL.
  * @return OVE_OK on success, negative error code on failure.
@@ -197,10 +198,12 @@ OVE_NODISCARD int ove_pm_init(const struct ove_pm_cfg *cfg);
 /**
  * @brief Tear down the PM subsystem and release resources.
  *
- * On FreeRTOS, teardown deletes a dormant worker before scheduler startup.
- * After startup, call from a thread that can block. Teardown joins the
- * worker, waiting for any sleep interval and callbacks to finish. The join
- * may consume pending or incoming notifications in the caller's slot 0.
+ * During setup this returns without stopping PM. Otherwise it waits for
+ * any shutdown in progress or closes admission and waits for the worker,
+ * active calls and callbacks. Keep callback data alive through shutdown.
+ * Call from a thread that can block. FreeRTOS removes a dormant worker
+ * before scheduler startup. Its join after startup may consume pending
+ * or incoming notifications in the caller's slot 0.
  */
 void ove_pm_deinit(void);
 
@@ -306,9 +309,13 @@ OVE_NODISCARD int ove_pm_notify_register(ove_pm_notify_fn cb, void *user_data);
 /**
  * @brief Unregister a transition notification callback.
  *
+ * Success waits for any running call and removes one registration.
+ * Refusal during shutdown can return while the callback is running.
+ *
  * @param[in] cb        Previously registered callback.
  * @param[in] user_data Pointer that was passed at registration time.
- * @return OVE_OK on success, OVE_ERR_NOT_REGISTERED if not found.
+ * @return OVE_OK on success, OVE_ERR_NOT_REGISTERED if not found,
+ *         OVE_ERR_INVALID_PARAM for a null callback or unavailable PM.
  */
 int ove_pm_notify_unregister(ove_pm_notify_fn cb, void *user_data);
 

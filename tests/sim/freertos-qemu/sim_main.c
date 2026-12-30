@@ -41,14 +41,18 @@ static void pre_scheduler_thread(void *arg)
 
 static void test_pm_teardown(void)
 {
-	/* With no idle threshold the poller outranks the runner and blocks
-	 * in residency before ove_pm_init returns once scheduling starts. */
+	/* The worker can run before setup publishes the PM state. */
 	const struct ove_pm_cfg cfg = {.idle_threshold_ms = 0};
 	int running = xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
 	TaskHandle_t caller = xTaskGetCurrentTaskHandle();
 	UBaseType_t before = uxTaskGetNumberOfTasks();
 
-	if (ove_pm_init(&cfg) != OVE_OK || uxTaskGetNumberOfTasks() != before + 1 ||
+	int rc = ove_pm_init(&cfg);
+	if (rc == OVE_OK && running) {
+		for (int i = 0; i < 1000 && ove_pm_get_state() == OVE_PM_STATE_ACTIVE; ++i)
+			ove_thread_sleep_ms(1);
+	}
+	if (rc != OVE_OK || uxTaskGetNumberOfTasks() != before + 1 ||
 	    (ove_pm_get_state() != OVE_PM_STATE_ACTIVE) != running) {
 		printf("PM worker setup failed (running=%d)\n", running);
 		semihosting_exit(1);

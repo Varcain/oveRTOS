@@ -5058,7 +5058,7 @@ const _: () = {
     ["Offset of field: ove_pm_stats::active_pct_x100"]
         [core::mem::offset_of!(ove_pm_stats, active_pct_x100) - 56usize];
 };
-#[doc = " @brief Power policy callback — returns recommended next state.\n\n Called on the PM thread, a low-priority thread each engine runs to drive\n the state machine (not the idle hook), without the PM lock held.  Each call\n receives the @p user_data registered together with this policy.  After\n ove_pm_set_policy() replaces it, a call that had already started can still\n run once, so its @p user_data must stay valid until then.\n\n @param[in] current         Current power state.\n @param[in] idle_ms         Milliseconds since last activity.\n @param[in] next_timeout_ms Milliseconds until next scheduled event.\n @param[in] user_data       Opaque pointer from ove_pm_set_policy().\n @return Recommended next power state."]
+#[doc = " @brief Power policy callback — returns recommended next state.\n\n Called on the PM thread, a low-priority thread each engine runs to drive\n the state machine (not the idle hook), without the PM lock held.  Each call\n receives the @p user_data registered together with this policy.  After\n ove_pm_set_policy() replaces it, a call that had already started can still\n run, so keep its @p user_data valid until all such calls finish.\n Ordinary PM calls from the policy can fail during shutdown.\n\n @param[in] current         Current power state.\n @param[in] idle_ms         Milliseconds since last activity.\n @param[in] next_timeout_ms Milliseconds until next scheduled event.\n @param[in] user_data       Opaque pointer from ove_pm_set_policy().\n @return Recommended next power state."]
 pub type ove_pm_policy_fn = Option<
     unsafe extern "C" fn(
         current: ove_pm_state_t,
@@ -5067,7 +5067,7 @@ pub type ove_pm_policy_fn = Option<
         user_data: *mut core::ffi::c_void,
     ) -> ove_pm_state_t,
 >;
-#[doc = " @brief Transition notification callback.\n\n Called on the PM thread with the PM lock held, which stays held from the\n PRE_SLEEP call through the sleep to the POST_WAKE call.  A notifier must\n therefore not call ove_pm_* functions other than ove_pm_activity() and\n ove_pm_get_state(), which would deadlock.  ove_pm_notify_unregister() takes\n the same lock, so once it returns the callback is not running and will not\n run again.\n\n @param[in] event      PRE_SLEEP or POST_WAKE.\n @param[in] from_state State being left.\n @param[in] to_state   State being entered.\n @param[in] user_data  Opaque pointer from ove_pm_notify_register()."]
+#[doc = " @brief Transition notification callback.\n\n Called on the PM thread with the PM lock held, which stays held from the\n PRE_SLEEP call through the sleep to the POST_WAKE call.  A notifier must\n therefore not call ove_pm_* functions other than ove_pm_activity() and\n ove_pm_get_state(). Keep callback data alive until every matching\n registration has been removed successfully or shutdown has completed.\n\n @param[in] event      PRE_SLEEP or POST_WAKE.\n @param[in] from_state State being left.\n @param[in] to_state   State being entered.\n @param[in] user_data  Opaque pointer from ove_pm_notify_register()."]
 pub type ove_pm_notify_fn = Option<
     unsafe extern "C" fn(
         event: ove_pm_event_t,
@@ -5077,11 +5077,11 @@ pub type ove_pm_notify_fn = Option<
     ),
 >;
 unsafe extern "C" {
-    #[doc = " @brief Initialise the PM subsystem.\n\n Serialize initialization and teardown. Keep other application threads\n and ISRs out of PM during both calls. Never call either from a PM callback.\n\n @param[in] cfg  Configuration parameters.  Must not be NULL.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise the PM subsystem.\n\n Only one setup can succeed. Ordinary calls require completed setup.\n Activity and state reads remain ISR-safe. Never initialize or tear\n down PM from a PM callback. NuttX workers use a separate file table.\n\n @param[in] cfg  Configuration parameters.  Must not be NULL.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_pm_init(cfg: *const ove_pm_cfg) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Tear down the PM subsystem and release resources.\n\n On FreeRTOS, teardown deletes a dormant worker before scheduler startup.\n After startup, call from a thread that can block. Teardown joins the\n worker, waiting for any sleep interval and callbacks to finish. The join\n may consume pending or incoming notifications in the caller's slot 0."]
+    #[doc = " @brief Tear down the PM subsystem and release resources.\n\n During setup this returns without stopping PM. Otherwise it waits for\n any shutdown in progress or closes admission and waits for the worker,\n active calls and callbacks. Keep callback data alive through shutdown.\n Call from a thread that can block. FreeRTOS removes a dormant worker\n before scheduler startup. Its join after startup may consume pending\n or incoming notifications in the caller's slot 0."]
     pub fn ove_pm_deinit();
 }
 unsafe extern "C" {
@@ -5131,7 +5131,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Unregister a transition notification callback.\n\n @param[in] cb        Previously registered callback.\n @param[in] user_data Pointer that was passed at registration time.\n @return OVE_OK on success, OVE_ERR_NOT_REGISTERED if not found."]
+    #[doc = " @brief Unregister a transition notification callback.\n\n Success waits for any running call and removes one registration.\n Refusal during shutdown can return while the callback is running.\n\n @param[in] cb        Previously registered callback.\n @param[in] user_data Pointer that was passed at registration time.\n @return OVE_OK on success, OVE_ERR_NOT_REGISTERED if not found,\n         OVE_ERR_INVALID_PARAM for a null callback or unavailable PM."]
     pub fn ove_pm_notify_unregister(
         cb: ove_pm_notify_fn,
         user_data: *mut core::ffi::c_void,
