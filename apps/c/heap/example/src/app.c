@@ -12,13 +12,12 @@
  * Showcases the heap-allocating create/destroy API:
  *   - ove_queue_create / ove_queue_destroy
  *   - ove_mutex_create / ove_mutex_destroy
- *   - ove_timer_create / ove_timer_destroy
+ *   - ove_timer_create / ove_timer_destroy_checked
  *   - ove_thread_create / ove_thread_destroy
  *
- * Handles are allocated from the RTOS heap inside ove_main().  No
- * file-scope storage; producer/consumer/UI counts and queue depth can
- * change at runtime.  Pair with the zeroheap variant (apps/c/zeroheap/
- * example/) which uses OVE_*_DEFINE_STATIC instead.
+ * ove_main() allocates kernel objects from the RTOS heap and keeps
+ * their handles at file scope.  The zeroheap variant in
+ * apps/c/zeroheap/example/ uses OVE_*_DEFINE_STATIC instead.
  *
  * LVGL allocates from its own builtin TLSF pool (see LV_MEM_SIZE).  In
  * heap mode the pool can grow via LV_MEM_POOL_EXPAND_SIZE; widgets and
@@ -210,6 +209,7 @@ static void stop_consumer(void)
 void ove_main(void)
 {
 	int ret;
+	int timer_cleanup_rc = OVE_OK;
 
 	OVE_LOG_INF("C example (heap mode): init");
 
@@ -245,17 +245,11 @@ void ove_main(void)
 	create_ui();
 	ove_lvgl_unlock();
 
-	ret = ove_timer_create(&ui_timer, ui_timer_cb, NULL, UI_TIMER_PERIOD_MS, 0);
-	if (ret != OVE_OK) {
-		OVE_LOG_ERR("Failed to create UI timer: %d", ret);
-		goto cleanup_mutex;
-	}
-
 	ret = ove_thread_create(&graphics_thread_handle, "graphics", graphics_thread, NULL,
 				OVE_PRIO_HIGH, 4096);
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("Failed to spawn graphics: %d", ret);
-		goto cleanup_timer;
+		goto cleanup_mutex;
 	}
 	ret = ove_thread_create(&producer_thread_handle, "producer", producer_thread, NULL,
 				OVE_PRIO_NORMAL, 4096);
@@ -270,31 +264,39 @@ void ove_main(void)
 		goto cleanup_producer;
 	}
 
+	/* FreeRTOS cannot destroy a timer before the scheduler starts. */
+	ret = ove_timer_create(&ui_timer, ui_timer_cb, NULL, UI_TIMER_PERIOD_MS, 0);
+	if (ret != OVE_OK) {
+		OVE_LOG_ERR("Failed to create UI timer: %d", ret);
+		goto cleanup_consumer;
+	}
 	ret = ove_timer_start(ui_timer);
 	if (ret != OVE_OK) {
 		OVE_LOG_ERR("Failed to start UI timer: %d", ret);
-		goto cleanup_consumer;
+		goto cleanup_timer;
 	}
 
 	OVE_LOG_INF("C example (heap mode): ready");
 
 	ove_run();
 
-	/* Cleanup path — only reached if the scheduler returns. */
 	OVE_LOG_INF("C example (heap mode): shutdown");
 
-	ove_timer_stop(ui_timer);
-
+cleanup_timer:
+	timer_cleanup_rc = ove_timer_destroy_checked(ui_timer);
+	if (timer_cleanup_rc != OVE_OK) {
+		/* The callback may still use the value mutex and UI. */
+		OVE_LOG_ERR("Retaining UI timer and callback state: %d", timer_cleanup_rc);
+	}
 cleanup_consumer:
 	stop_consumer();
 cleanup_producer:
 	stop_thread(producer_thread_handle);
 cleanup_graphics:
 	stop_thread(graphics_thread_handle);
-cleanup_timer:
-	ove_timer_destroy(ui_timer);
 cleanup_mutex:
-	ove_mutex_destroy(value_mutex);
+	if (timer_cleanup_rc == OVE_OK)
+		ove_mutex_destroy(value_mutex);
 cleanup_queue:
 	ove_queue_destroy(counter_queue);
 }
