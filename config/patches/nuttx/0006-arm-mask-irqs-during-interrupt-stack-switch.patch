@@ -1,0 +1,37 @@
+--- a/arch/arm/src/armv7-m/arm_initialstate.c
++++ b/arch/arm/src/armv7-m/arm_initialstate.c
+@@ -179,10 +179,18 @@
+ noinline_function void arm_initialize_stack(void)
+ {
+   uint32_t stack = up_get_intstackbase(this_cpu()) + INTSTACK_SIZE;
+-  uint32_t temp = 0;
++  uint32_t primask;
++  uint32_t temp;
+
+   __asm__ __volatile__
+     (
++
++      /* Mask IRQs while PSP and MSP share the idle stack.  An interrupt
++       * after selecting PSP could overwrite its own exception frame.
++       */
++
++      "mrs %0, primask\n"
++      "cpsid i\n"
+
+       /* Initialize PSP */
+
+@@ -199,10 +207,11 @@
+
+       /* Initialize MSP */
+
+-      "msr msp, %0\n"
++      "msr msp, %2\n"
+       "isb sy\n"
+-      :
+-      : "r" (stack), "r" (temp)
++      "msr primask, %0\n"
++      : "=&r" (primask), "=&r" (temp)
++      : "r" (stack)
+       : "memory");
+ }
+ #endif
