@@ -501,6 +501,37 @@ static void test_stack_usage(void **state)
 }
 
 #ifndef CONFIG_OVE_ZERO_HEAP
+static atomic_int discards;
+
+static void count_discard(void *arg)
+{
+	(void)arg;
+	atomic_fetch_add(&discards, 1);
+}
+
+static void test_create_with_cleanup(void **state)
+{
+	(void)state;
+	atomic_int runs = 0;
+	atomic_store(&discards, 0);
+	ove_thread_storage_t existing;
+	ove_thread_t h = &existing;
+	assert_int_equal(ove_thread_create_with_cleanup(&h, "bad", entry_count_run, &runs,
+							(ove_prio_t)(OVE_PRIO_MAX + 1), 4096,
+							count_discard),
+			 OVE_ERR_INVALID_PARAM);
+	assert_ptr_equal(h, &existing);
+	assert_int_equal(atomic_load(&runs), 0);
+	assert_int_equal(atomic_load(&discards), 0);
+
+	h = NULL;
+	OVE_TEST_ASSERT_OK(ove_thread_create_with_cleanup(&h, "join", entry_count_run, &runs,
+							  OVE_PRIO_NORMAL, 4096, count_discard));
+	OVE_TEST_ASSERT_OK(ove_thread_destroy(h));
+	assert_int_equal(atomic_load(&runs), 1);
+	assert_int_equal(atomic_load(&discards), 0);
+}
+
 /* 11. create with NULL handle */
 static void test_create_null_handle(void **state)
 {
@@ -1385,6 +1416,7 @@ int test_thread_run(void)
 		cmocka_unit_test(test_get_state_terminated),
 		cmocka_unit_test_teardown(test_stack_usage, teardown_stop_spin),
 #ifndef CONFIG_OVE_ZERO_HEAP
+		cmocka_unit_test(test_create_with_cleanup),
 		cmocka_unit_test(test_create_null_handle),
 		cmocka_unit_test(test_create_null_entry),
 #endif

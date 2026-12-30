@@ -153,6 +153,17 @@ void SysTick_Handler(void)
 extern void *__aeabi_read_tp(void);
 extern char __tls_base[];
 
+#ifdef OVE_HEAP_THREAD
+static unsigned discard_count;
+static void *discard_arg;
+
+static void record_discard(void *arg)
+{
+	discard_count++;
+	discard_arg = arg;
+}
+#endif
+
 static void test_dormant_teardown(TaskHandle_t expected)
 {
 	void *boot_tp = __aeabi_read_tp();
@@ -174,6 +185,19 @@ static void test_dormant_teardown(TaskHandle_t expected)
 	    xTaskGetCurrentTaskHandle() != expected || __aeabi_read_tp() != boot_tp ||
 	    pre_scheduler_thread_ran) {
 		printf("pre-scheduler heap thread teardown failed\n");
+		semihosting_exit(1);
+	}
+	/* With the runner present, leave it selected over an idle worker. */
+	ove_prio_t priority = expected ? OVE_PRIO_IDLE : OVE_PRIO_NORMAL;
+	void *arg = expected ? NULL : &discard_count;
+	discard_count = 0;
+	if (ove_thread_create_with_cleanup(&thread, "discard", pre_scheduler_thread, arg, priority,
+					   1024, record_discard) != OVE_OK ||
+	    xTaskGetCurrentTaskHandle() != (expected ? expected : thread->task) || discard_count ||
+	    ove_thread_destroy(thread) != OVE_OK || discard_count != 1 || discard_arg != arg ||
+	    pre_scheduler_thread_ran || xTaskGetCurrentTaskHandle() != expected ||
+	    __aeabi_read_tp() != boot_tp) {
+		printf("pre-scheduler discard failed (count=%u)\n", discard_count);
 		semihosting_exit(1);
 	}
 #endif

@@ -10,6 +10,8 @@
 //! control block with your allocator. `spawnIn` uses a caller-owned Storage
 //! slot. Both return a movable wrapper with a single owner. Call `deinit`
 //! on the owning variable to stop and join. Repeated cleanup is harmless.
+//! Before the FreeRTOS scheduler starts, teardown skips entry. Both
+//! constructors borrow the context, so the caller still owns it.
 //!
 //! `stack_size` is a comptime parameter so the backing struct can size
 //! its embedded stack array inline. Zephyr stack layout comes from the
@@ -565,7 +567,9 @@ pub fn Thread(comptime stack_size: usize) type {
         /// before freeing allocator-managed backing or releasing a borrowed
         /// slot for reuse. Cooperative workers polling `StopToken` exit cleanly.
         /// Workers that ignore the flag block here indefinitely.
-        /// Call from another task. Self-join or a failed native join
+        /// Before FreeRTOS scheduler startup, this releases the backing
+        /// without running entry. Otherwise call from another task.
+        /// Self-join or a failed native join
         /// panics before freeing the backing, including in release builds.
         ///
         /// Idempotent — clears `handle` and `backing` after teardown so a

@@ -227,7 +227,11 @@ to it preserves that value. Expired deadlines probe with a zero timeout.
 **Contract notes**
 
 - A live thread handle **owns** the kernel thread. Dropping it requests
-  cooperative stop, then joins/destroys. `detach()` discards the owner without
+  cooperative stop, then joins and releases the worker. Before FreeRTOS
+  scheduler startup, teardown deletes the dormant task without running
+  entry. C heap callers can register [argument cleanup](../api/threads.md#cleanup-before-entry).
+  Zig borrows its context with both `spawn` and `spawnIn`, so the caller
+  remains responsible for it. `detach()` discards the owner without
   stopping the worker, so its handle and stack are never reclaimed. Reserve it
   for a bounded set of program-lifetime workers.
 - C++ direct construction calls `OVE_STATIC_INIT_ASSERT` on startup failure
@@ -1115,7 +1119,8 @@ state it the same way, including where an engine does **not** guarantee it.
 
 | Callback | Runs in | After unregister / stop / deinit returns |
 |---|---|---|
-| Thread entry | the new thread; returning ends it | deinit / destroy waits for the return |
+| Thread entry | the new thread, which ends on return | deinit / destroy waits for the return or skips entry before FreeRTOS scheduler startup |
+| C heap thread discard | the destroyer before FreeRTOS scheduler startup | completed before destroy returns if registered and entry skipped |
 | Timer | FreeRTOS timer task, Zephyr system work queue, NuttX HPWORK or host dispatcher thread | One running or queued callback may still run after stop. On FreeRTOS, more can run if the caller outranks the timer task. Deinit and destroy wait for a running callback and require a valid [cleanup context](../api/timers.md#cleanup-context). |
 | GPIO interrupt | interrupt context on every engine (host: the injecting thread) | disable / unregister from thread context: no call starts or is running (single core); not guaranteed from a higher-priority interrupt |
 | Work item | the work queue's thread, one item at a time | `ove_work_cancel` / deinit drain it |

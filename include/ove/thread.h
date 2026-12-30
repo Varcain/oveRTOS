@@ -36,8 +36,8 @@ extern "C" {
  * @brief Thread entry-point function prototype.
  *
  * Runs on the new thread; ove_thread_get_self() returns its handle from the
- * first statement.  Returning ends the thread, and ove_thread_deinit() or
- * ove_thread_destroy() waits for that.
+ * first statement. Returning ends the thread. On FreeRTOS, teardown
+ * before scheduler startup deletes a dormant thread without calling entry.
  *
  * A thread created before the scheduler runs, such as one from
  * @c OVE_THREAD_DEFINE_STATIC, starts at ove_run() on FreeRTOS, but on NuttX,
@@ -151,8 +151,9 @@ OVE_NODISCARD int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *st
 /**
  * @brief Join and release a thread created with ove_thread_init().
  *
- * Waits for the entry function to return, then releases backend-internal
- * resources.  This function neither requests cooperative stop nor forcibly
+ * Before FreeRTOS scheduler startup, deletes the task without running entry.
+ * Otherwise waits for entry to return, then releases backend resources.
+ * This function neither requests cooperative stop nor forcibly
  * terminates the worker.  Signal a cooperative worker with
  * ove_thread_request_stop() before calling it.  The static storage supplied at
  * init time is not freed. On supported single-core NuttX ports, deinit waits
@@ -175,6 +176,8 @@ int ove_thread_deinit(ove_thread_t handle);
  * @brief Allocate and start a heap-backed thread.
  *
  * Both the backend storage and the stack are allocated from the RTOS heap.
+ * If destroyed before FreeRTOS scheduler startup, the argument receives
+ * no cleanup. Use ove_thread_create_with_cleanup() to release it then.
  *
  * @note Requires @c OVE_HEAP_THREAD.  In zero-heap mode this function is
  *       not declared; use @c ove_thread_init() or
@@ -200,15 +203,45 @@ OVE_NODISCARD int ove_thread_create(ove_thread_t *handle, const char *name, ove_
 				    void *arg, ove_prio_t priority, size_t stack_size);
 
 /**
- * @brief Join and free a thread created with ove_thread_create().
+ * @brief Create a heap thread with optional cleanup for an unused argument.
+ *
+ * Same requirements as ove_thread_create(). On success, entry may consume
+ * the argument even before creation returns. Once entry runs, discard
+ * never runs. On FreeRTOS, ove_thread_destroy() called before scheduler
+ * startup deletes the dormant task and calls a non-NULL discard exactly
+ * once with the original argument, even when the argument is NULL.
+ * Cleanup runs synchronously in the destroyer's context. It must be safe
+ * before scheduler startup and must not access the handle being destroyed.
+ * A stop request alone never invokes discard.
+ *
+ * @param[out] handle      Receives the thread handle on success.
+ * @param[in]  name        Thread name. Must outlive the thread.
+ * @param[in]  entry       Thread entry function. Must not be NULL.
+ * @param[in]  arg         Argument for entry or discard. May be NULL.
+ * @param[in]  priority    Scheduling priority up to OVE_PRIO_MAX.
+ * @param[in]  stack_size  Requested bytes, or zero for the backend default.
+ * @param[in]  discard     Cleanup function, or NULL for ove_thread_create() behavior.
+ * @return OVE_OK on success or a negative error code, including
+ *         OVE_ERR_WOULD_BLOCK from an ISR. On failure neither callback runs,
+ *         the output is unchanged and the caller retains the argument.
+ */
+OVE_NODISCARD int ove_thread_create_with_cleanup(ove_thread_t *handle, const char *name,
+						 ove_thread_fn entry, void *arg,
+						 ove_prio_t priority, size_t stack_size,
+						 void (*discard)(void *));
+
+/**
+ * @brief Join and free a heap-backed thread.
  *
  * @note Requires @c OVE_HEAP_THREAD.
  *
- * Waits for the entry function to return; it does not request stop or forcibly
+ * Before FreeRTOS scheduler startup, deletes the task without running entry
+ * and calls any discard function supplied to ove_thread_create_with_cleanup().
+ * Otherwise waits for entry to return. It does not request stop or forcibly
  * terminate the worker.  Call ove_thread_request_stop() first when the entry
  * follows the cooperative stop contract.
  *
- * @param[in] handle  Handle returned by ove_thread_create().
+ * @param[in] handle  Handle from ove_thread_create() or ove_thread_create_with_cleanup().
  * @return OVE_OK on success, or a negative error code on failure.
  * @note Returns OVE_ERR_WOULD_BLOCK from an ISR.
  *
@@ -221,9 +254,8 @@ int ove_thread_destroy(ove_thread_t handle);
 /**
  * @brief Return the handle of the currently executing thread.
  *
- * Valid from the first statement of an entry started by ove_thread_init() or
- * ove_thread_create(), even when the new thread preempts its creator before
- * that call returns.
+ * Valid from the first statement of any oveRTOS thread entry,
+ * even when the new thread preempts its creator before creation returns.
  *
  * Returns NULL in an ISR and on FreeRTOS before the scheduler starts,
  * even if the kernel has already selected a task to run.

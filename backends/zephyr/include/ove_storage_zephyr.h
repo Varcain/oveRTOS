@@ -87,8 +87,7 @@ struct ove_queue {
 #ifndef CONFIG_OVE_ZERO_HEAP
 	/* Message buffer for the heap-create path, so the wrapper struct +
 	 * queue data live in one OVE_BACKEND_MALLOC block (was two).  FAM
-	 * omitted under CONFIG_OVE_ZERO_HEAP for C++ class layout — see
-	 * ove_thread.stack[] / the FreeRTOS ove_queue. */
+	 * omitted under CONFIG_OVE_ZERO_HEAP for C++ class layout. */
 	char inline_storage[];
 #endif
 };

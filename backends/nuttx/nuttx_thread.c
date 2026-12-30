@@ -335,6 +335,14 @@ int ove_thread_deinit(ove_thread_t handle)
 /* ─── _create / _destroy ─────────────────────────────────────────────── */
 
 #ifdef OVE_HEAP_THREAD
+int ove_thread_create_with_cleanup(ove_thread_t *handle, const char *name, ove_thread_fn entry,
+				   void *arg, ove_prio_t priority, size_t stack_size,
+				   void (*discard)(void *))
+{
+	(void)discard;
+	return ove_thread_create(handle, name, entry, arg, priority, stack_size);
+}
+
 int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entry, void *arg,
 		      ove_prio_t priority, size_t stack_size)
 {

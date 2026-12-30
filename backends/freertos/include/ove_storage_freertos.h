@@ -123,17 +123,9 @@ struct ove_thread {
 	 * polled by the worker via ove_thread_should_stop.  Accessed via
 	 * __atomic_* builtins so the same field works in C and C++ TUs. */
 	volatile int stop_requested;
-#ifndef CONFIG_OVE_ZERO_HEAP
-	/* When the port provides a separate stack heap, retain the independently allocated stack so
-	 * ove_thread_destroy() can release it after deleting the static task.  Otherwise keep the
-	 * single-allocation flexible-array layout used by ordinary heap builds.  Both forms are omitted
-	 * in zero-heap mode because the heap-create API is absent and a FAM breaks C++ class layout when
-	 * this storage struct is embedded as a non-last member. */
-#if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
+#if !defined(CONFIG_OVE_ZERO_HEAP) && (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
+	/* Other ports keep the task stack inline in the private heap wrapper. */
 	StackType_t *stack;
-#else
-	StackType_t stack[];
-#endif
 #endif
 };
 
@@ -153,8 +145,7 @@ struct ove_queue {
 	 * +3.5 µs delta tracked under the wrapper-overhead audit). */
 	uint8_t *storage;
 #ifndef CONFIG_OVE_ZERO_HEAP
-	/* FAM omitted under CONFIG_OVE_ZERO_HEAP — see ove_thread.stack[] for
-	 * the C++ class-layout reason. */
+	/* Omit the flexible array when C++ embeds this storage before other members. */
 	uint8_t inline_storage[];
 #endif
 };

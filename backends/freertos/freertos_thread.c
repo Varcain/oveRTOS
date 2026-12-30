@@ -122,7 +122,8 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	return OVE_OK;
 }
 
-/* Wait for the worker thread to finish its entry().  Dekker-style
+/* Return true for a dormant task that will never enter its worker.
+ * Otherwise wait for the worker to finish its entry().  Dekker-style
  * handshake (worker side in freertos_thread_wrapper):
  *
  *   1. publish destroyer = ourself
@@ -138,7 +139,7 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
  * Replaces the earlier xSemaphoreCreateBinaryStatic / Take-Give pair
  * (~3 µs round trip + a kernel object) with a barrier + a one-word
  * read on the typical (worker-already-done) path. */
-static void wait_for_worker_exit(ove_thread_t handle)
+static bool wait_for_worker_exit(ove_thread_t handle)
 {
 	if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
 		/* Before startup vTaskDelete leaves the selected TCB unchanged.
@@ -155,7 +156,7 @@ static void wait_for_worker_exit(ove_thread_t handle)
 			__tls[0] = boot_tp;
 #endif
 		}
-		return;
+		return true;
 	}
 	handle->destroyer = xTaskGetCurrentTaskHandle();
 	OVE_DMB();
@@ -164,6 +165,7 @@ static void wait_for_worker_exit(ove_thread_t handle)
 	} else {
 		(void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 	}
+	return false;
 }
 
 int ove_thread_deinit(ove_thread_t handle)
@@ -181,8 +183,23 @@ int ove_thread_deinit(ove_thread_t handle)
 /* ─── _create / _destroy ─────────────────────────────────────────────── */
 
 #ifdef OVE_HEAP_THREAD
+struct heap_thread {
+	struct ove_thread base;
+	void (*discard)(void *);
+#if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP != 1)
+	_Alignas(portBYTE_ALIGNMENT) StackType_t stack[];
+#endif
+};
+
 int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entry, void *arg,
 		      ove_prio_t priority, size_t stack_size)
+{
+	return ove_thread_create_with_cleanup(handle, name, entry, arg, priority, stack_size, NULL);
+}
+
+int ove_thread_create_with_cleanup(ove_thread_t *handle, const char *name, ove_thread_fn entry,
+				   void *arg, ove_prio_t priority, size_t stack_size,
+				   void (*discard)(void *))
 {
 	OVE_RETURN_IF_ISR(OVE_ERR_WOULD_BLOCK);
 	if (handle == NULL || entry == NULL || (unsigned)priority > OVE_PRIO_MAX)
@@ -197,23 +214,28 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 	/* Keep the wrapper/TCB bookkeeping in the general heap, but obtain the actual task stack from
 	 * the port's Normal-memory stack heap.  STM32 Linux builds deliberately keep the general heap
 	 * in Device-mapped SDRAM, which is not safe for exception stacking. */
-	struct ove_thread *wrapper = OVE_BACKEND_MALLOC(sizeof(*wrapper));
+	struct heap_thread *heap = OVE_BACKEND_MALLOC(sizeof(*heap));
 #else
 	/* Single allocation for the wrapper struct and flexible-array task stack on ports where both
 	 * use the same memory attributes. */
-	if (stack_bytes > SIZE_MAX - sizeof(struct ove_thread))
+	if (stack_bytes > SIZE_MAX - sizeof(struct heap_thread))
 		return OVE_ERR_INVALID_PARAM;
-	struct ove_thread *wrapper = OVE_BACKEND_MALLOC(sizeof(*wrapper) + stack_bytes);
+	struct heap_thread *heap = OVE_BACKEND_MALLOC(sizeof(*heap) + stack_bytes);
 #endif
-	if (wrapper == NULL)
+	if (heap == NULL)
 		return OVE_ERR_NO_MEMORY;
 
+	struct ove_thread *wrapper = &heap->base;
+	heap->discard = discard;
 #if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
 	wrapper->stack = pvPortMallocStack(stack_bytes);
 	if (wrapper->stack == NULL) {
-		OVE_BACKEND_FREE(wrapper);
+		OVE_BACKEND_FREE(heap);
 		return OVE_ERR_NO_MEMORY;
 	}
+	StackType_t *stack = wrapper->stack;
+#else
+	StackType_t *stack = heap->stack;
 #endif
 
 	wrapper->entry = entry;
@@ -229,12 +251,12 @@ int ove_thread_create(ove_thread_t *handle, const char *name, ove_thread_fn entr
 	wrapper->task = (TaskHandle_t)&wrapper->static_task;
 	TaskHandle_t created = xTaskCreateStatic(freertos_thread_wrapper, name, stack_depth,
 						 wrapper, ove_freertos_map_priority(priority),
-						 wrapper->stack, &wrapper->static_task);
+						 stack, &wrapper->static_task);
 	if (created == NULL) {
 #if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
 		vPortFreeStack(wrapper->stack);
 #endif
-		OVE_BACKEND_FREE(wrapper);
+		OVE_BACKEND_FREE(heap);
 		return OVE_ERR_NO_MEMORY;
 	}
 	configASSERT(created == wrapper->task);
@@ -252,12 +274,15 @@ int ove_thread_destroy(ove_thread_t handle)
 	if (ret)
 		return ret;
 
-	wait_for_worker_exit(handle);
+	struct heap_thread *heap = (struct heap_thread *)handle;
+	bool dormant = wait_for_worker_exit(handle);
 	vTaskDelete(handle->task);
+	if (dormant && heap->discard != NULL)
+		heap->discard(handle->arg);
 #if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
 	vPortFreeStack(handle->stack);
 #endif
-	OVE_BACKEND_FREE(handle);
+	OVE_BACKEND_FREE(heap);
 	return OVE_OK;
 }
 #endif /* OVE_HEAP_THREAD */

@@ -14,7 +14,8 @@ update the owner's oveRTOS state, trace identity, or implicit stop token.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> READY: ove_thread_create() / ove_thread_init()
+    [*] --> READY: heap creation or ove_thread_init()
+    READY --> [*]: teardown before FreeRTOS scheduler startup
 
     READY --> RUNNING: scheduler selects thread
     RUNNING --> READY: ove_thread_yield() / preempted
@@ -132,9 +133,30 @@ void app_stop(void)
 }
 ```
 
-`ove_thread_destroy()` and `ove_thread_deinit()` join; they do not cancel the
-worker. A worker that can run indefinitely must return on a cooperative stop
-request (and its owner must wake any unrelated blocking wait) before teardown.
+Before the FreeRTOS scheduler starts, `ove_thread_destroy()` and
+`ove_thread_deinit()` delete the dormant task without running its entry.
+Otherwise they join the worker. A worker that can run indefinitely must
+return on a cooperative stop request. Its owner must wake any unrelated
+blocking wait before teardown.
+
+### Cleanup before entry
+
+If the worker takes ownership of its argument, use
+`ove_thread_create_with_cleanup()` with a final `discard` callback. For example,
+pass `free` if the argument is a single allocation from `malloc` and the worker
+would normally free it.
+
+- If creation fails, neither callback runs. The output handle stays unchanged
+  and the caller retains ownership.
+- On success, entry may consume the argument before creation returns.
+  Once entry runs, cleanup belongs to the worker.
+- If destroyed before FreeRTOS scheduler startup, the task never runs.
+  After deleting it, the destroyer calls `discard(arg)` exactly once,
+  even for a null argument. The callback must be safe before startup and
+  must not access the handle being destroyed.
+
+A null callback gives the same behavior as `ove_thread_create()`. A stop
+request alone never calls `discard`.
 
 ### Static allocation — `ove_thread_init` / `ove_thread_deinit`
 
@@ -190,9 +212,10 @@ int start_worker(void)
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `ove_thread_init` | `int (ove_thread_t *handle, ove_thread_storage_t *storage, const char *name, ove_thread_fn entry, void *arg, ove_prio_t priority, size_t stack_size, void *stack)` | Initialise a thread from caller-supplied static storage and stack. `name` must outlive the thread: NuttX, Zephyr and the host test backend keep the pointer. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
-| `ove_thread_deinit` | `int (ove_thread_t handle)` | Join and release a thread created with `ove_thread_init()`. Static storage is not freed. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
+| `ove_thread_deinit` | `int (ove_thread_t handle)` | Join an initialized thread or delete it before FreeRTOS scheduler startup. Static storage is not freed. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
 | `ove_thread_create` | `int (ove_thread_t *handle, const char *name, ove_thread_fn entry, void *arg, ove_prio_t priority, size_t stack_size)` | Heap-allocate and start a thread. Requires `OVE_HEAP_THREAD` (not declared in zero-heap mode). `name` must outlive the thread, as for `ove_thread_init`. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
-| `ove_thread_destroy` | `int (ove_thread_t handle)` | Join and free a thread created with `ove_thread_create()`. Heap mode only. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
+| `ove_thread_create_with_cleanup` | `int (ove_thread_t *handle, const char *name, ove_thread_fn entry, void *arg, ove_prio_t priority, size_t stack_size, void (*discard)(void *))` | Same as `ove_thread_create` with optional [cleanup before entry](#cleanup-before-entry). |
+| `ove_thread_destroy` | `int (ove_thread_t handle)` | Join and free a heap thread or delete it before FreeRTOS scheduler startup and invoke any registered cleanup. Heap mode only. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
 | `ove_thread_get_self` | `ove_thread_t (void)` | Return the handle of the currently executing thread: valid from the first statement of an oveRTOS thread's entry, NULL on a thread oveRTOS did not create. Task context only; NULL from an ISR. |
 | `ove_thread_set_priority` | `void (ove_thread_t handle, ove_prio_t prio)` | Change the scheduling priority of a thread at runtime. |
 | `ove_thread_sleep_ms` | `void (uint32_t ms)` | Block the calling thread for at least `ms` milliseconds. Passing `0` yields for one scheduler tick. Returns immediately from an ISR. |
@@ -413,10 +436,10 @@ void ove_main(void)
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `CONFIG_OVE_THREAD` | always enabled | Thread management subsystem. Always compiled; cannot be disabled. The scheduler must be running before any thread API is called. |
+| `CONFIG_OVE_THREAD` | always enabled | Thread management is always compiled. FreeRTOS supports thread creation and teardown before scheduler startup. |
 
 ## Header
 
 | Header | Contents |
 |--------|----------|
-| `ove/thread.h` | Priority enum (`ove_prio_t`), state enum (`ove_thread_state_t`), runtime stats (`struct ove_thread_stats`), thread info / state-time / memory stat structs, 16 thread/sys functions and the `OVE_THREAD_DEFINE_STATIC` macro (in `ove/storage.h`). |
+| `ove/thread.h` | Priority enum (`ove_prio_t`), state enum (`ove_thread_state_t`), runtime stats (`struct ove_thread_stats`), thread info / state-time / memory stat structs and thread management functions. See also `OVE_THREAD_DEFINE_STATIC` in `ove/storage.h`. |
