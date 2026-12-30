@@ -306,6 +306,9 @@ int ove_test_spi_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 
 static void prepare(unsigned int bits, const void *tx, size_t tx_len, void *rx, size_t rx_len)
 {
+#ifdef OVE_TEST_SPI_STM32
+	ove_spi_deinit(spi);
+#endif
 	memset(&storage, 0, sizeof(storage));
 	struct ove_spi_cfg config = {.word_size = bits, .clock_hz = 1000000};
 #ifdef OVE_TEST_SPI_STM32
@@ -577,6 +580,7 @@ static void test_async_frames_and_admission(void **state)
 		memcpy(&before, &storage, sizeof(before));
 		assert_rejected(ove_spi_transfer_async(spi, &cs, tx, rx, length, complete, &probe));
 		assert_memory_equal(&before, &storage, sizeof(before));
+		storage.async_busy = 0;
 	}
 #ifdef OVE_TEST_SPI_STM32
 	for (unsigned int bits = 8; bits <= 16; bits += 8) {

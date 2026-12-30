@@ -6,6 +6,7 @@
 #include <setjmp.h>
 #include <cmocka.h>
 #include "ove/hal/hal_i2c.h"
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -470,11 +471,18 @@ static void test_captured_close_finishes_before_callback(void **state)
 	assert_int_equal(pthread_create(&worker, NULL, finish_io, NULL), 0);
 	wait_entered(&close_entered);
 	unsigned early = atomic_load(&callbacks);
+	struct ove_i2c_cfg cfg = {.speed = OVE_I2C_SPEED_FAST};
+	ove_i2c_storage_t other;
+	ove_i2c_t out = NULL;
+	int busy = ove_i2c_init(&out, &other, &cfg);
 	release_gate(&close_released);
 	assert_int_equal(pthread_join(worker, NULL), 0);
+	assert_int_equal(busy, OVE_ERR_BUSY);
+	assert_null(out);
 	assert_int_equal(early, 0);
 	assert_int_equal(atomic_load(&callbacks), 1);
 	assert_int_equal(atomic_load(&closes), 1);
+	ove_i2c_deinit(init(&other));
 }
 static void test_late_close_call_and_callback_are_separate_obligations(void **state)
 {
@@ -507,7 +515,8 @@ static void test_no_completion_retains_one_static_resource(void **state)
 	(void)state;
 	reset();
 	static ove_i2c_storage_t backing;
-	init(&backing);
+	struct ove_i2c_cfg cfg = {.instance = 1, .speed = OVE_I2C_SPEED_FAST};
+	assert_int_equal(ove_i2c_init(&active, &backing, &cfg), OVE_OK);
 	int rc = 1;
 	submit(&rc);
 	ove_i2c_deinit(active);
@@ -661,6 +670,33 @@ static void test_consumed_handle_rejects_another_operation(void **state)
 	assert_int_equal(atomic_load(&submissions), 1);
 }
 
+static void test_controller_ownership(void **state)
+{
+	(void)state;
+	reset();
+	struct ove_i2c_cfg cfg = {.speed = OVE_I2C_SPEED_FAST};
+	unsigned indices[] = {31, 32, 999};
+	ove_i2c_storage_t storage[3], other;
+	ove_i2c_t owner[3], out = &storage[0];
+	for (unsigned i = 0; i < 3; ++i) {
+		cfg.instance = indices[i];
+		assert_int_equal(ove_i2c_init(&owner[i], &storage[i], &cfg), OVE_OK);
+		assert_int_equal(ove_i2c_init(&out, &other, &cfg), OVE_ERR_BUSY);
+		assert_ptr_equal(out, &storage[0]);
+	}
+#ifdef OVE_HEAP_I2C
+	assert_int_equal(ove_i2c_create(&out, &cfg), OVE_ERR_BUSY);
+	assert_ptr_equal(out, &storage[0]);
+	assert_null(allocation);
+#endif
+	for (unsigned i = 0; i < 3; ++i)
+		ove_i2c_deinit(owner[i]);
+	cfg.instance = 1000;
+	assert_int_equal(ove_i2c_init(&out, &other, &cfg), OVE_ERR_INVALID_PARAM);
+	cfg.instance = UINT_MAX;
+	assert_int_equal(ove_i2c_init(&out, &other, &cfg), OVE_ERR_INVALID_PARAM);
+}
+
 static void test_failed_init_preserves_handle(void **state)
 {
 	(void)state;
@@ -705,6 +741,7 @@ int main(int argc, char **argv)
 		cmocka_set_test_filter(argv[1]);
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_failed_init_preserves_handle),
+		cmocka_unit_test(test_controller_ownership),
 #ifdef OVE_HEAP_I2C
 		cmocka_unit_test(test_failed_create_preserves_handle),
 #endif

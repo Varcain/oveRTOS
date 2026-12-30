@@ -4,6 +4,12 @@ Header: `ove/spi.h` | Kconfig: `CONFIG_OVE_SPI` | Selects: `OVE_SYNC`, `OVE_GPIO
 
 ## Overview
 
+One oveRTOS owner can open each SPI index. A second open returns
+`OVE_ERR_BUSY` until cleanup finishes, including deferred close.
+Select devices by chip select. Close and reopen to change SPI settings.
+FreeRTOS and Zephyr accept indices 0–31 and NuttX and POSIX accept 0–999,
+subject to driver support. Coordinate direct native driver access externally.
+
 SPI master driver with configurable clock/mode, thread-safe bus locking, and portable chip-select management via GPIO. Only the FreeRTOS STM32 driver honours `timeout_ns`, in whole milliseconds rounded down (submillisecond values give a zero HAL wait budget); Zephyr and NuttX ignore it and rely on their drivers' own timeouts. Each validated synchronous call waits, with no timeout, for the bus lock held by another synchronous transfer through the same ove handle. In `ove_spi_transfer_seq()` the timeout applies to each segment, not the whole sequence.
 
 ## Configuration
@@ -21,7 +27,7 @@ callback dispatch. Quiesce synchronous callers before closing the handle.
 
 A sequence retains its supplied software CS. Native hardware CS and
 controller locking may end between segments on NuttX and Zephyr.
-Coordinate other handles and native driver users externally. Read-only transmit filler is backend-defined: it may be zero, all
+Read-only transmit filler is backend-defined: it may be zero, all
 ones, or the initial RX contents. Supply explicit TX data when it matters.
 
 The STM32 FreeRTOS synchronous adapter splits large requests into whole-frame
@@ -75,14 +81,13 @@ handle; an accepted operation defers native cleanup until retirement. A missing
 completion retains the backing indefinitely. A callback can submit new work on
 a live handle, but cannot reuse a consumed handle. Callback completion alone
 does not join an independently active close call. Raw admission/destruction
-races and physical bus coordination remain caller responsibilities.
+races remain the caller’s responsibility.
 
 On STM32F7 with FreeRTOS and `CONFIG_OVE_ASYNC`, the SPI driver owns the
 SPI1–SPI5 interrupt vectors where present. Keep the peripheral clock enabled
 through completion. Async submission returns `OVE_ERR_NOT_SUPPORTED` if
 the clock is off. The STM32F746G Discovery board configures SPI2
-(`instance = 1`). Reserve the physical bus against other handles and native
-users externally.
+(`instance = 1`).
 
 FreeRTOS delivers callbacks on its existing timer daemon. A prestarted static
 10ms retry timer recovers from a full daemon queue, with at most four nodes per
@@ -101,11 +106,9 @@ with `CONFIG_DEBUG_ASSERTIONS` return `OVE_ERR_NOT_SUPPORTED` at preparation,
 including before heap lock, because reserve exhaustion after the lock triggers
 an assertion. Workers also allocate when the application uses static storage.
 
-These native guarantees do not repair the existing Rust async wrapper's borrowed
-buffer/CS or inline callback-state retention when a future is dropped or
-forgotten. Its ownership and cancellation behavior requires a separate binding
-change. C++ inline static storage and raw Zig callers must honor the same native
-retention obligations.
+Rust async owns its staging buffers and copies the CS descriptor. Dropping
+or forgetting a future leaves pending I/O active. Deferred teardown retains
+the controller claim. C++ and raw Zig callers must honor native lifetimes.
 
 ## Example
 
@@ -133,6 +136,7 @@ struct ove_spi_xfer xfers[] = {
 if (ove_spi_transfer_seq(spi, &cs, xfers, 2, OVE_WAIT_FOREVER) == OVE_OK) {
     /* id[] holds the manufacturer, type and capacity bytes */
 }
+ove_spi_destroy(spi);
 ```
 
 ## Zig synchronous transfers
@@ -186,8 +190,7 @@ the caller must preserve the external handle's lifetime, configuration and
 coordination, and Drop leaves it alone. Existing raw CS/record arguments must
 be migrated to the public typed descriptions.
 
-These are blocking thread-context operations. Reserve the physical bus against
-other handles and native/async users externally. Hardware CS, filler and timeout
+These are blocking thread-context operations. Hardware CS, filler and timeout
 limits remain as described above. STM32 currently uses a fixed prescaler;
 NuttX does not apply the requested bit order.
 
@@ -239,7 +242,6 @@ public typed configuration and CS without FFI or manual pinning.
 
 NuttX still needs native worker TCB/stack memory. Release zero-heap builds use
 the existing bounded reserve; debug zero-heap construction returns
-`Error::NotSupported`. Reserve the physical bus against other handles and native
-users externally. SPI callback context and native limitations remain as above.
+`Error::NotSupported`. SPI callback context and native limitations remain as above.
 
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).

@@ -14,6 +14,7 @@
 #include "ove/hal/hal_i2c.h"
 #include "ove/sync.h"
 #include "ove_backend_common.h"
+#include "ove_bus_claim.h"
 
 #include <string.h>
 
@@ -54,18 +55,37 @@ enum {
 
 /* ── Lifecycle ───────────────────────────────────────────────────── */
 
-int ove_i2c_init(ove_i2c_t *i2c, ove_i2c_storage_t *storage, const struct ove_i2c_cfg *cfg)
+static struct ove_bus_claims i2c_claims;
+
+/* A null backing requests heap allocation after admission. */
+static int i2c_open(ove_i2c_t *i2c, ove_i2c_storage_t *storage, const struct ove_i2c_cfg *cfg)
 {
 	int ret;
 
-	if (i2c == NULL || storage == NULL || cfg == NULL)
+	if (i2c == NULL || cfg == NULL)
 		return OVE_ERR_INVALID_PARAM;
 
 	uint32_t speed_hz = speed_to_hz(cfg->speed);
 	if (speed_hz == 0)
 		return OVE_ERR_INVALID_PARAM;
 
-	storage->instance = cfg->instance;
+	unsigned int instance = cfg->instance;
+	ret = ove_bus_claim(&i2c_claims, instance);
+	if (ret != OVE_OK)
+		return ret;
+
+#ifdef OVE_HEAP_I2C
+	int allocated = storage == NULL;
+	if (allocated) {
+		storage = OVE_BACKEND_MALLOC(sizeof(*storage));
+		if (storage == NULL) {
+			ove_bus_release(&i2c_claims, instance);
+			return OVE_ERR_NO_MEMORY;
+		}
+		memset(storage, 0, sizeof(*storage));
+	}
+#endif
+	storage->instance = instance;
 	storage->speed_hz = speed_hz;
 #ifdef CONFIG_OVE_ASYNC
 	storage->async_busy = 0;
@@ -77,22 +97,45 @@ int ove_i2c_init(ove_i2c_t *i2c, ove_i2c_storage_t *storage, const struct ove_i2
 
 	ret = ove_mutex_init(&storage->bus_mtx, &storage->bus_mtx_storage);
 	if (ret != OVE_OK)
-		return ret;
+		goto fail;
 
 	ret = ove_hal_i2c_open(storage, cfg);
 	if (ret != OVE_OK) {
 		ove_mutex_deinit(storage->bus_mtx);
-		return ret;
+		goto fail;
 	}
 
 	*i2c = storage;
 	return OVE_OK;
+
+fail:
+#ifdef OVE_HEAP_I2C
+	if (allocated)
+		OVE_BACKEND_FREE(storage);
+#endif
+	ove_bus_release(&i2c_claims, instance);
+	return ret;
 }
 
-static void i2c_deinit_now(ove_i2c_t i2c)
+int ove_i2c_init(ove_i2c_t *i2c, ove_i2c_storage_t *storage, const struct ove_i2c_cfg *cfg)
 {
+	if (storage == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	return i2c_open(i2c, storage, cfg);
+}
+
+static void i2c_deinit_now(ove_i2c_t i2c, int destroy)
+{
+	unsigned int instance = i2c->instance;
 	ove_hal_i2c_close(i2c);
 	ove_mutex_deinit(i2c->bus_mtx);
+#ifdef OVE_HEAP_I2C
+	if (destroy)
+		OVE_BACKEND_FREE(i2c);
+#else
+	(void)destroy;
+#endif
+	ove_bus_release(&i2c_claims, instance);
 }
 
 #ifdef CONFIG_OVE_ASYNC
@@ -105,13 +148,8 @@ static int i2c_request_close(ove_i2c_t i2c, int destroy)
 
 static void i2c_finish_close(ove_i2c_t i2c, int flags)
 {
-	if (flags & I2C_CLOSING) {
-		i2c_deinit_now(i2c);
-#ifdef OVE_HEAP_I2C
-		if (flags & I2C_DESTROY)
-			OVE_BACKEND_FREE(i2c);
-#endif
-	}
+	if (flags & I2C_CLOSING)
+		i2c_deinit_now(i2c, flags & I2C_DESTROY);
 }
 #endif
 
@@ -123,29 +161,13 @@ void ove_i2c_deinit(ove_i2c_t i2c)
 	if (i2c_request_close(i2c, 0))
 		return;
 #endif
-	i2c_deinit_now(i2c);
+	i2c_deinit_now(i2c, 0);
 }
 
 #ifdef OVE_HEAP_I2C
 int ove_i2c_create(ove_i2c_t *i2c, const struct ove_i2c_cfg *cfg)
 {
-	ove_i2c_storage_t *storage;
-
-	if (i2c == NULL || cfg == NULL)
-		return OVE_ERR_INVALID_PARAM;
-
-	storage = OVE_BACKEND_MALLOC(sizeof(*storage));
-	if (storage == NULL)
-		return OVE_ERR_NO_MEMORY;
-
-	memset(storage, 0, sizeof(*storage));
-
-	int ret = ove_i2c_init(i2c, storage, cfg);
-	if (ret != OVE_OK) {
-		OVE_BACKEND_FREE(storage);
-		return ret;
-	}
-	return OVE_OK;
+	return i2c_open(i2c, NULL, cfg);
 }
 
 void ove_i2c_destroy(ove_i2c_t i2c)
@@ -156,8 +178,7 @@ void ove_i2c_destroy(ove_i2c_t i2c)
 	if (i2c_request_close(i2c, 1))
 		return;
 #endif
-	i2c_deinit_now(i2c);
-	OVE_BACKEND_FREE(i2c);
+	i2c_deinit_now(i2c, 1);
 }
 #endif /* OVE_HEAP_I2C */
 

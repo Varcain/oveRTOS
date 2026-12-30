@@ -18,6 +18,10 @@
  * thread-safe bus locking, register-level convenience functions,
  * and device probing.
  *
+ * One oveRTOS owner per I2C index. A second open returns @c OVE_ERR_BUSY
+ * through deferred teardown. Indices outside 0..31 (FreeRTOS, Zephyr) or
+ * 0..999 (NuttX, POSIX) return @c OVE_ERR_INVALID_PARAM. Provider limits apply.
+ * Coordinate direct native driver access externally.
  * Two allocation strategies are supported:
  * - @c _create() / @c _destroy() — heap-allocated.  Available only when
  *   @c OVE_HEAP_I2C is defined (i.e. @c CONFIG_OVE_ZERO_HEAP is not set).

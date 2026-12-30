@@ -10,8 +10,7 @@
 //! allocator and [`I2cStorage::init`] claims stable static backing in either
 //! allocation mode. No Rust allocator, application FFI or pinning is required.
 //! Operations and destruction run in thread context, with exclusive bus access
-//! through each owner. Reserve/coordinate the physical bus separately from
-//! independently configured handles and native users.
+//! through each owner. Coordinate direct native driver access externally.
 //!
 //! With `embedded-hal`, transactions support an empty operation list, one
 //! write (including zero bytes), one nonempty read, or a nonempty write followed
@@ -55,8 +54,7 @@ pub enum Speed {
     FastPlus = 2,
 }
 
-/// Native controller configuration. This does not reserve a physical bus
-/// against separately initialized handles or other native users.
+/// Native settings. A second open of the same I2C index returns [`Error::Busy`].
 #[derive(Debug, Copy, Clone)]
 pub struct Config {
     pub instance: u32,

@@ -35,7 +35,7 @@
 //! chip select and the mutex that serializes synchronous calls on its handle.
 //! If a synchronous call and a raw async submission contend on that handle,
 //! the native layer reports `OVE_ERR_BUS_BUSY` to the second caller. Coordinate
-//! other handles and native users separately. Native hardware selection and
+//! direct native driver access externally. Native hardware selection and
 //! controller locks may end between segments on NuttX/Zephyr. Unequal slices use up to two native
 //! segments; each has its own timeout. Only STM32 FreeRTOS honors timeouts,
 //! rounded down to milliseconds. Read filler is backend-defined and may
@@ -73,8 +73,8 @@ pub enum BitOrder {
 /// [`Spi16`], rather than an independently mutable configuration field.
 ///
 /// Backend capabilities still apply: STM32 currently uses a fixed prescaler
-/// and NuttX does not apply the requested bit order. This config does not
-/// reserve a physical peripheral against separately initialized handles.
+/// and NuttX does not apply the requested bit order. A second open of the
+/// same SPI index returns [`Error::Busy`].
 #[derive(Debug, Copy, Clone)]
 pub struct Config {
     pub instance: u32,

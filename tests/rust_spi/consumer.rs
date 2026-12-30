@@ -25,6 +25,7 @@ pub fn spi_binding_consumer() -> ove::Result<()> {
     SpiBus::transfer(&mut bytes, &mut rx[..1], &[6, 7])?;
     SpiBus::transfer_in_place(&mut bytes, &mut rx)?;
     SpiBus::flush(&mut bytes)?;
+    drop(bytes);
     let mut words: Spi16 = WORDS.init(config)?;
     let mut rx = [0u16; 3];
     words.transfer(Some(&cs), &[0x1234, 0x5678], &mut rx, timeout)?;
@@ -32,10 +33,12 @@ pub fn spi_binding_consumer() -> ove::Result<()> {
     SpiBus::transfer(&mut words, &mut rx[..1], &[0xabcd, 0xeffe])?;
     SpiBus::transfer_in_place(&mut words, &mut rx)?;
     SpiBus::flush(&mut words)?;
+    drop(words);
     #[cfg(not(zero_heap))]
     {
         let mut heap = ove::Spi::new(config)?;
         heap.write(None, &[9], timeout)?;
+        drop(heap);
         let mut heap = Spi16::new(config)?;
         heap.write(None, &[0x1234], timeout)?;
     }

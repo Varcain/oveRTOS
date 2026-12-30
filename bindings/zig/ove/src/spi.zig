@@ -14,6 +14,7 @@
 //! buffers. Native TX/RX spans must be disjoint or exactly identical in-place.
 //! The supplied software CS and same-handle lock span a sequence; native
 //! hardware selection/controller locking may end between segments.
+//! Each controller index stays exclusive through deferred native teardown.
 //!
 //! Async calls through the raw C API notify in task context after native
 //! submission/provider retirement. Keep controller backing, buffers, CS and

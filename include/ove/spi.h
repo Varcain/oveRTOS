@@ -17,6 +17,10 @@
  * Provides a portable SPI master API with configurable clock, mode,
  * thread-safe bus locking, and software chip-select management via GPIO.
  *
+ * One oveRTOS owner per SPI index. A second open returns @c OVE_ERR_BUSY
+ * through deferred teardown. Indices outside 0..31 (FreeRTOS, Zephyr) or
+ * 0..999 (NuttX, POSIX) return @c OVE_ERR_INVALID_PARAM. Provider limits apply.
+ * Coordinate direct native driver access externally.
  * Two allocation strategies are supported:
  * - @c _create() / @c _destroy() — heap-allocated.  Available only when
  *   @c OVE_HEAP_SPI is defined (i.e. @c CONFIG_OVE_ZERO_HEAP is not set).
@@ -46,8 +50,7 @@
  * A sequence retains its supplied software CS across segments.
  * Native hardware CS and controller locking may end between segments
  * on NuttX and Zephyr.
- * Independently initialized handles and native driver users need external
- * coordination. Keep the handle's configuration stable during each call.
+ * Keep the handle's configuration stable during each call.
  *
  * @note Requires @c CONFIG_OVE_SPI.
  * @{

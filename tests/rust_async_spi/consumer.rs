@@ -16,6 +16,9 @@ pub async fn public_async_spi_consumer() -> ove::Result<()> {
     core::hint::black_box(&ASYNC_SPI_STORAGE_WORD_SIZE);
     core::hint::black_box(&ASYNC_SPI_TRANSFER_SIZE);
     let config = Config::default();
+    // Alternate controllers because the previous wake callback can outlive Drop.
+    let mut second = config;
+    second.instance = 1;
     let cs = ChipSelect::new(0, 4, true);
     let mut bytes = BYTES.init(config)?;
     let mut read = [0; 4];
@@ -26,7 +29,7 @@ pub async fn public_async_spi_consumer() -> ove::Result<()> {
     SpiBus::transfer_in_place(&mut bytes, &mut read).await?;
     SpiBus::flush(&mut bytes).await?;
     drop(bytes);
-    let mut words = WORDS.init(config)?;
+    let mut words = WORDS.init(second)?;
     let mut read = [0u16; 4];
     words
         .transfer(Some(&cs), &[0x1234, 0x5678], &mut read)
@@ -42,7 +45,8 @@ pub async fn public_async_spi_consumer() -> ove::Result<()> {
         let mut bytes = ove::AsyncSpi::new(config)?;
         bytes.write(None, &[1, 2]).await?;
         bytes.flush().await?;
-        let mut words = ove::AsyncSpi16::new(config)?;
+        drop(bytes);
+        let mut words = ove::AsyncSpi16::new(second)?;
         words.write(None, &[0x1234]).await?;
         words.flush().await?;
     }

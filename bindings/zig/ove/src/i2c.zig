@@ -6,6 +6,7 @@
 
 //! I²C master driver — write, read, and write-then-read transactions plus a
 //! `probe` helper for bus scanning.
+//! Each controller index stays exclusive through deferred native teardown.
 //!
 //! Wraps `ove/i2c.h`. Timeouts are nanoseconds; pass `OVE_WAIT_FOREVER` for an
 //! indefinite block. Only the FreeRTOS STM32 driver honours them, in whole

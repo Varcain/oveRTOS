@@ -14,6 +14,9 @@ pub async fn public_async_i2c_consumer() -> ove::Result<()> {
     core::hint::black_box(&ASYNC_I2C_STORAGE_SIZE);
     core::hint::black_box(&ASYNC_I2C_TRANSFER_SIZE);
     let config = Config::default();
+    // Alternate controllers because the previous wake callback can outlive Drop.
+    let mut second = config;
+    second.instance = 1;
     let mut bus = BUS.init(config)?;
     let mut rx = [0; 7];
     bus.write_read(0x42, &[1, 2, 3], &mut rx).await?;
@@ -30,7 +33,7 @@ pub async fn public_async_i2c_consumer() -> ove::Result<()> {
     .await?;
     bus.flush().await?;
     drop(bus);
-    let mut read = READ_ONLY.init(config)?;
+    let mut read = READ_ONLY.init(second)?;
     read.read(0x42, &mut rx).await?;
     drop(read);
     let mut write = WRITE_ONLY.init(config)?;
@@ -38,7 +41,7 @@ pub async fn public_async_i2c_consumer() -> ove::Result<()> {
     drop(write);
     #[cfg(not(zero_heap))]
     {
-        let mut heap = ove::AsyncI2c::new(config)?;
+        let mut heap = ove::AsyncI2c::new(second)?;
         heap.write_read(0x42, &[1, 2, 3], &mut rx).await?;
         heap.flush().await?;
     }

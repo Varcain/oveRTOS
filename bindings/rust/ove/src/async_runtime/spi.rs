@@ -23,7 +23,8 @@
 //! all callback and submission tails retire. A missing completion or forgotten
 //! owner intentionally retains its bounded context/capacity or static claim.
 //!
-//! Native frame limits and physical-bus coordination still apply. STM32 accepts
+//! Reopening the same index after Drop can temporarily return Busy until teardown finishes.
+//! Native frame limits still apply. STM32 accepts
 //! at most 65535 frames per submission. NuttX workers allocate native TCB/stack
 //! memory even with static staging; debug zero-heap construction returns
 //! [`Error::NotSupported`]. Release zero-heap uses its existing bounded reserve.

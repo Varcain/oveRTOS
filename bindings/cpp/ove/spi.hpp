@@ -9,6 +9,7 @@
 /**
  * @file spi.hpp
  * @brief SPI bus master with RAII lifecycle
+ * Each controller index stays exclusive through deferred native teardown.
  */
 
 #pragma once

@@ -4,6 +4,12 @@ Header: `ove/i2c.h` | Kconfig: `CONFIG_OVE_I2C` | Selects: `OVE_SYNC`
 
 ## Overview
 
+One oveRTOS owner can open each I2C index. A second open returns
+`OVE_ERR_BUSY` until cleanup finishes, including deferred close.
+Select devices by address through the same owner.
+FreeRTOS and Zephyr accept indices 0–31 and NuttX and POSIX accept 0–999,
+subject to driver support. Coordinate direct native driver access externally.
+
 I2C master driver with configurable bus speed, thread-safe bus locking, register-level convenience functions, and device probing. All addresses are 7-bit. Only the FreeRTOS STM32 driver honours `timeout_ns`, in whole milliseconds rounded down (anything under 1 ms times out at once); Zephyr and NuttX ignore it and rely on their drivers' own timeouts. After validation, synchronous calls wait without a timeout for the bus lock held by another synchronous transfer through the same handle. A transfer the FreeRTOS STM32 driver abandons on a timeout or an error leaves the bus released. Before the scheduler starts, that driver refuses `ove_i2c_write_read()` with more than two bytes to write (`OVE_ERR_NOT_SUPPORTED`): it runs on interrupts, which FreeRTOS keeps masked until then. `ove_i2c_write_read()` with nothing to write is a plain read.
 
 Async submissions skip the mutex. If synchronous and async operations
@@ -66,6 +72,7 @@ for (uint16_t addr = 0x08; addr < 0x78; addr++) {
     if (ove_i2c_probe(i2c, addr, 10) == OVE_OK)
         OVE_LOG_INF("Found device at 0x%02X", addr);
 }
+ove_i2c_destroy(i2c);
 ```
 
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).
@@ -93,8 +100,8 @@ Drop completes native cleanup before static reuse. A live or forgotten static
 owner keeps its claim, so another initialization returns `Busy`. Owners move
 without moving their native backing and are neither Copy/Clone nor Send/Sync.
 Unsafe `from_handle` wrappers remain nonowning and require external lifetime,
-exclusivity and quiescence coordination. Independent handles still need physical
-bus coordination. Raw async integration must finish before owned cleanup.
+exclusivity and quiescence coordination. Raw async integration must finish
+before owned cleanup.
 
 With the `embedded-hal` feature, supported transaction shapes are an empty
 list, one write (including empty), one nonempty read, and nonempty write followed
@@ -171,7 +178,7 @@ new work may replace its result; `flush().await` instead consumes the actual
 result without copyback. Owner Drop defers cleanup through native callback,
 wake and submission tails. A missing completion or forgotten owner retains one
 bounded context and its capacities/claim. No automatic watchdog, splitting or
-filler is introduced. Independent handles still require physical-bus coordination.
+filler is introduced.
 
 The `embedded-hal-async` seven-bit trait supports an empty no-op list, one
 nonempty write/read, or one nonempty write followed by one nonempty read in one

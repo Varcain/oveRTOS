@@ -40,7 +40,7 @@
 //! # Ok(()) }
 //! ```
 //!
-//! Physical-bus coordination with separate handles remains the caller's task.
+//! Reopening the same index after Drop can temporarily return Busy until teardown finishes.
 //! Provider limits still apply (STM32 permits 65535 bytes per phase). NuttX debug
 //! zero-heap preparation returns NotSupported; release zero-heap uses its
 //! existing native worker reserve even with static Rust staging. Native worker

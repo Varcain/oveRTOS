@@ -298,6 +298,7 @@ fn capacity_zero_and_failure_preserve_retired_orphan_error() {
     let mut flush = Box::pin(spi.flush());
     assert_eq!(poll(&mut flush), Poll::Ready(Err(Error::Io)));
     drop(flush);
+    drop(spi);
     let mut empty = EMPTY.init(Config::default()).unwrap();
     let mut nothing = Box::pin(empty.write(None, &[]));
     assert_eq!(poll(&mut nothing), Poll::Ready(Ok(())));
@@ -782,6 +783,7 @@ fn static_word_capacity_admits_exact_boundary_and_rejects_next_word() {
         poll_stack(&mut bytes.write(None, &[1; 5])),
         Poll::Ready(Err(Error::NoSpace))
     );
+    drop(bytes);
     let mut words = WORDS.init(Config::default()).unwrap();
     let mut future = words.write(None, &[0x1234; 4]);
     assert!(poll_stack(&mut future).is_pending());
@@ -794,6 +796,7 @@ fn static_word_capacity_admits_exact_boundary_and_rejects_next_word() {
         Poll::Ready(Err(Error::NoSpace))
     );
     assert_eq!(stats().submissions, before.submissions + 1);
+    drop(words);
     let mut empty = EMPTY.init(Config::default()).unwrap();
     assert_eq!(poll_stack(&mut empty.write(None, &[])), Poll::Ready(Ok(())));
     assert_eq!(

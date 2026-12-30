@@ -6,6 +6,7 @@
 #include <setjmp.h>
 #include <cmocka.h>
 #include "ove/hal/hal_spi.h"
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -449,11 +450,18 @@ static void test_captured_close_finishes_before_callback(void **state)
 	assert_int_equal(pthread_create(&worker, NULL, finish_io, NULL), 0);
 	wait_entered(&close_entered);
 	unsigned early = atomic_load(&callbacks);
+	struct ove_spi_cfg cfg = {.word_size = 8};
+	ove_spi_storage_t other;
+	ove_spi_t out = NULL;
+	int busy = ove_spi_init(&out, &other, &cfg);
 	release_gate(&close_released);
 	assert_int_equal(pthread_join(worker, NULL), 0);
+	assert_int_equal(busy, OVE_ERR_BUSY);
+	assert_null(out);
 	assert_int_equal(early, 0);
 	assert_int_equal(atomic_load(&callbacks), 1);
 	assert_int_equal(atomic_load(&closes), 1);
+	ove_spi_deinit(init(&other));
 }
 static void test_late_close_call_and_callback_are_separate_obligations(void **state)
 {
@@ -486,7 +494,8 @@ static void test_no_completion_retains_one_static_resource(void **state)
 	(void)state;
 	reset();
 	static ove_spi_storage_t backing;
-	init(&backing);
+	struct ove_spi_cfg cfg = {.instance = 1, .word_size = 8};
+	assert_int_equal(ove_spi_init(&active, &backing, &cfg), OVE_OK);
 	int rc = 1;
 	submit(&rc);
 	ove_spi_deinit(active);
@@ -618,6 +627,33 @@ static void test_concurrent_admission_retains_only_the_winner(void **state)
 	assert_int_equal(atomic_load(&completion_result), OVE_ERR_IO);
 }
 
+static void test_controller_ownership(void **state)
+{
+	(void)state;
+	reset();
+	struct ove_spi_cfg cfg = {.word_size = 8};
+	unsigned indices[] = {31, 32, 999};
+	ove_spi_storage_t storage[3], other;
+	ove_spi_t owner[3], out = &storage[0];
+	for (unsigned i = 0; i < 3; ++i) {
+		cfg.instance = indices[i];
+		assert_int_equal(ove_spi_init(&owner[i], &storage[i], &cfg), OVE_OK);
+		assert_int_equal(ove_spi_init(&out, &other, &cfg), OVE_ERR_BUSY);
+		assert_ptr_equal(out, &storage[0]);
+	}
+#ifdef OVE_HEAP_SPI
+	assert_int_equal(ove_spi_create(&out, &cfg), OVE_ERR_BUSY);
+	assert_ptr_equal(out, &storage[0]);
+	assert_null(allocation);
+#endif
+	for (unsigned i = 0; i < 3; ++i)
+		ove_spi_deinit(owner[i]);
+	cfg.instance = 1000;
+	assert_int_equal(ove_spi_init(&out, &other, &cfg), OVE_ERR_INVALID_PARAM);
+	cfg.instance = UINT_MAX;
+	assert_int_equal(ove_spi_init(&out, &other, &cfg), OVE_ERR_INVALID_PARAM);
+}
+
 static void test_failed_init_preserves_handle(void **state)
 {
 	(void)state;
@@ -662,6 +698,7 @@ int main(int argc, char **argv)
 		cmocka_set_test_filter(argv[1]);
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_failed_init_preserves_handle),
+		cmocka_unit_test(test_controller_ownership),
 #ifdef OVE_HEAP_SPI
 		cmocka_unit_test(test_failed_create_preserves_handle),
 #endif

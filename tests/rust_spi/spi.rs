@@ -304,7 +304,11 @@ fn forgotten_static_owner_retains_claim() {
     let _serial = SERIAL.lock().unwrap();
     static FORGOTTEN: SpiStorage = SpiStorage::new();
     reset();
-    std::mem::forget(FORGOTTEN.init(Config::default()).unwrap());
+    let config = Config {
+        instance: 7,
+        ..Config::default()
+    };
+    std::mem::forget(FORGOTTEN.init(config).unwrap());
     assert_eq!(FORGOTTEN.init(Config::default()).unwrap_err(), Error::Busy);
     assert_eq!(
         (stat(INIT), stat(OPEN), stat(CLOSE), stat(DEINIT)),

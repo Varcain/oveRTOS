@@ -9,6 +9,7 @@
 /**
  * @file i2c.hpp
  * @brief I2C bus master with RAII lifecycle
+ * Each controller index stays exclusive through deferred native teardown.
  */
 
 #pragma once

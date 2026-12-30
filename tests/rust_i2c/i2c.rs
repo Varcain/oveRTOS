@@ -132,7 +132,11 @@ fn forgotten_static_owner_keeps_one_native_claim() {
     let _serial = SERIAL.lock().unwrap();
     let _cleanup = start();
     static FORGOTTEN: I2cStorage = I2cStorage::new();
-    std::mem::forget(FORGOTTEN.init(Config::default()).unwrap());
+    let config = Config {
+        instance: 7,
+        ..Config::default()
+    };
+    std::mem::forget(FORGOTTEN.init(config).unwrap());
     assert!(matches!(
         FORGOTTEN.init(Config::default()),
         Err(Error::Busy)

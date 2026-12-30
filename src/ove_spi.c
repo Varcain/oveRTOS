@@ -15,6 +15,7 @@
 #include "ove/sync.h"
 #include "ove/gpio.h"
 #include "ove_backend_common.h"
+#include "ove_bus_claim.h"
 
 #include <string.h>
 
@@ -48,16 +49,35 @@ enum {
 
 /* ── Lifecycle ───────────────────────────────────────────────────── */
 
-int ove_spi_init(ove_spi_t *spi, ove_spi_storage_t *storage, const struct ove_spi_cfg *cfg)
+static struct ove_bus_claims spi_claims;
+
+/* A null backing requests heap allocation after admission. */
+static int spi_open(ove_spi_t *spi, ove_spi_storage_t *storage, const struct ove_spi_cfg *cfg)
 {
 	int ret;
 
-	if (spi == NULL || storage == NULL || cfg == NULL)
+	if (spi == NULL || cfg == NULL)
 		return OVE_ERR_INVALID_PARAM;
 	if (cfg->word_size != 8 && cfg->word_size != 16)
 		return OVE_ERR_INVALID_PARAM;
 
-	storage->instance = cfg->instance;
+	unsigned int instance = cfg->instance;
+	ret = ove_bus_claim(&spi_claims, instance);
+	if (ret != OVE_OK)
+		return ret;
+
+#ifdef OVE_HEAP_SPI
+	int allocated = storage == NULL;
+	if (allocated) {
+		storage = OVE_BACKEND_MALLOC(sizeof(*storage));
+		if (storage == NULL) {
+			ove_bus_release(&spi_claims, instance);
+			return OVE_ERR_NO_MEMORY;
+		}
+		memset(storage, 0, sizeof(*storage));
+	}
+#endif
+	storage->instance = instance;
 	storage->clock_hz = cfg->clock_hz;
 	storage->mode = (uint8_t)cfg->mode;
 	storage->bit_order = (uint8_t)cfg->bit_order;
@@ -76,22 +96,45 @@ int ove_spi_init(ove_spi_t *spi, ove_spi_storage_t *storage, const struct ove_sp
 
 	ret = ove_mutex_init(&storage->bus_mtx, &storage->bus_mtx_storage);
 	if (ret != OVE_OK)
-		return ret;
+		goto fail;
 
 	ret = ove_hal_spi_open(storage, cfg);
 	if (ret != OVE_OK) {
 		ove_mutex_deinit(storage->bus_mtx);
-		return ret;
+		goto fail;
 	}
 
 	*spi = storage;
 	return OVE_OK;
+
+fail:
+#ifdef OVE_HEAP_SPI
+	if (allocated)
+		OVE_BACKEND_FREE(storage);
+#endif
+	ove_bus_release(&spi_claims, instance);
+	return ret;
 }
 
-static void spi_deinit_now(ove_spi_t spi)
+int ove_spi_init(ove_spi_t *spi, ove_spi_storage_t *storage, const struct ove_spi_cfg *cfg)
 {
+	if (storage == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	return spi_open(spi, storage, cfg);
+}
+
+static void spi_deinit_now(ove_spi_t spi, int destroy)
+{
+	unsigned int instance = spi->instance;
 	ove_hal_spi_close(spi);
 	ove_mutex_deinit(spi->bus_mtx);
+#ifdef OVE_HEAP_SPI
+	if (destroy)
+		OVE_BACKEND_FREE(spi);
+#else
+	(void)destroy;
+#endif
+	ove_bus_release(&spi_claims, instance);
 }
 
 #ifdef CONFIG_OVE_ASYNC
@@ -104,13 +147,8 @@ static int spi_request_close(ove_spi_t spi, int destroy)
 
 static void spi_finish_close(ove_spi_t spi, int flags)
 {
-	if (flags & SPI_CLOSING) {
-		spi_deinit_now(spi);
-#ifdef OVE_HEAP_SPI
-		if (flags & SPI_DESTROY)
-			OVE_BACKEND_FREE(spi);
-#endif
-	}
+	if (flags & SPI_CLOSING)
+		spi_deinit_now(spi, flags & SPI_DESTROY);
 }
 #endif
 
@@ -122,29 +160,13 @@ void ove_spi_deinit(ove_spi_t spi)
 	if (spi_request_close(spi, 0))
 		return;
 #endif
-	spi_deinit_now(spi);
+	spi_deinit_now(spi, 0);
 }
 
 #ifdef OVE_HEAP_SPI
 int ove_spi_create(ove_spi_t *spi, const struct ove_spi_cfg *cfg)
 {
-	ove_spi_storage_t *storage;
-
-	if (spi == NULL || cfg == NULL)
-		return OVE_ERR_INVALID_PARAM;
-
-	storage = OVE_BACKEND_MALLOC(sizeof(*storage));
-	if (storage == NULL)
-		return OVE_ERR_NO_MEMORY;
-
-	memset(storage, 0, sizeof(*storage));
-
-	int ret = ove_spi_init(spi, storage, cfg);
-	if (ret != OVE_OK) {
-		OVE_BACKEND_FREE(storage);
-		return ret;
-	}
-	return OVE_OK;
+	return spi_open(spi, NULL, cfg);
 }
 
 void ove_spi_destroy(ove_spi_t spi)
@@ -155,8 +177,7 @@ void ove_spi_destroy(ove_spi_t spi)
 	if (spi_request_close(spi, 1))
 		return;
 #endif
-	spi_deinit_now(spi);
-	OVE_BACKEND_FREE(spi);
+	spi_deinit_now(spi, 1);
 }
 #endif /* OVE_HEAP_SPI */
 
