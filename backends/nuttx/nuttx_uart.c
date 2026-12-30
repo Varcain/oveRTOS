@@ -21,9 +21,6 @@
 #include <pthread.h>
 #include <poll.h>
 
-/* Forward declaration of the portable ISR push helper */
-extern void ove_uart_rx_isr_push(ove_uart_t uart, const void *data, size_t len);
-
 /* RX polling thread */
 static void *nuttx_uart_rx_thread(void *arg)
 {
@@ -57,8 +54,6 @@ static speed_t baud_to_speed(uint32_t baudrate)
 		return B38400;
 	case 57600:
 		return B57600;
-	case 115200:
-		return B115200;
 	default:
 		return B115200;
 	}
@@ -111,7 +106,9 @@ int ove_hal_uart_open(ove_uart_t uart, const struct ove_uart_cfg *cfg)
 		break;
 	}
 #endif
-	snprintf(path, sizeof(path), "/dev/ttyS%u", port);
+	int len = snprintf(path, sizeof(path), "/dev/ttyS%u", port);
+	if (len < 0 || (size_t)len >= sizeof(path))
+		return OVE_ERR_INVALID_PARAM;
 
 	int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
