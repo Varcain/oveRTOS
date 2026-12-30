@@ -38,7 +38,7 @@
 #define configSUPPORT_DYNAMIC_ALLOCATION 1
 /* Size the heap to the RAM left by static .bss (lwIP pools, native SPI
  * and thread state) below the boot stack. Report the heap margin at exit. */
-#define configTOTAL_HEAP_SIZE ((size_t)(78 * 1024))
+#define configTOTAL_HEAP_SIZE ((size_t)(75 * 1024))
 #endif
 
 /* Synchronization */
