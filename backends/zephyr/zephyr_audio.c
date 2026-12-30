@@ -139,6 +139,7 @@ struct zephyr_i2s_sink_ctx {
 	struct ove_audio_graph *graph;
 	unsigned int frames_per_period;
 	unsigned int initial_blocks;
+	bool hw_ready;
 };
 
 /* Forward declaration for thread function */
@@ -243,7 +244,7 @@ static bool configure_i2s_streams(unsigned int rate)
 	return true;
 }
 
-static bool start_i2s_streams(unsigned int initial_blocks)
+static bool prefill_i2s(unsigned int initial_blocks)
 {
 	int ret;
 
@@ -259,6 +260,12 @@ static bool start_i2s_streams(unsigned int initial_blocks)
 			return false;
 		}
 	}
+	return true;
+}
+
+static bool start_i2s_streams(void)
+{
+	int ret;
 
 	if (dev_rx == dev_tx) {
 		ret = i2s_trigger(dev_rx, I2S_DIR_BOTH, I2S_TRIGGER_START);
@@ -321,27 +328,37 @@ static void sai_use_wm8994_frame(SAI_Block_TypeDef *blk, unsigned int slot)
 }
 #endif
 
-/* Bring up the SAI frame and the codec once, at the first start, when the source has
- * named its input. */
-static void zephyr_audio_hw_start(void)
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(audio_codec), okay)
+static const struct device *const codec_dev = DEVICE_DT_GET(DT_NODELABEL(audio_codec));
+#endif
+
+/* A new sink may select a different RX slot, even at the same sample rate. */
+static bool zephyr_audio_hw_start(void)
 {
-	static int started;
-	if (started)
-		return;
-	started = 1;
+#if HAVE_STM32_SAI || DT_NODE_HAS_STATUS(DT_NODELABEL(audio_codec), okay)
+	unsigned int input = (ove_audio_directions & (1u << OVE_AUDIO_NODE_SOURCE)) ? g_input_device
+										    : 0;
+#endif
+#if HAVE_STM32_SAI
+	if ((SAI_TX_BLOCK->CR1 | SAI_RX_BLOCK->CR1) & SAI_xCR1_SAIEN)
+		return false;
+#endif
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(audio_codec), okay)
+	if (!device_is_ready(codec_dev) ||
+	    audio_codec_route_input(codec_dev, AUDIO_CHANNEL_ALL, input) != 0)
+		return false;
+#endif
 
 #if HAVE_STM32_SAI
 	sai_use_wm8994_frame(SAI_TX_BLOCK, 0);
-	sai_use_wm8994_frame(SAI_RX_BLOCK, g_input_device ? 1 : 0);
+	sai_use_wm8994_frame(SAI_RX_BLOCK, input ? 1 : 0);
 
 	/* Enable SAI2_A so MCLK runs AFTER I2S configure but BEFORE codec. */
 	SAI_TX_BLOCK->CR1 |= SAI_xCR1_SAIEN;
 #endif
 
-	/* Configure codec */
 #if DT_NODE_HAS_STATUS(DT_NODELABEL(audio_codec), okay)
-	const struct device *const codec_dev = DEVICE_DT_GET(DT_NODELABEL(audio_codec));
-	struct audio_codec_cfg audio_cfg;
+	struct audio_codec_cfg audio_cfg = {0};
 
 	audio_cfg.dai_route = AUDIO_ROUTE_PLAYBACK_CAPTURE;
 	audio_cfg.dai_type = AUDIO_DAI_TYPE_I2S;
@@ -352,12 +369,23 @@ static void zephyr_audio_hw_start(void)
 	audio_cfg.dai_cfg.i2s.frame_clk_freq = g_i2s_rate;
 	audio_cfg.dai_cfg.i2s.mem_slab = &audio_slab;
 	audio_cfg.dai_cfg.i2s.block_size = BLOCK_SIZE;
-	audio_codec_route_input(codec_dev, AUDIO_CHANNEL_ALL, g_input_device);
-	audio_codec_configure(codec_dev, &audio_cfg);
-
-	audio_codec_start(codec_dev, AUDIO_DAI_DIR_TX);
-	audio_codec_start(codec_dev, AUDIO_DAI_DIR_RX);
+	if (audio_codec_configure(codec_dev, &audio_cfg) != 0 ||
+	    audio_codec_start(codec_dev, AUDIO_DAI_DIR_TX) != 0)
+		goto fail;
+	if (audio_codec_start(codec_dev, AUDIO_DAI_DIR_RX) != 0) {
+		(void)audio_codec_stop(codec_dev, AUDIO_DAI_DIR_TX);
+		goto fail;
+	}
 	k_msleep(1000);
+#endif
+	return true;
+
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(audio_codec), okay)
+fail:
+#if HAVE_STM32_SAI
+	SAI_TX_BLOCK->CR1 &= ~SAI_xCR1_SAIEN;
+#endif
+	return false;
 #endif
 }
 
@@ -374,8 +402,19 @@ static int zephyr_sink_start(void *ctx)
 {
 	struct zephyr_i2s_sink_ctx *sc = (struct zephyr_i2s_sink_ctx *)ctx;
 
-	zephyr_audio_hw_start();
-	if (!start_i2s_streams(sc->initial_blocks)) {
+	/* Keep the codec powered through ordinary stops to avoid settling again. */
+	bool cold = !sc->hw_ready;
+	if (cold && !zephyr_audio_hw_start())
+		return OVE_ERR_NOT_SUPPORTED;
+	sc->hw_ready = true;
+
+	bool filled = prefill_i2s(sc->initial_blocks);
+	if (!filled || !start_i2s_streams()) {
+#if HAVE_STM32_SAI
+		/* Before the first trigger only our manual MCLK enable owns TX. */
+		if (cold && !filled)
+			SAI_TX_BLOCK->CR1 &= ~SAI_xCR1_SAIEN;
+#endif
 		stop_i2s_streams(block_wait_ms());
 		return OVE_ERR_NOT_SUPPORTED;
 	}
@@ -405,6 +444,13 @@ static void zephyr_sink_destroy(void *ctx)
 	struct zephyr_i2s_sink_ctx *sc = (struct zephyr_i2s_sink_ctx *)ctx;
 
 	(void)zephyr_sink_stop(ctx);
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(audio_codec), okay)
+	if (sc->hw_ready) {
+		(void)audio_codec_stop(codec_dev, AUDIO_DAI_DIR_RX);
+		(void)audio_codec_stop(codec_dev, AUDIO_DAI_DIR_TX);
+	}
+#endif
+	sc->hw_ready = false;
 	sc->graph = NULL;
 	ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
 }

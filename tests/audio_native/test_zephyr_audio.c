@@ -10,7 +10,9 @@
 #include <stdio.h>
 
 #include "ove/audio.h"
-#include <zephyr/drivers/i2s.h>
+#include <zephyr/audio/codec.h>
+#include <soc.h>
+#include "board_desc.h"
 
 static int failures;
 #define CHECK(cond)                                                                              \
@@ -21,7 +23,67 @@ static int failures;
 		}                                                                                \
 	} while (0)
 
-const struct device stub_zephyr_i2s_dev = {0};
+const struct device stub_devices[4] = {0};
+static bool allow_prefill;
+static int allocations, writes, triggers, releases, delays;
+
+#ifndef TEST_NO_CODEC
+static SAI_Block_TypeDef blocks[4];
+enum setup_step { NONE, READY, ROUTE, CONFIGURE, START_TX, START_RX };
+static enum setup_step refuse, step;
+static unsigned int selected_input;
+static int tx_stops, rx_stops;
+static bool tx_started, rx_started;
+
+static int setup(enum setup_step next)
+{
+	CHECK(next == READY || next == step + 1);
+	step = next;
+	return step == refuse ? -EIO : 0;
+}
+
+static int audio_codec_route_input(const struct device *dev, int channel, uint32_t input)
+{
+	CHECK(dev == &stub_devices[DT_audio_codec] && channel == AUDIO_CHANNEL_ALL);
+	selected_input = input;
+	return setup(ROUTE);
+}
+
+static int audio_codec_configure(const struct device *dev, struct audio_codec_cfg *cfg)
+{
+	CHECK(dev == &stub_devices[DT_audio_codec]);
+	CHECK(cfg->dai_cfg.i2s.frame_clk_freq == 16000);
+	CHECK(blocks[DT_i2s_tx].CR1 & SAI_xCR1_SAIEN);
+	return setup(CONFIGURE);
+}
+
+static int audio_codec_start(const struct device *dev, audio_dai_dir_t dir)
+{
+	CHECK(dev == &stub_devices[DT_audio_codec]);
+	int rc = setup(dir == AUDIO_DAI_DIR_TX ? START_TX : START_RX);
+	if (dir == AUDIO_DAI_DIR_TX)
+		tx_started = rc == 0;
+	else
+		rx_started = rc == 0;
+	return rc;
+}
+
+static inline int audio_codec_stop(const struct device *dev, audio_dai_dir_t dir)
+{
+	CHECK(dev == &stub_devices[DT_audio_codec]);
+	if (dir == AUDIO_DAI_DIR_TX) {
+		CHECK(tx_started && !rx_started);
+		tx_started = false;
+		tx_stops++;
+	} else {
+		CHECK(rx_started);
+		rx_started = false;
+		rx_stops++;
+	}
+	return 0;
+}
+#endif
+
 static bool stub_dev_ready = true;
 static int stub_i2s_configure_rc;
 static int stub_i2s_configure_calls;
@@ -29,6 +91,10 @@ static int stub_prio_set_calls;
 
 bool device_is_ready(const struct device *dev)
 {
+#ifndef TEST_NO_CODEC
+	if (dev == &stub_devices[DT_audio_codec])
+		return setup(READY) == 0;
+#endif
 	(void)dev;
 	return stub_dev_ready;
 }
@@ -55,23 +121,35 @@ int i2s_write(const struct device *dev, void *mem_block, size_t size)
 	(void)dev;
 	(void)mem_block;
 	(void)size;
-	return -EIO;
+	writes++;
+	return 0;
 }
 
 int i2s_trigger(const struct device *dev, enum i2s_dir dir, enum i2s_trigger_cmd cmd)
 {
+	static bool running[I2S_DIR_BOTH + 1];
 	(void)dev;
-	(void)dir;
-	(void)cmd;
-	return -EIO;
+	triggers++;
+	if (cmd == I2S_TRIGGER_STOP && !running[dir])
+		return -EIO;
+	running[dir] = cmd == I2S_TRIGGER_START;
+#ifndef TEST_NO_CODEC
+	if (cmd == I2S_TRIGGER_START)
+		blocks[dev - stub_devices].CR1 |= SAI_xCR1_SAIEN;
+	else if (cmd == I2S_TRIGGER_STOP)
+		blocks[dev - stub_devices].CR1 &= ~SAI_xCR1_SAIEN;
+#endif
+	return 0;
 }
 
 int k_mem_slab_alloc(struct k_mem_slab *slab, void **mem, int timeout)
 {
 	(void)slab;
-	(void)mem;
+	static int16_t block[OVE_AUDIO_I2S_BUFFER_SAMPLES];
 	(void)timeout;
-	return -ENOMEM;
+	allocations++;
+	*mem = block;
+	return allow_prefill ? 0 : -ENOMEM;
 }
 
 void k_mem_slab_free(struct k_mem_slab *slab, void *mem)
@@ -89,6 +167,7 @@ int k_sem_take(struct k_sem *sem, int timeout)
 
 void k_sem_give(struct k_sem *sem)
 {
+	releases++;
 	(void)sem;
 }
 
@@ -104,7 +183,8 @@ void k_sleep(int ms)
 
 void k_msleep(int ms)
 {
-	(void)ms;
+	if (ms == 1000)
+		delays++;
 }
 
 void k_wakeup(k_tid_t thread)
@@ -216,7 +296,7 @@ static void test_zephyr_init_and_rate_mismatch(void)
 	/* After full destroy, wrong rate fails and releases; same rate succeeds. */
 	CHECK(ove_audio_device_source(&b, &cfg48, "wrong") == OVE_ERR_INVALID_PARAM);
 	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
-	CHECK(g_input_device == 1 && stub_prio_set_calls == 1);
+	CHECK(stub_prio_set_calls == 1);
 	CHECK(ove_audio_device_sink(&b, &base_cfg, "sink") == 0);
 	CHECK(stub_prio_set_calls == 2 && zephyr_audio_thread->prio == 11);
 	CHECK(ove_audio_device_source(&b, &cfg16, "ok") == 1);
@@ -234,6 +314,74 @@ static void test_zephyr_init_and_rate_mismatch(void)
 	ove_audio_graph_deinit(&a);
 }
 
+#ifndef TEST_NO_CODEC
+static void build_graph(struct ove_audio_graph *g, int input)
+{
+	static int16_t samples[128];
+	struct ove_audio_device_cfg cfg = base_cfg;
+	CHECK(ove_audio_graph_init(g, 128) == OVE_OK);
+	if (input < 0) {
+		static struct zephyr_i2s_source_ctx custom;
+		static const struct ove_audio_node_ops ops = {.configure = zephyr_source_configure};
+		custom.fmt = cfg.fmt;
+		CHECK(ove_audio_graph_add_node(g, &ops, &custom, "custom", OVE_AUDIO_NODE_SOURCE) ==
+		      0);
+	} else {
+		cfg.i2s.input_device = input;
+		CHECK(ove_audio_device_source(g, &cfg, "src") == 0);
+	}
+	CHECK(ove_audio_device_sink(g, &base_cfg, "sink") == 1);
+	CHECK(ove_audio_graph_connect(g, 0, 1) == OVE_OK);
+	CHECK(ove_audio_graph_set_buf_storage(g, samples, sizeof(samples)) == OVE_OK);
+	CHECK(ove_audio_graph_build(g) == OVE_OK);
+}
+
+static void test_codec(void)
+{
+	struct ove_audio_graph g;
+	allow_prefill = true;
+	for (enum setup_step failure = READY; failure <= START_RX; failure++) {
+		build_graph(&g, 1);
+		refuse = failure;
+		step = NONE;
+		tx_stops = rx_stops = releases = delays = allocations = writes = triggers = 0;
+		CHECK(ove_audio_graph_start(&g) != OVE_OK);
+		CHECK(g.state == OVE_AUDIO_GRAPH_READY && step == failure);
+		CHECK(!allocations && !writes && !triggers && !releases && !delays);
+		CHECK(!atomic_get(&audio_running) && !tx_started && !rx_started);
+		CHECK(!(SAI_TX_BLOCK->CR1 & SAI_xCR1_SAIEN));
+		CHECK(tx_stops == (failure == START_RX) && !rx_stops);
+
+		refuse = step = NONE;
+		CHECK(ove_audio_graph_start(&g) == OVE_OK);
+		CHECK(step == START_RX && tx_started && rx_started);
+		CHECK(selected_input == 1 && (SAI_RX_BLOCK->SLOTR >> SAI_xSLOTR_SLOTEN_Pos) == 2);
+		CHECK(ove_audio_graph_stop(&g) == OVE_OK);
+		CHECK(tx_started && rx_started);
+		CHECK(ove_audio_graph_start(&g) == OVE_OK);
+		CHECK(delays == 1 && releases == 2);
+		ove_audio_graph_deinit(&g);
+		CHECK(!tx_started && !rx_started && rx_stops == 1);
+		CHECK(tx_stops == 1 + (failure == START_RX));
+	}
+
+	/* A custom source must not inherit the previous native microphone route. */
+	build_graph(&g, -1);
+	step = NONE;
+	allow_prefill = false;
+	releases = delays = 0;
+	CHECK(ove_audio_graph_start(&g) != OVE_OK);
+	CHECK(step == START_RX && g.state == OVE_AUDIO_GRAPH_READY && !releases);
+	CHECK(delays == 1 && !(SAI_TX_BLOCK->CR1 & SAI_xCR1_SAIEN));
+	CHECK(selected_input == 0 && (SAI_RX_BLOCK->SLOTR >> SAI_xSLOTR_SLOTEN_Pos) == 1);
+	allow_prefill = true;
+	CHECK(ove_audio_graph_start(&g) == OVE_OK);
+	CHECK(delays == 1 && releases == 1 && tx_started && rx_started);
+	ove_audio_graph_deinit(&g);
+	CHECK(!tx_started && !rx_started);
+}
+#endif
+
 int main(void)
 {
 	stub_i2s_configure_rc = -EIO;
@@ -241,6 +389,11 @@ int main(void)
 	check_invalid_worker(0, DEFAULT_AUDIO_STACK + 1);
 	stub_i2s_configure_rc = 0;
 	test_zephyr_init_and_rate_mismatch();
+#ifndef TEST_NO_CODEC
+	test_codec();
+	refuse = NONE;
+#endif
+	allow_prefill = false;
 	run_common_admission_tests();
 	return failures != 0;
 }

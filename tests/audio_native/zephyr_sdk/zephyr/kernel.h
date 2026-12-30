@@ -18,11 +18,24 @@
 #define BUILD_ASSERT(cond, msg) _Static_assert(cond, msg)
 #define ARG_UNUSED(x) ((void)(x))
 
+#ifdef TEST_NO_CODEC
 #define DT_NODELABEL(x) x
 #define DT_NODE_EXISTS(x) 1
 #define DT_NODE_HAS_COMPAT(n, c) 0
 #define DT_NODE_HAS_STATUS(n, s) 0
-#define DEVICE_DT_GET(node) (&stub_zephyr_i2s_dev)
+#define DEVICE_DT_GET(node) (&stub_devices[0])
+#else
+#define DT_NODELABEL(x) DT_##x
+#define DT_i2s_rxtx 0
+#define DT_i2s_rx 1
+#define DT_i2s_tx 2
+#define DT_audio_codec 3
+#define DT_NODE_EXISTS(x) ((x) != 0)
+#define DT_NODE_HAS_COMPAT(n, c) 1
+#define DT_NODE_HAS_STATUS(n, s) 1
+#define DEVICE_DT_GET(node) (&stub_devices[node])
+#define DT_REG_ADDR(node) ((node) == DT_audio_codec ? 0x1au : (uintptr_t) & blocks[node])
+#endif
 
 #define K_NO_WAIT 0
 #define K_FOREVER (-1)
@@ -32,7 +45,7 @@ struct device {
 	int dummy;
 };
 
-extern const struct device stub_zephyr_i2s_dev;
+extern const struct device stub_devices[4];
 
 struct k_mem_slab {
 	int dummy;
