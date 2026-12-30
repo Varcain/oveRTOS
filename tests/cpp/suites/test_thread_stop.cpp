@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <map>
 #include <memory>
 
@@ -611,14 +612,39 @@ static void test_deferred_thread_start(void **)
 #ifndef CONFIG_OVE_ZERO_HEAP
 static void test_deferred_capture(void **)
 {
+	std::atomic<int> aligned{0};
+	std::atomic<int> destroyed{0};
 	struct alignas(64) Worker {
 		std::unique_ptr<int> value;
+		std::atomic<int> *aligned_ok;
+		std::atomic<int> *dtor_count;
+		bool armed = true;
+
+		Worker(std::unique_ptr<int> v, std::atomic<int> *a, std::atomic<int> *d)
+			: value(std::move(v)), aligned_ok(a), dtor_count(d)
+		{
+		}
+		Worker(Worker &&other) noexcept
+			: value(std::move(other.value)), aligned_ok(other.aligned_ok),
+			  dtor_count(other.dtor_count), armed(other.armed)
+		{
+			other.armed = false;
+		}
+		~Worker()
+		{
+			if (armed)
+				dtor_count->fetch_add(1);
+		}
 		void operator()(ove::stop_token)
 		{
+			if (reinterpret_cast<std::uintptr_t>(this) % 64U == 0U)
+				aligned_ok->fetch_add(1);
 			g_legacy_ran.store(*value);
 		}
 	};
-	Worker worker{std::make_unique<int>(42)};
+
+	g_legacy_ran.store(0);
+	Worker worker{std::make_unique<int>(42), &aligned, &destroyed};
 	ove::Thread<4096> th{ove::defer_init};
 	int (*entry)(ove::stop_token) = nullptr;
 	assert_true(th.start(entry, OVE_PRIO_NORMAL, "null") ==
@@ -627,10 +653,23 @@ static void test_deferred_capture(void **)
 	assert_true(th.start(std::move(worker), OVE_PRIO_NORMAL, "busy") ==
 		    std::unexpected(ove::Error::Busy));
 	assert_non_null(worker.value.get());
+	assert_int_equal(destroyed.load(), 0);
 	th.join();
+
 	assert_true(th.start(std::move(worker), OVE_PRIO_NORMAL, "box").has_value());
 	th.join();
 	assert_int_equal(g_legacy_ran.load(), 42);
+	assert_int_equal(aligned.load(), 1);
+	assert_int_equal(destroyed.load(), 1);
+
+	/* Restart after join with another over-aligned capture. */
+	assert_true(th.start(Worker{std::make_unique<int>(99), &aligned, &destroyed},
+			     OVE_PRIO_NORMAL, "box2")
+			    .has_value());
+	th.join();
+	assert_int_equal(g_legacy_ran.load(), 99);
+	assert_int_equal(aligned.load(), 2);
+	assert_int_equal(destroyed.load(), 2);
 }
 #endif
 

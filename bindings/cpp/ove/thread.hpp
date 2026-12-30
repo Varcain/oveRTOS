@@ -20,7 +20,9 @@
 #include <cassert>
 #include <cstdlib>
 #ifndef CONFIG_OVE_ZERO_HEAP
+#include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #endif
@@ -326,18 +328,34 @@ inline void stop_token_trampoline(void *ctx)
 
 #ifndef CONFIG_OVE_ZERO_HEAP
 /**
- * @brief Aligned storage for a cooperative entry allocated by the binding.
+ * @brief Aligned storage for a cooperative entry allocated via checked `std::malloc`.
  *
- * The box preserves the callable's alignment and bypasses its operator new.
+ * Stores the original raw allocation pointer alongside the callable so
+ * over-aligned entries can be placement-constructed in an aligned sub-region
+ * and destroyed before freeing the original heap block.
  */
 template <typename F> struct thread_entry_box {
-	F entry; /**< Callable invoked by the worker trampoline. */
+	void *base; /**< Original pointer returned by `std::malloc` for `std::free`. */
+	F entry;    /**< Callable invoked by the worker trampoline. */
+};
+
+/** Release a placement-constructed thread entry box and its raw heap block. */
+struct thread_entry_box_deleter {
+	/** Destroy the box in place before freeing the original allocation base. */
+	template <typename F> void operator()(thread_entry_box<F> *box) const noexcept
+	{
+		if (!box)
+			return;
+		void *base = box->base;
+		std::destroy_at(box);
+		std::free(base);
+	}
 };
 
 template <typename F> inline void capturing_trampoline(void *ctx)
 {
 	using Box = thread_entry_box<F>;
-	std::unique_ptr<Box> box{static_cast<Box *>(ctx)};
+	std::unique_ptr<Box, thread_entry_box_deleter> box{static_cast<Box *>(ctx)};
 	ove_thread_t self = ove_thread_get_self();
 	assert(self != nullptr);
 	std::invoke(box->entry, stop_token{self});
@@ -479,9 +497,10 @@ template <size_t StackSize = 0> class Thread
 	 *
 	 * Accepts any callable invocable as `void(stop_token)` that isn't a
 	 * plain function pointer — lambdas with captures, `std::function`,
-	 * functors with member state.  The closure is heap-allocated into a
-	 * box owned by the kernel thread; the trampoline reclaims (and
-	 * deletes) it after the entry returns.
+	 * functors with member state.  The closure is placed into a single
+	 * checked heap-allocated box owned by the kernel thread; the
+	 * trampoline destroys it and frees the raw allocation after the entry
+	 * returns.
 	 *
 	 * @code
 	 * int channel_id = 7;
@@ -500,9 +519,10 @@ template <size_t StackSize = 0> class Thread
 	 * Keep captured references alive through worker exit, including
 	 * when ownership is moved or detached.
 	 *
-	 * **Cost**: one heap allocation per spawn (size = sizeof(F)).  One
-	 * template instantiation per distinct closure type @p F — no type
-	 * erasure or virtual dispatch.
+	 * **Cost**: one checked heap allocation per spawn sized for the box
+	 * (`sizeof(F)` plus box metadata and alignment padding for
+	 * over-aligned callables).  One template instantiation per distinct
+	 * closure type @p F — no type erasure or virtual dispatch.
 	 *
 	 * **Zero-heap**: this constructor is not defined.  Use the
 	 * captureless cooperative constructor + a static context struct,
@@ -534,12 +554,25 @@ template <size_t StackSize = 0> class Thread
 				return std::unexpected(Error::InvalidParam);
 		}
 		using Box = detail::thread_entry_box<FT>;
-		auto *box = new (std::nothrow) Box{FT(std::forward<F>(entry))};
-		if (!box)
+		constexpr size_t pad = alignof(Box) > alignof(std::max_align_t) ? alignof(Box) - 1
+										: 0;
+		static_assert(sizeof(Box) <= std::numeric_limits<size_t>::max() - pad);
+		constexpr size_t total = sizeof(Box) + pad;
+		/* Some exception-free runtimes abort even on nothrow new failure. */
+		void *raw = std::malloc(total);
+		if (!raw)
 			return std::unexpected(Error::NoMemory);
+		void *ptr = raw;
+		size_t space = total;
+		if (!std::align(alignof(Box), sizeof(Box), ptr, space)) {
+			std::free(raw);
+			return std::unexpected(Error::NoMemory);
+		}
+		auto *box = ::new (ptr) Box{raw, FT(std::forward<F>(entry))};
 		auto status = launch(&detail::capturing_trampoline<FT>, box, prio, name);
 		if (!status)
-			delete box; // On success the worker may already have freed it.
+			detail::thread_entry_box_deleter{}(
+				box); // On success the worker may already have freed it.
 		return status;
 	}
 #endif
