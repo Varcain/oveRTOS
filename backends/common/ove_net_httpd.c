@@ -501,7 +501,7 @@ static void httpd_task(void *arg)
 		/* If POST with body, receive it */
 		if (strcmp(req.method, "POST") == 0 && content_length > 0) {
 #ifdef CONFIG_OVE_ZERO_HEAP
-			char body_static[CONFIG_OVE_NET_HTTPD_MAX_BODY + 1];
+			static char body_static[CONFIG_OVE_NET_HTTPD_MAX_BODY + 1];
 			if ((size_t)content_length > CONFIG_OVE_NET_HTTPD_MAX_BODY) {
 				send_response(client, 413, "application/json",
 					      "{\"error\":\"body too large\"}", 25);
@@ -617,9 +617,10 @@ int ove_httpd_start(const ove_httpd_config_t *cfg)
 	ret = ove_thread_create(&s_thread, "httpd", httpd_task, NULL, OVE_PRIO_NORMAL, 8192);
 #else
 	static ove_thread_storage_t httpd_th_storage;
-	static uint8_t __attribute__((aligned(8))) httpd_th_stack[8192];
+	OVE_THREAD_STACK_BLOCK_STATIC_(httpd_th_stack, 8192);
 	ret = ove_thread_init(&s_thread, &httpd_th_storage, "httpd", httpd_task, NULL,
-			      OVE_PRIO_NORMAL, sizeof(httpd_th_stack), httpd_th_stack);
+			      OVE_PRIO_NORMAL, OVE_THREAD_STACK_SIZEOF_(httpd_th_stack),
+			      httpd_th_stack);
 #endif
 	if (ret != OVE_OK) {
 		s_thread = NULL; /* spawn failed — keep stop() idempotent */

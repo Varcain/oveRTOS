@@ -961,6 +961,38 @@ static void test_route_bounds_before_claim(void **state)
 	}
 }
 
+static int binary_post(ove_httpd_req_t *req, ove_httpd_resp_t *resp)
+{
+	const char *body = ove_httpd_req_body(req);
+	if (!body || ove_httpd_req_body_len(req) != 3 || memcmp(body, "A\0B", 3) != 0)
+		return OVE_ERR_INVALID_PARAM;
+	return ove_httpd_resp_json(resp, 200, "{}");
+}
+
+static int case_binary_post(int unused)
+{
+	(void)unused;
+	if (ove_httpd_route("POST", "/binary", binary_post) != OVE_OK || start_server() != OVE_OK)
+		return 2;
+	int fd = cli_connect();
+	static const char request[] =
+		"POST /binary HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nA\0B";
+	if (fd < 0 || send(fd, request, sizeof(request) - 1, MSG_NOSIGNAL) != sizeof(request) - 1)
+		return 2;
+	uint8_t bytes[256];
+	int eof;
+	size_t len = cli_read(fd, bytes, sizeof(bytes), 3000, &eof);
+	close(fd);
+	ove_httpd_stop();
+	return len < 12 || memcmp(bytes, "HTTP/1.1 200", 12) != 0;
+}
+
+static void test_binary_post_body(void **state)
+{
+	(void)state;
+	assert_int_equal(run_case(case_binary_post, 0), 0);
+}
+
 static int response_mode, response_result;
 static int counted_response(ove_httpd_req_t *req, ove_httpd_resp_t *resp)
 {
@@ -1185,6 +1217,7 @@ int main(int argc, char **argv)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_route_bounds_before_claim),
+		cmocka_unit_test(test_binary_post_body),
 		cmocka_unit_test(test_counted_responses),
 		cmocka_unit_test(test_counted_log_ring_and_websocket),
 		cmocka_unit_test(test_ws_survives_http_request),
