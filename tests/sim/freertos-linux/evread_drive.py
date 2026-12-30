@@ -11,14 +11,18 @@
 # Usage: evread_drive.py [logfile]
 import os
 import re
-import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "config" / "ove-cli"))
+from ove.testing.sim_driver import run_sim  # noqa: E402
+sys.path.pop(0)
 
 if os.path.exists("/dev/shm/ove-input"):
     print("Remove /dev/shm/ove-input before running evread (stop any running dashboard first).")
     sys.exit(1)
 
-log = sys.argv[1] if len(sys.argv) > 1 else "/tmp/evread_drive.log"
+log = sys.argv[1] if len(sys.argv) > 1 else None
 
 # Two 'root' lines: the account has a password
 # (BR2_TARGET_GENERIC_ROOT_PASSWD), so login prompts for name and password.
@@ -28,14 +32,7 @@ seq = (r"printf 'root\n'; sleep 5; "
        r"printf 'evread; echo ERC=$?\n'; sleep 8; "
        r"printf 'uname -a\n'; sleep 3; "
        r"printf 'poweroff\n'; sleep 4")
-cmd = f"( {seq} ) | QEMU_TIMEOUT=120 .venv/bin/ove run --headless > {log} 2>&1"
-
-try:
-    subprocess.run(["/bin/sh", "-c", cmd], timeout=170)
-except subprocess.TimeoutExpired:
-    subprocess.run(["pkill", "-9", "-f", "qemu-system-arm"])
-
-text = open(log, "rb").read().decode("latin-1", "replace") if os.path.exists(log) else ""
+text, _ = run_sim(log, qemu_timeout=120, timeout=170, seq=seq)
 
 size_ok    = "evread: input_event size=16" in text          # kernel/uClibc layout agree
 touches    = re.findall(r"evread: touch x=(\d+) y=(\d+) down=1", text)

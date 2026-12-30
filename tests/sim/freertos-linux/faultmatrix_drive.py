@@ -32,12 +32,15 @@
 # Requires the active workspace to be the an500 FreeRTOS linux_interop build.
 #
 # Usage: faultmatrix_drive.py [logfile]
-import os
 import re
-import subprocess
 import sys
+from pathlib import Path
 
-log = sys.argv[1] if len(sys.argv) > 1 else "/tmp/faultmatrix_drive.log"
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "config" / "ove-cli"))
+from ove.testing.sim_driver import run_sim  # noqa: E402
+sys.path.pop(0)
+
+log = sys.argv[1] if len(sys.argv) > 1 else None
 
 # (tag, shell command, program name the coordinator should name, marker the
 #  fixture prints before faulting). The marker matters: without it a case that
@@ -78,13 +81,7 @@ seq.append(r"printf 'ps; echo PS_AFTER\n'; sleep 3")
 seq.append(r"printf 'uname -a\n'; sleep 3")
 seq.append(r"printf 'poweroff\n'; sleep 4")
 
-cmd = f"( {'; '.join(seq)} ) | QEMU_TIMEOUT=160 .venv/bin/ove run --headless > {log} 2>&1"
-try:
-    subprocess.run(["/bin/sh", "-c", cmd], timeout=240)
-except subprocess.TimeoutExpired:
-    subprocess.run(["pkill", "-9", "-f", "qemu-system-arm"])
-
-text = open(log, "rb").read().decode("latin-1", "replace") if os.path.exists(log) else ""
+text, _ = run_sim(log, qemu_timeout=160, timeout=240, seq="; ".join(seq))
 
 failures = []
 

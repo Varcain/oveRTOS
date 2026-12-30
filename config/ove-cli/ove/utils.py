@@ -279,7 +279,7 @@ def run_git(repo, *args, check=True):
 
 
 def run_owned_process(command, *, env, timeout=None, cleanup_timeout=5,
-                      stdout=None, cwd=None, handle_sigterm=True, kill_strays=True):
+                      stdin=None, stdout=None, cwd=None, handle_sigterm=True, kill_strays=True):
     """Run a new process group, returning the exit status or 124 on timeout.
 
     By default SIGTERM raises KeyboardInterrupt and even a normal exit
@@ -288,7 +288,7 @@ def run_owned_process(command, *, env, timeout=None, cleanup_timeout=5,
     """
     with signal_guard(handle_sigterm=handle_sigterm) as arm_signals:
         interrupted = False
-        process = subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True,
+        process = subprocess.Popen(command, env=env, cwd=cwd, start_new_session=True, stdin=stdin,
                                    stdout=stdout, stderr=subprocess.STDOUT if stdout is not None else None)
         try:
             arm_signals()

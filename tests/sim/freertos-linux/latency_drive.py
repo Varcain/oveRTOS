@@ -35,11 +35,15 @@
 #                   while the peak still looks legal.
 # Both sit above measured behaviour. Neither is a deadline anyone specified.
 import argparse
-import os
 import re
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "config" / "ove-cli"))
+from ove.testing.sim_driver import run_sim  # noqa: E402
+sys.path.pop(0)
 
 HOST_WAKE_MAX_NS = 1_000_000  # 1 ms
 HOST_WAKE_TAIL_FRAC = 0.01  # <=1% of wakes may land in the >=64us bucket
@@ -70,12 +74,7 @@ STEPS = [
 
 def run_qemu(log):
     seq = "; ".join(rf"printf '{c}\n'; sleep {s}" for c, s in STEPS)
-    cmd = f"( {seq} ) | QEMU_TIMEOUT=200 .venv/bin/ove run --headless > {log} 2>&1"
-    try:
-        subprocess.run(["/bin/sh", "-c", cmd], timeout=280)
-    except subprocess.TimeoutExpired:
-        subprocess.run(["pkill", "-9", "-f", "qemu-system-arm"])
-    return open(log, "rb").read().decode("latin-1", "replace") if os.path.exists(log) else ""
+    return run_sim(log, qemu_timeout=200, timeout=280, seq=seq)
 
 
 def run_hw(log):
@@ -108,10 +107,15 @@ def run_hw(log):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hw", action="store_true", help="drive real hardware and gate the timing")
-    ap.add_argument("log", nargs="?", default="/tmp/latency_drive.log")
+    ap.add_argument("log", nargs="?")
     args = ap.parse_args()
 
-    text = run_hw(args.log) if args.hw else run_qemu(args.log)
+    if args.hw:
+        if args.log is None:
+            args.log = "/tmp/latency_drive.log"
+        text = run_hw(args.log)
+    else:
+        text, args.log = run_qemu(args.log)
     rows = [ln for ln in text.splitlines() if ln.startswith("[lat]")]
     for r in rows:
         print(r)

@@ -19,9 +19,15 @@
 # Run from the repo root.
 #
 # Usage: xregion_drive.py [logfile]
-import subprocess, sys, re, os
+import re
+import sys
+from pathlib import Path
 
-log = sys.argv[1] if len(sys.argv) > 1 else "/tmp/xregion_drive.log"
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "config" / "ove-cli"))
+from ove.testing.sim_driver import run_sim  # noqa: E402
+sys.path.pop(0)
+
+log = sys.argv[1] if len(sys.argv) > 1 else None
 
 # Two 'root' lines: the account has a password
 # (BR2_TARGET_GENERIC_ROOT_PASSWD), so login prompts for name and password.
@@ -31,14 +37,7 @@ seq = (r"printf 'root\n'; sleep 5; "
        r"printf 'xregion; echo XREG_RC=$?\n'; sleep 4; "
        r"printf 'uname -a\n'; sleep 3; "
        r"printf 'poweroff\n'; sleep 4")
-cmd = f"( {seq} ) | QEMU_TIMEOUT=75 .venv/bin/ove run --headless > {log} 2>&1"
-
-try:
-    subprocess.run(["/bin/sh", "-c", cmd], timeout=120)
-except subprocess.TimeoutExpired:
-    subprocess.run(["pkill", "-9", "-f", "qemu-system-arm"])
-
-text = open(log, "rb").read().decode("latin-1", "replace") if os.path.exists(log) else ""
+text, _ = run_sim(log, qemu_timeout=75, timeout=120, seq=seq)
 
 qemu_corrupt = bool(re.search(r"unimplemented syscall nr=\d{5,}|FAIL: phase-1", text))
 ran = "[xregion] write sibling pool region" in text    # the program started

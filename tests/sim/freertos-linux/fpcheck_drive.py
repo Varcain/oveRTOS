@@ -5,26 +5,16 @@ The self-test guest repeatedly seeds and verifies s0-s31 plus FPSCR across an
 unknown deferred syscall and a blocking poll.
 """
 
-import os
 import re
-import subprocess
 import sys
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "config" / "ove-cli"))
+from ove.testing.sim_driver import run_sim  # noqa: E402
+sys.path.pop(0)
 
-log = sys.argv[1] if len(sys.argv) > 1 else "/tmp/fpcheck_drive.log"
-
-try:
-    env = os.environ.copy()
-    env["QEMU_TIMEOUT"] = "75"
-    with open(log, "wb") as output:
-        subprocess.run([".venv/bin/ove", "run", "--headless"], stdin=subprocess.DEVNULL,
-                       stdout=output, stderr=subprocess.STDOUT, env=env,
-                       timeout=100)
-except subprocess.TimeoutExpired:
-    subprocess.run(["pkill", "-9", "-f", "qemu-system-arm"])
-
-text = (open(log, "rb").read().decode("latin-1", "replace")
-        if os.path.exists(log) else "")
+log = sys.argv[1] if len(sys.argv) > 1 else None
+text, _ = run_sim(log, qemu_timeout=75, timeout=100)
 
 passed = "hardfloat-fp-ok loops=100" in text
 phase1_ok = "[demo] phase 1 OK" in text

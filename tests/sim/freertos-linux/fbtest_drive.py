@@ -13,8 +13,12 @@
 # Usage: fbtest_drive.py [logfile]
 import os
 import re
-import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "config" / "ove-cli"))
+from ove.testing.sim_driver import run_sim  # noqa: E402
+sys.path.pop(0)
 
 shm_paths = ("/dev/shm/ove-fb", "/dev/shm/ove-sim")
 for path in shm_paths:
@@ -22,7 +26,7 @@ for path in shm_paths:
         print(f"Remove {path} before running fbtest (stop any running viewer first).")
         sys.exit(1)
 
-log = sys.argv[1] if len(sys.argv) > 1 else "/tmp/fbtest_drive.log"
+log = sys.argv[1] if len(sys.argv) > 1 else None
 
 # Two 'root' lines: the account has a password
 # (BR2_TARGET_GENERIC_ROOT_PASSWD), so login prompts for name and password.
@@ -33,14 +37,7 @@ seq = (r"printf 'root\n'; sleep 5; "
        r"printf 'ls -la /dev/fb0\n'; sleep 3; "
        r"printf 'uname -a\n'; sleep 3; "
        r"printf 'poweroff\n'; sleep 4")
-cmd = f"( {seq} ) | QEMU_TIMEOUT=150 .venv/bin/ove run --headless > {log} 2>&1"
-
-try:
-    subprocess.run(["/bin/sh", "-c", cmd], timeout=210)
-except subprocess.TimeoutExpired:
-    subprocess.run(["pkill", "-9", "-f", "qemu-system-arm"])
-
-text = open(log, "rb").read().decode("latin-1", "replace") if os.path.exists(log) else ""
+text, _ = run_sim(log, qemu_timeout=150, timeout=210, seq=seq)
 
 geom_ok    = "fbtest: 480x272 16bpp" in text and "id=ovefb" in text
 pass_ok    = "fbtest: PASS" in text and "FRC=0" in text        # ioctls + pwrite/pread round-trip
