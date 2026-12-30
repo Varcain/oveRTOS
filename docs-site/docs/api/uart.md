@@ -112,4 +112,40 @@ Coordinate opening, moving and destruction with all users, including
 borrowers of `handle()`. Only heap owners can move. On NuttX, destruction
 and move assignment that closes a port must run in its opening task group.
 
+## Rust
+
+Use static storage in either allocation mode. The buffer size comes from
+the storage type. Heap builds also provide `Uart::new(config, rx_capacity)`.
+
+```rust
+use ove::uart::{Config, DATA, FlowControl, Parity, StopBits};
+use ove::{Uart, UartStorage};
+
+static PORT: UartStorage<256> = UartStorage::new();
+
+fn open() -> ove::Result<Uart> {
+    PORT.init(Config {
+        instance: DATA,
+        baudrate: 115200,
+        data_bits: 8,
+        parity: Parity::None,
+        stop_bits: StopBits::One,
+        flow_control: FlowControl::None,
+    })
+}
+```
+
+Open and drop with RESOURCE permission. Forgetting the owner or dropping
+without permission keeps both port and backing claimed. Unsafe
+`Uart::from_handle` borrows a live, shareable native handle and leaves
+cleanup to the caller. Share references for concurrent RX and TX.
+Both `Uart` and `AsyncUart` are `Sync` and neither is `Send`.
+I/O requires BLOCKING permission. Without it, `bytes_available()`
+returns zero and read, write and flush return `Error::NotSupported`.
+
+Move the owner into `AsyncUart::new` and arm it once in static storage.
+Use one pending async reader per port. Even a failed arm permanently
+retains the wrapper and its port. On NuttX the opening task group must
+therefore stay alive permanently for either outcome.
+
 > Per-backend implementation (which HAL call or `/dev/*` node the wrapper resolves to) is documented under [Internals → Backends → Peripheral wrappers](../backends/index.md#peripheral-wrappers).

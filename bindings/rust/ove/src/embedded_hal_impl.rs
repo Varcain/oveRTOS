@@ -21,6 +21,7 @@
 //! effort — the substrate's `OVE_ERR_*` taxonomy is coarser than
 //! `embedded-hal`'s.  Unmappable variants fall back to `ErrorKind::Other`.
 
+#[cfg(any(has_i2c, has_spi, has_gpio))]
 use crate::error::Error;
 
 // ---------------------------------------------------------------------------

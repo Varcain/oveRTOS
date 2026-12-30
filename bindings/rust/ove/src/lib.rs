@@ -424,7 +424,7 @@ pub use time::Delay;
 #[cfg(has_timer)]
 pub use timer::{Timer, TimerStorage};
 #[cfg(has_uart)]
-pub use uart::Uart;
+pub use uart::{Uart, UartStorage};
 #[cfg(has_watchdog)]
 pub use watchdog::{Watchdog, WatchdogId};
 #[cfg(has_workqueue)]

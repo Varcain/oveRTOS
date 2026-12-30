@@ -34,7 +34,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::bindings;
 use crate::error::{Error, Result};
 
-fn resource_context() -> bool {
+pub(crate) fn resource_context() -> bool {
     // SAFETY: the query touches no primitive and is available with SYNC alone.
     unsafe { bindings::ove_sync_context() & bindings::OVE_SYNC_CONTEXT_RESOURCE != 0 }
 }
@@ -44,7 +44,7 @@ pub(crate) fn producer_context() -> bool {
     unsafe { bindings::ove_sync_context() & bindings::OVE_SYNC_CONTEXT_PRODUCER != 0 }
 }
 
-fn blocking_context() -> Result<()> {
+pub(crate) fn blocking_context() -> Result<()> {
     // SAFETY: no primitive, allocator, clock or caller-owned pointer is involved.
     if unsafe { bindings::ove_sync_context() & bindings::OVE_SYNC_CONTEXT_BLOCKING != 0 } {
         Ok(())
@@ -53,7 +53,7 @@ fn blocking_context() -> Result<()> {
     }
 }
 
-fn require_resource_context() -> Result<()> {
+pub(crate) fn require_resource_context() -> Result<()> {
     if resource_context() {
         Ok(())
     } else {

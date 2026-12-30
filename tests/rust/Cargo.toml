@@ -8,7 +8,7 @@ rust-version = "1.95"
 async-semaphore = ["ove/async"]
 async-queue = ["ove/async", "dep:static_cell"]
 freertos-posix = []
-uart = ["ove/async"]
+uart = ["ove/async", "dep:static_cell"]
 
 [[bin]]
 name = "ove-tests"

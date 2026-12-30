@@ -13,10 +13,8 @@
 //! triggers the trampoline, which wakes the embassy task suspended on
 //! `read().await`.
 //!
-//! TX is left synchronous — `Uart::write` already blocks until the
-//! requested bytes are accepted into the HW FIFO, and exposing a true
-//! async TX would need a separate TX-completion DMA callback path
-//! (Phase 3 territory).
+//! TX is synchronous. Check the count returned by [`Uart::write`] for
+//! short writes.
 
 use core::future::poll_fn;
 use core::task::Poll;
@@ -30,16 +28,14 @@ use crate::uart::Uart;
 /// Async wrapper around an [`ove::Uart`](crate::Uart).
 ///
 /// Install the RX callback at the final address with [`Self::arm`].
-/// The callback retains a pointer to the internal `AtomicWaker`.
+/// Only one pending reader can register with the internal `AtomicWaker`.
+/// On NuttX keep the opening task group alive permanently once arm is
+/// attempted, including on failure. Before arm, drop closes an owned port
+/// under the same conditions as [`Uart`].
 pub struct AsyncUart {
     inner: Uart,
     waker: AtomicWaker,
 }
-
-// SAFETY: `AsyncUart` wraps a `Uart` (whose own Send/Sync reflects the
-// substrate's tx/rx serialisation) plus an `AtomicWaker`.
-unsafe impl Send for AsyncUart {}
-unsafe impl Sync for AsyncUart {}
 
 impl AsyncUart {
     pub const fn new(inner: Uart) -> Self {
