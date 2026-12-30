@@ -37,11 +37,11 @@
 #include "ove/storage.h"
 #include "ove/thread.h"
 #include "ove/trace.h"
+#include "ove_backend_common.h"
 #include "ove_trace_ring.h"
 
-static uintptr_t thread_tid(const struct k_thread *thread)
+static uintptr_t thread_tid(const struct k_thread *thread, const void *ove)
 {
-	const void *ove = thread->custom_data;
 	return ove ? (uintptr_t)ove : (uintptr_t)thread;
 }
 
@@ -49,7 +49,8 @@ uintptr_t ove_backend_thread_current_handle(void)
 {
 	if (k_is_in_isr())
 		return 0;
-	return thread_tid(k_current_get());
+	const struct k_thread *thread = k_current_get();
+	return thread_tid(thread, thread->custom_data);
 }
 
 struct list_ctx {
@@ -58,16 +59,31 @@ struct list_ctx {
 	size_t count;
 };
 
+/* The sim-debug pump is the sole caller. Its copies survive thread
+ * teardown and remain valid until the next enumeration. */
+static char desc_names[32][OVE_THREAD_NAME_MAX];
+
 static void list_one(const struct k_thread *thread, void *user_data)
 {
 	struct list_ctx *c = user_data;
-	if (c->count >= c->max)
+	if (c->count >= c->max || c->count >= sizeof(desc_names) / sizeof(desc_names[0]))
 		return;
 	const struct ove_thread *ove = thread->custom_data;
-	const char *name = ove && ove->name ? ove->name : k_thread_name_get((k_tid_t)thread);
-	c->out[c->count].tid = (uint32_t)thread_tid(thread);
+	const char *name = ove ? ove->name : NULL;
+	size_t size = sizeof(desc_names[0]);
+	if (!name) {
+		name = k_thread_name_get((k_tid_t)thread);
+#ifdef CONFIG_THREAD_MAX_NAME_LEN
+		/* A newly listed thread may still lack a name terminator. */
+		if (size > CONFIG_THREAD_MAX_NAME_LEN + 1u)
+			size = CONFIG_THREAD_MAX_NAME_LEN + 1u;
+#endif
+	}
+	char *dst = desc_names[c->count];
+	ove_name_copy(dst, size, name && name[0] ? name : "?");
+	c->out[c->count].tid = (uint32_t)thread_tid(thread, ove);
 	c->out[c->count].generation = ove ? ove->generation : 0u;
-	c->out[c->count].name = name && name[0] ? name : "?";
+	c->out[c->count].name = dst;
 	c->count++;
 }
 
@@ -76,8 +92,6 @@ size_t ove_backend_trace_list_threads(struct ove_trace_thread_desc *out, size_t 
 	if (!out || max == 0)
 		return 0;
 	struct list_ctx c = {.out = out, .max = max, .count = 0};
-	/* Names point into the k_thread / ove_thread objects; the caller
-	 * serialises them right away from the sim-debug pump. */
 	k_thread_foreach(list_one, &c);
 	return c.count;
 }
