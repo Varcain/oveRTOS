@@ -227,6 +227,9 @@ template <class Handle, class Storage, class Start>
  *
  * On FreeRTOS, competing or repeated up() calls return Error::Busy until
  * down() or destruction releases ownership. Destruction preserves connectivity.
+ * On Zephyr, up returns Error::Busy during another setup or an oveRTOS
+ * DNS lookup. Error::NetDnsFail can leave IP changes in place and the
+ * previous DNS server unavailable.
  *
  * @note Non-copyable. Move-only when heap allocation is enabled.
  */

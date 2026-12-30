@@ -232,6 +232,9 @@ impl Default for NetIfConfig {
 ///
 /// On FreeRTOS, competing or repeated `up` calls return `Error::Busy` until
 /// `down` or drop releases ownership. Dropping preserves connectivity.
+/// On Zephyr, `up` returns `Error::Busy` during another setup or an oveRTOS
+/// DNS lookup. `Error::NetDnsFail` can leave IP changes in place and the
+/// previous DNS server unavailable.
 ///
 /// ```compile_fail,E0277
 /// fn shared<T: Sync>() {}

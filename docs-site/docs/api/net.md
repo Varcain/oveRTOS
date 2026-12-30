@@ -193,6 +193,13 @@ creates its RX task once. Competing or repeated `ove_netif_up` calls return
 Deinit or destroy releases ownership and leaves connectivity in place.
 The next successful `ove_netif_up` applies its own address configuration.
 
+On Zephyr, a configured `ove_netif_up` returns `OVE_ERR_BUSY` before making
+changes if another setup or `ove_dns_resolve` is in progress. Any handle
+can retry when the operation finishes. DNS lookups wait for setup and other
+lookups. Reentry on the same thread returns `OVE_ERR_BUSY`. A nonzero DNS
+address replaces the default servers. If setup returns `OVE_ERR_NET_DNS_FAIL`,
+IP changes may already be in effect and the previous servers may be gone.
+
 ## Sockets (TCP and UDP)
 
 ### Socket Lifecycle

@@ -101,13 +101,94 @@ void ove_netif_deinit(ove_netif_t netif)
 		netif->initialized = 0;
 }
 
-int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
-{
-	if (!netif)
-		return OVE_ERR_INVALID_PARAM;
-	if (!cfg)
-		return OVE_OK;
+/* Both setup and lookup use the default resolver. Zephyr mutexes are
+ * recursive, so also reject reentry from synchronous notifications. */
+static K_MUTEX_DEFINE(s_dns_mutex);
+static bool s_dns_active;
 
+static bool dns_enter(k_timeout_t wait)
+{
+	if (k_mutex_lock(&s_dns_mutex, wait))
+		return false;
+	if (s_dns_active) {
+		k_mutex_unlock(&s_dns_mutex);
+		return false;
+	}
+	s_dns_active = true;
+	return true;
+}
+
+static void dns_leave(void)
+{
+	s_dns_active = false;
+	k_mutex_unlock(&s_dns_mutex);
+}
+
+/* Zephyr 4.4 can leave an address in an inactive slot after socket
+ * allocation or dispatcher registration fails. Reconfigure treats a
+ * matching address as success even when the resolver is inactive. */
+static int dns_clear_inactive(struct dns_resolve_context *ctx)
+{
+	int rc = 0;
+	k_mutex_lock(&ctx->lock, K_FOREVER);
+	ARRAY_FOR_EACH(ctx->servers, i)
+	{
+		if (ctx->state != DNS_RESOLVE_CONTEXT_INACTIVE) {
+			rc = -EBUSY;
+			break;
+		}
+		struct dns_server *server = &ctx->servers[i];
+		if (!server->dns_server.sa_family)
+			continue;
+		if (server->sock < 0) {
+			/* Native removal skips slots without a socket. */
+			server->dns_server.sa_family = 0;
+			continue;
+		}
+		struct net_sockaddr addr = server->dns_server;
+		const struct net_sockaddr *servers[] = {&addr, NULL};
+		/* Zephyr 4.4 skips index zero, a negative index matches any. */
+		int interfaces[] = {-1};
+		k_mutex_unlock(&ctx->lock);
+		rc = dns_resolve_remove_server_addresses(ctx, servers, interfaces);
+		k_mutex_lock(&ctx->lock, K_FOREVER);
+		if (rc)
+			break;
+	}
+	k_mutex_unlock(&ctx->lock);
+	return rc;
+}
+
+static int configure_dns(const ove_sockaddr_t *dns)
+{
+	struct dns_resolve_context *ctx = dns_resolve_get_default();
+	if (!ctx)
+		return OVE_ERR_NET_DNS_FAIL;
+
+	struct net_sockaddr addr = {.sa_family = NET_AF_INET};
+	memcpy(&net_sin(&addr)->sin_addr, dns->addr, 4);
+	const struct net_sockaddr *servers[] = {&addr, NULL};
+	int rc;
+	if (!IS_ENABLED(CONFIG_DNS_RESOLVER_AUTO_INIT) &&
+	    ctx->state == DNS_RESOLVE_CONTEXT_UNINITIALIZED) {
+		rc = dns_resolve_init(ctx, NULL, servers);
+	} else {
+		/* Close to replace the server list. Reconfigure preserves the
+		 * context lock and pending query timers across replacements. */
+		rc = dns_resolve_close(ctx);
+		if ((rc && rc != -ENOENT) || dns_clear_inactive(ctx))
+			return OVE_ERR_NET_DNS_FAIL;
+		rc = dns_resolve_reconfigure(ctx, NULL, servers, DNS_SOURCE_MANUAL);
+	}
+	if (rc) {
+		(void)dns_clear_inactive(ctx);
+		return OVE_ERR_NET_DNS_FAIL;
+	}
+	return OVE_OK;
+}
+
+static int configure_interface(const ove_netif_config_t *cfg)
+{
 	struct net_if *iface = net_if_get_default();
 	if (!iface)
 		return OVE_ERR_NOT_SUPPORTED;
@@ -124,28 +205,23 @@ int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 		net_if_ipv4_set_gw(iface, &gw);
 	}
 
-	/* Configure DNS server */
-	if (cfg->dns.addr[0] | cfg->dns.addr[1] | cfg->dns.addr[2] | cfg->dns.addr[3]) {
-		struct sockaddr_in dns_sa;
-		memset(&dns_sa, 0, sizeof(dns_sa));
-		dns_sa.sin_family = AF_INET;
-		memcpy(&dns_sa.sin_addr.s_addr, cfg->dns.addr, 4);
-
-		static struct dns_resolve_context *ctx;
-		ctx = dns_resolve_get_default();
-		if (ctx) {
-			static const char *dns_servers[2];
-			static char dns_str[16];
-			(void)snprintf(dns_str, sizeof(dns_str), "%u.%u.%u.%u", cfg->dns.addr[0],
-				       cfg->dns.addr[1], cfg->dns.addr[2], cfg->dns.addr[3]);
-			dns_servers[0] = dns_str;
-			dns_servers[1] = NULL;
-			dns_resolve_close(ctx);
-			dns_resolve_init(ctx, dns_servers, NULL);
-		}
-	}
-
+	if (cfg->dns.addr[0] | cfg->dns.addr[1] | cfg->dns.addr[2] | cfg->dns.addr[3])
+		return configure_dns(&cfg->dns);
 	return OVE_OK;
+}
+
+int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
+{
+	if (!netif)
+		return OVE_ERR_INVALID_PARAM;
+	if (!cfg)
+		return OVE_OK;
+
+	if (!dns_enter(K_NO_WAIT))
+		return OVE_ERR_BUSY;
+	int rc = configure_interface(cfg);
+	dns_leave();
+	return rc;
 }
 
 void ove_netif_down(ove_netif_t netif)
@@ -899,7 +975,6 @@ int ove_socket_get_error(ove_socket_t sock)
  * timeout we cancel the pending query (dns_cancel_addr_info) and bump the
  * generation, so a late callback whose token no longer matches is dropped —
  * it cannot corrupt the next resolve or leave a phantom sem token. */
-static K_MUTEX_DEFINE(s_dns_mutex);
 static K_SEM_DEFINE(s_dns_sem, 0, 1);
 static struct sockaddr_in s_dns_result_addr;
 static volatile int s_dns_done;
@@ -933,7 +1008,8 @@ int ove_dns_resolve(const char *hostname, ove_sockaddr_t *addr, uint64_t timeout
 		timeout_ns = OVE_SEC(10);
 
 	/* Serialize: the result/done/sem globals have a single owner per call. */
-	k_mutex_lock(&s_dns_mutex, K_FOREVER);
+	if (!dns_enter(K_FOREVER))
+		return OVE_ERR_BUSY;
 
 	/* Unique non-zero generation for this call; the callback echoes it back. */
 	uintptr_t gen = ++s_dns_gen;
@@ -967,6 +1043,6 @@ int ove_dns_resolve(const char *hostname, ove_sockaddr_t *addr, uint64_t timeout
 		rc = OVE_OK;
 	}
 
-	k_mutex_unlock(&s_dns_mutex);
+	dns_leave();
 	return rc;
 }

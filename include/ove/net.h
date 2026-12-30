@@ -108,6 +108,9 @@ void ove_netif_deinit(ove_netif_t netif);
  * @brief Bring the network interface up.
  * Serialize calls on each handle. On FreeRTOS, competing or repeated up
  * calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.
+ * On Zephyr, configured up calls return OVE_ERR_BUSY during another setup
+ * or ove_dns_resolve(). OVE_ERR_NET_DNS_FAIL can leave IP changes in place
+ * and the previous DNS server unavailable.
  *
  * @param[in] netif Handle returned by ove_netif_init().
  * @param[in] cfg   Interface configuration (DHCP or static).

@@ -105,6 +105,9 @@ pub const NetIfConfig = struct {
 /// Serialize calls on each handle. On FreeRTOS, competing or repeated `up`
 /// calls return `error.Busy` until `down` or `deinit` releases ownership.
 /// `deinit` preserves connectivity.
+/// On Zephyr, `up` returns `error.Busy` during another setup or an oveRTOS
+/// DNS lookup. `error.NetDnsFail` can leave IP changes in place and the
+/// previous DNS server unavailable.
 ///
 /// Heap mode (value-returning):
 ///
