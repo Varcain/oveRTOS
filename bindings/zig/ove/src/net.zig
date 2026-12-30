@@ -147,8 +147,9 @@ const HeapNetIf = struct {
         self.handle = null;
     }
 
-    /// If FreeRTOS cannot create the TCP/IP task, `up` returns `error.OutOfMemory`
-    /// and releases the claim. Retry `up` when task resources are available.
+    /// If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
+    /// the TCP/IP task, `up` releases the claim and returns `error.OutOfMemory`.
+    /// Retry `up` when resources are available.
     pub fn up(self: *NetIf, cfg: NetIfConfig) Error!void {
         try err.fromCode(c.ove_netif_up(self.handle, &cfg.inner));
     }
@@ -189,8 +190,9 @@ const ZeroHeapNetIf = struct {
         self.tracker.clear();
     }
 
-    /// If FreeRTOS cannot create the TCP/IP task, `up` returns `error.OutOfMemory`
-    /// and releases the claim. Retry `up` when task resources are available.
+    /// If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
+    /// the TCP/IP task, `up` releases the claim and returns `error.OutOfMemory`.
+    /// Retry `up` when resources are available.
     pub fn up(self: *NetIf, cfg: NetIfConfig) Error!void {
         self.tracker.assertSame(self, "ove.NetIf");
         try err.fromCode(c.ove_netif_up(self.handle, &cfg.inner));

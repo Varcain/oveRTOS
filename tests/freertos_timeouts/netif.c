@@ -11,6 +11,8 @@
 
 void check_core_locked(void);
 void dns_startup_cases(void);
+void startup_refusal(ove_netif_t owner, unsigned index);
+void startup_resources(void);
 struct netif *netif_default;
 static unsigned inits, adds, tasks, starts;
 static unsigned attempts, delays;
@@ -27,6 +29,7 @@ static void tcpip_worker(void *arg)
 void tcpip_init(tcpip_init_done_fn fn, void *arg)
 {
 	++inits;
+	startup_resources();
 	ready = fn;
 	context = arg;
 	sys_thread_new(TCPIP_THREAD_NAME, tcpip_worker, NULL, TCPIP_THREAD_STACKSIZE,
@@ -143,6 +146,12 @@ void netif_cases(void (*check)(bool, const char *), const unsigned *takes)
 	      "no core lock before TCP/IP startup");
 	check(!ove_netif_init(&owner, &a) && !ove_netif_init(&rival, &b), "initialize netifs");
 	check(!a.lwip_netif && !b.lwip_netif, "initialization clears stale attachment");
+	for (unsigned i = 1; i <= 3; ++i) {
+		startup_refusal(i == 2 ? rival : owner, i);
+		check(!inits && !attempts && !delays && !adds && !tasks && !a.lwip_netif &&
+			      !b.lwip_netif && *takes == before,
+		      "allocation failure precedes lwIP initialization");
+	}
 	check(ove_netif_up(owner, NULL) == OVE_ERR_NO_MEMORY && attempts == 1,
 	      "TCP/IP creation failure");
 	check(ove_netif_up(rival, NULL) == OVE_ERR_NO_MEMORY && attempts == 2,

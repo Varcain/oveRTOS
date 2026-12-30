@@ -18,12 +18,13 @@
 struct model_task {
 	unsigned token;
 };
-static struct model_task task_token;
+static struct model_task task_token, other_task;
+static TaskHandle_t current = &task_token;
 enum kind { MUTEX, COUNTER, QUEUE, GROUP };
 struct resource {
 	void *object;
 	enum kind kind;
-	bool live;
+	bool live, dynamic;
 	unsigned count, maximum, head, tail;
 	size_t item_size;
 	unsigned char *buffer;
@@ -170,6 +171,51 @@ void vPortFree(void *p)
 #endif
 }
 static bool reject_create;
+static unsigned refuse_at, creations;
+static sys_mutex_t mem_mutex;
+static sys_mbox_t tcpip_mbox;
+
+void startup_refusal(ove_netif_t owner, unsigned index)
+{
+	unsigned before = live;
+	creations = 0;
+	refuse_at = index;
+	check(ove_netif_up(owner, NULL) == OVE_ERR_NO_MEMORY, "startup allocation refusal");
+	refuse_at = 0;
+	check(creations == index && live == before && !depth, "rollback startup resources");
+}
+
+void startup_resources(void)
+{
+	sys_mutex_t mutex;
+	sys_mbox_t box;
+	if (!refuse_at) {
+		reject_create = true;
+		current = &other_task;
+		check(sys_mutex_new(&mutex) == ERR_MEM &&
+			      sys_mbox_new(&box, TCPIP_MBOX_SIZE) == ERR_MEM,
+		      "another task cannot consume startup resources");
+		current = &task_token;
+	}
+	if (sys_mutex_new(&mem_mutex) != ERR_OK ||
+	    sys_mbox_new(&tcpip_mbox, TCPIP_MBOX_SIZE) != ERR_OK ||
+	    sys_mutex_new(&lock_tcpip_core) != ERR_OK) {
+		fprintf(stderr, "lwIP initialization reached an allocation failure\n");
+		abort();
+	}
+	check(mem_mutex != lock_tcpip_core, "distinct lwIP mutexes");
+	reject_create = false;
+}
+
+static bool refused(enum kind kind)
+{
+	if (!refuse_at)
+		return reject_create;
+	++creations;
+	check(kind == (creations == 2 ? QUEUE : MUTEX), "startup allocation order");
+	return creations == refuse_at;
+}
+
 static void (*on_create)(void), (*on_delete)(void);
 static void preempt(void (**hook)(void))
 {
@@ -280,7 +326,7 @@ SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *s)
 	preempt(&on_create);
 	if (dns_active)
 		check_core_locked();
-	if (reject_create)
+	if (refused(MUTEX))
 		return NULL;
 	s->initialized = true;
 	create(s, MUTEX, 1, 1);
@@ -313,8 +359,11 @@ SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *s)
 void vSemaphoreDelete(SemaphoreHandle_t s)
 {
 	preempt(&on_delete);
+	bool dynamic = find(s)->dynamic;
 	retire(s);
 	s->initialized = false;
+	if (dynamic)
+		vPortFree(s);
 }
 static void dns_deliver(void)
 {
@@ -385,7 +434,7 @@ BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t *higher)
 }
 TaskHandle_t xTaskGetCurrentTaskHandle(void)
 {
-	return &task_token;
+	return current;
 }
 TickType_t xTaskGetTickCount(void)
 {
@@ -443,7 +492,7 @@ QueueHandle_t xQueueCreateStatic(UBaseType_t maximum, UBaseType_t size, uint8_t 
 				 StaticQueue_t *storage)
 {
 	preempt(&on_create);
-	if (reject_create)
+	if (refused(QUEUE))
 		return NULL;
 	create(storage, QUEUE, 0, maximum);
 	struct resource *r = find(storage);
@@ -454,8 +503,38 @@ QueueHandle_t xQueueCreateStatic(UBaseType_t maximum, UBaseType_t size, uint8_t 
 void vQueueDelete(QueueHandle_t q)
 {
 	preempt(&on_delete);
+	bool dynamic = find(q)->dynamic;
 	retire(q);
+	if (dynamic)
+		vPortFree(q);
 }
+#ifndef CONFIG_OVE_ZERO_HEAP
+SemaphoreHandle_t xSemaphoreCreateMutex(void)
+{
+	StaticSemaphore_t *s = pvPortMalloc(sizeof(*s));
+	if (!s)
+		return NULL;
+	if (!xSemaphoreCreateMutexStatic(s)) {
+		vPortFree(s);
+		return NULL;
+	}
+	find(s)->dynamic = true;
+	return s;
+}
+QueueHandle_t xQueueCreate(UBaseType_t maximum, UBaseType_t size)
+{
+	check(maximum == TCPIP_MBOX_SIZE && size == sizeof(void *), "TCP/IP mailbox size");
+	StaticQueue_t *q = pvPortMalloc(sizeof(*q) + maximum * size);
+	if (!q)
+		return NULL;
+	if (!xQueueCreateStatic(maximum, size, (uint8_t *)(q + 1), q)) {
+		vPortFree(q);
+		return NULL;
+	}
+	find(q)->dynamic = true;
+	return q;
+}
+#endif
 BaseType_t xQueueSend(QueueHandle_t q, const void *data, TickType_t ticks)
 {
 	struct resource *r = find(q);
@@ -931,13 +1010,13 @@ int main(void)
 	socket_cases(check);
 	reset();
 	native_result = pdTRUE;
-	StaticSemaphore_t core;
-	lock_tcpip_core = xSemaphoreCreateMutexStatic(&core);
 	netif_cases(check, &native_calls);
 	check(native_calls == posted && find(lock_tcpip_core)->count == 1, "balanced core lock");
 	dns_cases();
 	check(find(lock_tcpip_core)->count == 1, "DNS releases core lock");
-	vSemaphoreDelete(lock_tcpip_core);
+	sys_mutex_free(&lock_tcpip_core);
+	sys_mbox_free(&tcpip_mbox);
+	sys_mutex_free(&mem_mutex);
 	check(depth == 0 && live == 2, "only inert DNS static state remains after public cleanup");
 #ifdef CONFIG_OVE_ZERO_HEAP
 	pool_cases(COUNTER);

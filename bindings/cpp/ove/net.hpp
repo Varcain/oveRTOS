@@ -307,8 +307,9 @@ class NetIf
 
 	/**
 	 * @brief Brings the network interface up.
-	 * If FreeRTOS cannot create the TCP/IP task, up returns Error::NoMemory
-	 * and releases the claim. Retry up when task resources are available.
+	 * If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
+	 * the TCP/IP task, up releases the claim and returns Error::NoMemory.
+	 * Retry up when resources are available.
 	 * @param[in] cfg Interface configuration (DHCP or static).
 	 * @return Empty `Result<void>` on success; `unexpected` with the
 	 *         appropriate @ref Error on failure.

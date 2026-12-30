@@ -217,10 +217,30 @@ void sys_sem_set_invalid(sys_sem_t *sem)
 	*sem = NULL;
 }
 
+/* The interface claim serializes startup. Only the task inside tcpip_init
+ * may consume the reserved handles or save the failed worker entry. */
+static TaskHandle_t s_tcpip_starter;
+static sys_mutex_t s_mem_mutex, s_core_mutex;
+static sys_mbox_t s_tcpip_mbox;
+
+static bool tcpip_starter(void)
+{
+	TaskHandle_t starter = __atomic_load_n(&s_tcpip_starter, __ATOMIC_ACQUIRE);
+	return starter && starter == xTaskGetCurrentTaskHandle();
+}
+
 /* ---------- Mutexes ---------- */
 
 err_t sys_mutex_new(sys_mutex_t *mutex)
 {
+	if (tcpip_starter()) {
+		sys_mutex_t *reserved = s_mem_mutex ? &s_mem_mutex : &s_core_mutex;
+		if (*reserved) {
+			*mutex = *reserved;
+			*reserved = NULL;
+			return ERR_OK;
+		}
+	}
 #ifdef CONFIG_OVE_ZERO_HEAP
 	int i = pool_reserve(s_mtx_slots, CONFIG_OVE_NET_LWIP_SYS_MUTEX_POOL);
 	*mutex = NULL;
@@ -273,8 +293,12 @@ void sys_mutex_set_invalid(sys_mutex_t *mutex)
 
 err_t sys_mbox_new(sys_mbox_t *mbox, int size)
 {
+	if (size == TCPIP_MBOX_SIZE && tcpip_starter() && s_tcpip_mbox) {
+		*mbox = s_tcpip_mbox;
+		s_tcpip_mbox = NULL;
+		return ERR_OK;
+	}
 #ifdef CONFIG_OVE_ZERO_HEAP
-	(void)size;
 	int i = pool_reserve(s_mbox_slots, CONFIG_OVE_NET_LWIP_SYS_MBOX_POOL);
 	*mbox = NULL;
 	if (i >= 0) {
@@ -370,10 +394,23 @@ void sys_mbox_set_invalid(sys_mbox_t *mbox)
 #define portPRIVILEGE_BIT 0u
 #endif
 
-/* tcpip_init discards the sys_thread_new result after initializing pools,
- * timers, mailbox and core lock. Only its caller may save the failed entry.
- * The interface claim serializes retries, including a different caller. */
-static TaskHandle_t s_tcpip_starter;
+/* lwIP asserts on allocation failure in mem_init and tcpip_init. Reserve
+ * in that order before entering either. Free only unconsumed handles. */
+static void release_reservations(void)
+{
+	if (s_core_mutex)
+		sys_mutex_free(&s_core_mutex);
+	if (s_tcpip_mbox)
+		sys_mbox_free(&s_tcpip_mbox);
+	if (s_mem_mutex)
+		sys_mutex_free(&s_mem_mutex);
+	s_core_mutex = NULL;
+	s_tcpip_mbox = NULL;
+	s_mem_mutex = NULL;
+}
+
+/* tcpip_init ignores the thread result. Keep its initialized resources
+ * and retry only the worker, even when a different task retries up. */
 static lwip_thread_fn s_tcpip_retry;
 
 bool ove_lwip_start_tcpip(tcpip_init_done_fn done)
@@ -384,9 +421,16 @@ bool ove_lwip_start_tcpip(tcpip_init_done_fn done)
 			return false;
 		s_tcpip_retry = NULL;
 	} else {
+		if (sys_mutex_new(&s_mem_mutex) != ERR_OK ||
+		    sys_mbox_new(&s_tcpip_mbox, TCPIP_MBOX_SIZE) != ERR_OK ||
+		    sys_mutex_new(&s_core_mutex) != ERR_OK) {
+			release_reservations();
+			return false;
+		}
 		__atomic_store_n(&s_tcpip_starter, xTaskGetCurrentTaskHandle(), __ATOMIC_RELEASE);
 		tcpip_init(done, NULL);
 		__atomic_store_n(&s_tcpip_starter, NULL, __ATOMIC_RELEASE);
+		release_reservations();
 	}
 	return !s_tcpip_retry;
 }
@@ -408,12 +452,8 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg, 
 #else
 	xTaskCreate(thread, name, (configSTACK_DEPTH_TYPE)(stacksize / 4), arg, uprio, &task);
 #endif
-	if (!task) {
-		TaskHandle_t starter = __atomic_load_n(&s_tcpip_starter, __ATOMIC_ACQUIRE);
-		if (starter && starter == xTaskGetCurrentTaskHandle() && name &&
-		    strcmp(name, TCPIP_THREAD_NAME) == 0)
-			s_tcpip_retry = thread;
-	}
+	if (!task && tcpip_starter() && name && strcmp(name, TCPIP_THREAD_NAME) == 0)
+		s_tcpip_retry = thread;
 	return task;
 }
 
