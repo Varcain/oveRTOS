@@ -327,6 +327,21 @@ pub fn route_cstr(method: &CStr, path: &CStr, handler: Handler) -> Result<()> {
 /// Register the built-in dashboard routes (`/api/info`, `/api/leds`, etc.).
 ///
 /// Adds the standard device management API, before or after [`start`].
+///
+/// `/api/info` and `/api/network` query the backend default on each request.
+/// Unavailable addresses appear as 0.0.0.0. An explicit override through
+/// unsafe FFI leaves the listener unchanged. Set or clear it only while
+/// stopped and serialize with start and stop. Stop retains the handle.
+/// Keep it valid at a stable address and reserve it for the server until
+/// you restore the default with a null pointer.
+///
+/// ```compile_fail,E0425
+/// let _ = ove::net_httpd::set_netif;
+/// ```
+///
+/// ```
+/// let _ = ove::ffi::ove_httpd_set_netif;
+/// ```
 pub fn register_builtin_routes() {
     unsafe { bindings::ove_httpd_register_builtin_routes() }
 }
@@ -346,11 +361,6 @@ pub fn log_append_cstr(line: &CStr) -> Result<()> {
     Error::from_code(unsafe {
         bindings::ove_httpd_log_append_n(line.as_ptr(), line.to_bytes().len())
     })
-}
-
-/// Bind the HTTP server to a specific network interface.
-pub fn set_netif(handle: bindings::ove_netif_t) {
-    unsafe { bindings::ove_httpd_set_netif(handle) }
 }
 
 // ---------------------------------------------------------------------------

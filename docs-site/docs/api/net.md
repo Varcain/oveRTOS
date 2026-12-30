@@ -542,6 +542,25 @@ if (ove_httpd_start(&cfg) != OVE_OK)
     return;
 ```
 
+### Dashboard network addresses
+
+`/api/info` and `/api/network` read the current IPv4 address on each request.
+The latter also reports the gateway and netmask. Unavailable fields show
+`0.0.0.0`. FreeRTOS uses the active lwIP default, Zephyr uses its default
+interface, NuttX uses `eth0` and POSIX uses the first non-loopback IPv4 address.
+
+For the default, omit the setter. Rust callers can remove
+`net_httpd::set_netif` and register the built-in routes as usual. The dashboard
+needs no reference to the setup owner.
+
+An explicit handle takes precedence for address queries only. It leaves the
+listening socket unchanged. Use `ove_httpd_set_netif` in C,
+`ove::httpd::set_netif` in C++, `setNetif` in Zig or unsafe
+`ove::ffi::ove_httpd_set_netif` in Rust. Serialize selection with start and
+stop and change it only while stopped. Stop retains the handle. Keep it valid
+at a stable address and reserve it for the server until you pass a null
+pointer to restore the default.
+
 ### Custom Routes
 
 ```c
@@ -579,7 +598,7 @@ int register_routes(void)
 |----------|-------------|
 | `ove_httpd_start` | Start the HTTP server. |
 | `ove_httpd_stop` | Stop the server and wait for its thread, so never call it from a handler. Open WebSocket connections get a close frame (1001) and their `on_close`. |
-| `ove_httpd_set_netif` | Bind the server to a specific network interface for the `/api/network` route. |
+| `ove_httpd_set_netif` | Override the dashboard address lookup while stopped. Pass `NULL` to restore the default. |
 | `ove_httpd_set_audio_graph` | Register an `ove_audio_graph` for the `/api/audio/stats` route (requires `CONFIG_OVE_AUDIO`). |
 | `ove_httpd_set_model` | Register an `ove_model_t` for the `/api/infer/stats` route (requires `CONFIG_OVE_INFER`). |
 | `ove_httpd_route` | Register a route handler. |

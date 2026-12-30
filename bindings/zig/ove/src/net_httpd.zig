@@ -152,7 +152,11 @@ pub fn registerBuiltinRoutes() void {
     c.ove_httpd_register_builtin_routes();
 }
 
-/// Set the network interface used by built-in dashboard routes.
+/// Override the backend default queried on each /api/info and /api/network
+/// request. Unavailable addresses appear as 0.0.0.0. The listener is unchanged.
+/// Set only while stopped and serialize with start and stop. Stop retains
+/// the handle. Keep it valid at a stable address and reserve it for the
+/// server until you restore the default with null.
 pub fn setNetif(handle: c.ove_netif_t) void {
     c.ove_httpd_set_netif(handle);
 }

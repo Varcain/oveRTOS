@@ -13,6 +13,7 @@
 #include "ove/ove.h"
 #include "ove_backend_common.h"
 #include "ove_net_dgram.h"
+#include "ove_netif_internal.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -175,7 +176,11 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 {
 	if (!netif)
 		return OVE_ERR_INVALID_PARAM;
+	return ove_netif_get_default_addr(ip, gateway, netmask);
+}
 
+int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_sockaddr_t *netmask)
+{
 	const char *ifname = "eth0";
 	struct in_addr addr;
 

@@ -29,6 +29,7 @@
 #include "ove/sync.h"
 
 #include "ove_backend_common.h"
+#include "ove_netif_internal.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -60,13 +61,7 @@ static int query_netif_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gw, ove_sockaddr
 	if (s_httpd_netif)
 		return ove_netif_get_addr(s_httpd_netif, ip, gw, nm);
 
-	/* Fallback: try with a temporary netif (works on POSIX). */
-	ove_netif_storage_t tmp_storage;
-	ove_netif_t tmp;
-	if (ove_netif_init(&tmp, &tmp_storage) == OVE_OK)
-		return ove_netif_get_addr(tmp, ip, gw, nm);
-
-	return OVE_ERR_NOT_SUPPORTED;
+	return ove_netif_get_default_addr(ip, gw, nm);
 }
 
 /* ── Log ring buffer (mutex-protected) ────────────────────────── */

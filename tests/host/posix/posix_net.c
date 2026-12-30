@@ -9,6 +9,7 @@
 #include "ove/ove.h"
 #include "ove_backend_common.h"
 #include "ove_net_dgram.h"
+#include "ove_netif_internal.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -160,7 +161,11 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 {
 	if (!netif)
 		return OVE_ERR_INVALID_PARAM;
+	return ove_netif_get_default_addr(ip, gateway, netmask);
+}
 
+int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_sockaddr_t *netmask)
+{
 	/* Use getifaddrs to find the first non-loopback IPv4 address. */
 	struct ifaddrs *ifa_list, *ifa;
 	if (getifaddrs(&ifa_list) != 0)
@@ -180,11 +185,13 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 			ip->family = OVE_AF_INET;
 			memcpy(ip->addr, &sin->sin_addr.s_addr, 4);
 		}
-		if (netmask && ifa->ifa_netmask) {
-			sin = (struct sockaddr_in *)ifa->ifa_netmask;
+		if (netmask) {
 			memset(netmask, 0, sizeof(*netmask));
 			netmask->family = OVE_AF_INET;
-			memcpy(netmask->addr, &sin->sin_addr.s_addr, 4);
+			if (ifa->ifa_netmask) {
+				sin = (struct sockaddr_in *)ifa->ifa_netmask;
+				memcpy(netmask->addr, &sin->sin_addr.s_addr, 4);
+			}
 		}
 		/* Gateway not available from getifaddrs — leave zeroed */
 		if (gateway)

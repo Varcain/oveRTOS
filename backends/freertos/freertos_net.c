@@ -16,6 +16,7 @@
 #include "ove/ove.h"
 #include "ove_backend_common.h"
 #include "ove_net_dgram.h"
+#include "ove_netif_internal.h"
 #include "ove_freertos_priority.h"
 #include "ove_ns_to_ticks.h"
 #if defined(CONFIG_OVE_NET_RX_READY_NOTIFY)
@@ -423,15 +424,9 @@ void ove_netif_down(ove_netif_t netif)
 	}
 }
 
-int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *gateway,
-		       ove_sockaddr_t *netmask)
+static void copy_addr_locked(struct netif *nif, ove_sockaddr_t *ip, ove_sockaddr_t *gateway,
+			     ove_sockaddr_t *netmask)
 {
-	if (!netif || !netif->lwip_netif)
-		return OVE_ERR_INVALID_PARAM;
-
-	LOCK_TCPIP_CORE();
-	struct netif *nif = (struct netif *)netif->lwip_netif;
-
 	if (ip) {
 		memset(ip, 0, sizeof(*ip));
 		ip->family = OVE_AF_INET;
@@ -450,7 +445,31 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 		const ip4_addr_t *m = netif_ip4_netmask(nif);
 		memcpy(netmask->addr, &m->addr, 4);
 	}
+}
 
+int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_sockaddr_t *netmask)
+{
+	if (!__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE))
+		return OVE_ERR_NOT_SUPPORTED;
+
+	LOCK_TCPIP_CORE();
+	/* Registration can precede a failed RX or DHCP start. */
+	struct netif *nif = netif_default;
+	bool up = nif && netif_is_up(nif);
+	if (up)
+		copy_addr_locked(nif, ip, gateway, netmask);
+	UNLOCK_TCPIP_CORE();
+	return up ? OVE_OK : OVE_ERR_NOT_SUPPORTED;
+}
+
+int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *gateway,
+		       ove_sockaddr_t *netmask)
+{
+	if (!netif || !netif->lwip_netif)
+		return OVE_ERR_INVALID_PARAM;
+
+	LOCK_TCPIP_CORE();
+	copy_addr_locked(netif->lwip_netif, ip, gateway, netmask);
 	UNLOCK_TCPIP_CORE();
 	return OVE_OK;
 }

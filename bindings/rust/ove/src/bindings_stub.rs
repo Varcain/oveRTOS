@@ -4104,7 +4104,7 @@ unsafe extern "C" {
     pub fn ove_httpd_register_builtin_routes();
 }
 unsafe extern "C" {
-    #[doc = " @brief Set the network interface used by built-in dashboard routes.\n\n When set, /api/info and /api/network return the real interface\n addresses instead of placeholder values.\n\n @param[in] netif Network interface handle."]
+    #[doc = " @brief Override the interface queried by /api/info and /api/network.\n\n Each request reads the backend default unless a handle is selected.\n Unavailable addresses appear as 0.0.0.0. The listening socket is unchanged.\n\n Change selection only while stopped and serialize with start and stop.\n Stop retains the handle. Keep it valid at a stable address and reserve\n it for the server until you clear the selection.\n\n @param[in] netif Borrowed interface handle or NULL to restore the default."]
     pub fn ove_httpd_set_netif(netif: ove_netif_t);
 }
 unsafe extern "C" {

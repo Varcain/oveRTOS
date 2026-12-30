@@ -297,10 +297,13 @@ inline void register_builtin_routes()
 }
 
 /**
- * @brief Associate a network interface with the dashboard routes.
+ * @brief Override the interface queried by /api/info and /api/network.
  *
- * When set, /api/info and /api/network report the real interface
- * addresses instead of placeholders.
+ * Each request reads the backend default unless a handle is selected.
+ * Unavailable addresses appear as 0.0.0.0. The listening socket is unchanged.
+ * Change selection only while stopped and serialize with start and stop.
+ * Stop retains the handle. Keep it valid at a stable address and reserve
+ * it for the server until you restore the default with `nullptr`.
  */
 inline void set_netif(ove_netif_t netif)
 {

@@ -119,12 +119,16 @@ OVE_NODISCARD int ove_httpd_route(const char *method, const char *path,
 void ove_httpd_register_builtin_routes(void);
 
 /**
- * @brief Set the network interface used by built-in dashboard routes.
+ * @brief Override the interface queried by /api/info and /api/network.
  *
- * When set, /api/info and /api/network return the real interface
- * addresses instead of placeholder values.
+ * Each request reads the backend default unless a handle is selected.
+ * Unavailable addresses appear as 0.0.0.0. The listening socket is unchanged.
  *
- * @param[in] netif Network interface handle.
+ * Change selection only while stopped and serialize with start and stop.
+ * Stop retains the handle. Keep it valid at a stable address and reserve
+ * it for the server until you clear the selection.
+ *
+ * @param[in] netif Borrowed interface handle or NULL to restore the default.
  */
 void ove_httpd_set_netif(ove_netif_t netif);
 

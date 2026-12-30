@@ -16,6 +16,7 @@
 #include "ove/ove.h"
 #include "ove_backend_common.h"
 #include "ove_net_dgram.h"
+#include "ove_netif_internal.h"
 
 #include <zephyr/net/socket.h>
 #include <zephyr/net/net_if.h>
@@ -234,19 +235,23 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 {
 	if (!netif)
 		return OVE_ERR_INVALID_PARAM;
+	return ove_netif_get_default_addr(ip, gateway, netmask);
+}
 
+int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_sockaddr_t *netmask)
+{
 	struct net_if *iface = net_if_get_default();
 	if (!iface)
 		return OVE_ERR_NOT_SUPPORTED;
 
+	/* Keep the borrowed unicast address stable across the recursive getters. */
+	net_if_lock(iface);
+	struct net_in_addr *unicast = NULL;
+	if (ip || netmask)
+		unicast = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
 	if (ip) {
 		memset(ip, 0, sizeof(*ip));
 		ip->family = OVE_AF_INET;
-		/* Zephyr 4.4 changed `net_if_ipv4_get_global_addr` to return
-		 * `struct net_in_addr *` directly (was `struct net_if_addr *`,
-		 * which wrapped it). */
-		struct net_in_addr *unicast =
-			net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
 		if (unicast)
 			memcpy(ip->addr, unicast, 4);
 	}
@@ -263,13 +268,12 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 	if (netmask) {
 		memset(netmask, 0, sizeof(*netmask));
 		netmask->family = OVE_AF_INET;
-		struct net_in_addr *unicast_nm =
-			net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
-		if (unicast_nm) {
-			struct net_in_addr nm = net_if_ipv4_get_netmask_by_addr(iface, unicast_nm);
+		if (unicast) {
+			struct net_in_addr nm = net_if_ipv4_get_netmask_by_addr(iface, unicast);
 			memcpy(netmask->addr, &nm, 4);
 		}
 	}
+	net_if_unlock(iface);
 
 	return OVE_OK;
 }
