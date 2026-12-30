@@ -218,15 +218,18 @@ target_include_directories(contracts_posix_stream PRIVATE "${CMAKE_BINARY_DIR}" 
 target_link_libraries(contracts_posix_stream PRIVATE pthread)
 instrument(contracts_posix_stream)
 set(cases_contracts_posix_stream mutex data space)
-add_executable(contracts_posix_workqueue posix_workqueue.c "${OVE_POSIX_IRQ_SOURCE}")
-target_compile_definitions(contracts_posix_workqueue PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_WORKQUEUE=1
-    CONFIG_OVE_ASYNC=1
-    OVE_WORKQUEUE_BACKEND_SOURCE="${OVE_ROOT}/tests/host/posix/posix_workqueue.c"
-    OVE_COMMON_WORKQUEUE_SOURCE="${OVE_ROOT}/src/ove_workqueue.c")
-target_include_directories(contracts_posix_workqueue PRIVATE "${CMAKE_BINARY_DIR}" "${OVE_ROOT}/include"
-    "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
-target_link_libraries(contracts_posix_workqueue PRIVATE pthread)
-instrument(contracts_posix_workqueue)
+foreach(observer posix_workqueue posix_workqueue_init)
+    add_executable(contracts_${observer} ${observer}.c "${OVE_POSIX_IRQ_SOURCE}")
+    target_compile_definitions(contracts_${observer} PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_WORKQUEUE=1
+        CONFIG_OVE_ASYNC=1
+        OVE_WORKQUEUE_BACKEND_SOURCE="${OVE_ROOT}/tests/host/posix/posix_workqueue.c"
+        OVE_COMMON_WORKQUEUE_SOURCE="${OVE_ROOT}/src/ove_workqueue.c")
+    target_include_directories(contracts_${observer} PRIVATE "${CMAKE_BINARY_DIR}" "${OVE_ROOT}/include"
+        "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
+    target_link_libraries(contracts_${observer} PRIVATE pthread)
+    instrument(contracts_${observer})
+endforeach()
+set(cases_contracts_posix_workqueue_init mutex attr setclock cond create)
 set(cases_contracts_posix_workqueue controls self isr critical lock signal unlock join mutex cond)
 add_executable(contracts_cpp_timer cpp_timer.cpp)
 target_include_directories(contracts_cpp_timer PRIVATE "${timer_dir}"

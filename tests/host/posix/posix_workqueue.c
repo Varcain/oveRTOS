@@ -7,11 +7,14 @@
  */
 
 #include "ove/ove.h"
+#include "ove_backend_common.h"
 #include "ove_stack_validate.h"
 #include "ove_work_owner.h"
 #include "posix_sleep.h"
+#include <errno.h>
 #include <pthread.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 static void *wq_thread_func(void *arg)
 {
@@ -80,18 +83,37 @@ int ove_workqueue_init(ove_workqueue_t *wqh, ove_workqueue_storage_t *storage, c
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_workqueue *wq = (struct ove_workqueue *)storage;
 	memset(wq, 0, sizeof(*wq));
-	pthread_mutex_init(&wq->lock, NULL);
-	pthread_cond_init(&wq->cond, NULL);
-	wq->running = 1;
+	int rc = pthread_mutex_init(&wq->lock, NULL);
+	if (rc)
+		return ove_errno_to_ove(rc);
+	pthread_condattr_t attr;
+	rc = pthread_condattr_init(&attr);
+	if (rc)
+		goto fail_mutex;
+	rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+	if (!rc)
+		rc = pthread_cond_init(&wq->cond, &attr);
+	if (pthread_condattr_destroy(&attr) != 0)
+		__builtin_trap();
+	if (rc)
+		goto fail_mutex;
 
+	wq->running = 1;
 	if (pthread_create(&wq->thread, NULL, wq_thread_func, wq) != 0) {
-		pthread_mutex_destroy(&wq->lock);
-		pthread_cond_destroy(&wq->cond);
-		return OVE_ERR_NO_MEMORY;
+		wq->running = 0;
+		if (pthread_cond_destroy(&wq->cond) != 0)
+			__builtin_trap();
+		rc = ENOMEM;
+		goto fail_mutex;
 	}
 
 	*wqh = wq;
 	return OVE_OK;
+
+fail_mutex:
+	if (pthread_mutex_destroy(&wq->lock) != 0)
+		__builtin_trap();
+	return ove_errno_to_ove(rc);
 }
 
 int ove_workqueue_deinit_checked(ove_workqueue_t wqh)
