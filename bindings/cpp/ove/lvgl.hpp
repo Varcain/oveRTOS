@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <type_traits>
 #include <concepts>
 
@@ -50,7 +51,7 @@
  * - `ObjectView` — lightweight, non-owning wrapper around `lv_obj_t*`.
  * - CRTP mixin templates (`ObjectMixin`, `EventMixin`, `StyleMixin`) that
  *   add fluent setter chains to concrete widget types.
- * - `Style` — RAII wrapper for `lv_style_t`.
+ * - `Style` — copyable values for widget-local properties.
  * - `State<T>` — reactive integer state backed by the LVGL observer
  *   (requires `LV_USE_OBSERVER`).
  * - Concrete widget wrappers: `Label`, `Bar`, `Box`.
@@ -296,7 +297,7 @@ class ObjectView
 
 static_assert(sizeof(ObjectView) == sizeof(void *), "ObjectView must be pointer-sized");
 
-/* Forward declaration so ObjectMixin::add_style can reference Style,
+/* Forward declaration so ObjectMixin::apply_style can reference Style,
  * whose full definition appears further below. */
 class Style;
 
@@ -598,14 +599,17 @@ template <typename Derived> class ObjectMixin
 	}
 
 	/**
-	 * @brief Applies a reusable `Style` to this object for the given selector.
-	 * @param[in] style    The style to add (its data is referenced, not copied).
+	 * @brief Writes the specified properties as local styles, including zero values.
+	 * @param[in] style    Unset properties leave existing values unchanged.
 	 * @param[in] selector Part/state selector (e.g. `LV_PART_MAIN`).
 	 * @return Reference to the derived object for method chaining.
 	 *
-	 * @note Defined out-of-line below, after `Style` is a complete type.
+	 * Hold the LVGL lock. Keep the widget and style valid and stable through
+	 * synchronous callbacks until the call returns. Local properties take
+	 * precedence over ordinary attached styles for the same selector.
+	 * LVGL may allocate storage per widget and selector in either heap mode.
 	 */
-	Derived &add_style(Style &style, lv_style_selector_t selector);
+	Derived &apply_style(const Style &style, lv_style_selector_t selector);
 
       private:
 	Derived &self()
@@ -1068,86 +1072,21 @@ template <typename Derived> class StyleMixin
  *  @{ */
 
 /* ================================================================== */
-/*  Style — RAII style object                                         */
+/*  Style — reusable local properties                                */
 /* ================================================================== */
 
 /**
  * @class Style
- * @brief RAII wrapper around an `lv_style_t` object.
+ * @brief Copyable, allocation-free set of properties for `widget.apply_style()`.
  *
- * Initialises the LVGL style on construction and resets (frees) it on
- * destruction.  Provides a fluent, chainable API for the most common
- * style properties.  Once populated, a `Style` can be applied to one or
- * more LVGL objects via `lv_obj_add_style()`.
- *
- * @note Non-copyable; movable.  On move, the source style is left in a
- *       freshly initialised (empty) state rather than null so that LVGL
- *       does not hold a dangling pointer.
+ * After application, changing or destroying this value leaves widgets
+ * unchanged. Reapply to update each widget. For live sharing, replace
+ * `Style::get()` and `add_style()` with a native `lv_style_t` and
+ * `lv_obj_add_style()`. Keep its address stable until all users detach.
  */
 class Style
 {
       public:
-	/**
-	 * @brief Constructs and initialises an empty LVGL style.
-	 */
-	Style()
-	{
-		lv_style_init(&style_);
-	}
-
-	/**
-	 * @brief Destroys the style, releasing any resources held by LVGL.
-	 */
-	~Style() noexcept
-	{
-		lv_style_reset(&style_);
-	}
-
-	Style(const Style &) = delete;
-	Style &operator=(const Style &) = delete;
-
-	/**
-	 * @brief Move constructor — transfers the style data and reinitialises the source.
-	 * @param other The source style; left in a valid, empty state after the move.
-	 */
-	Style(Style &&other) noexcept : style_(other.style_)
-	{
-		lv_style_init(&other.style_);
-	}
-
-	/**
-	 * @brief Move-assignment operator — transfers the style data and reinitialises the source.
-	 * @param other The source style; left in a valid, empty state after the move.
-	 * @return Reference to this object.
-	 */
-	Style &operator=(Style &&other) noexcept
-	{
-		if (this != &other) {
-			lv_style_reset(&style_);
-			style_ = other.style_;
-			lv_style_init(&other.style_);
-		}
-		return *this;
-	}
-
-	/**
-	 * @brief Returns a mutable pointer to the underlying `lv_style_t`.
-	 * @return Pointer to the internal LVGL style struct.
-	 */
-	lv_style_t *get()
-	{
-		return &style_;
-	}
-
-	/**
-	 * @brief Returns a const pointer to the underlying `lv_style_t`.
-	 * @return Const pointer to the internal LVGL style struct.
-	 */
-	const lv_style_t *get() const
-	{
-		return &style_;
-	}
-
 	/**
 	 * @brief Sets the background color.
 	 * @param[in] c Background color.
@@ -1155,7 +1094,7 @@ class Style
 	 */
 	Style &bg_color(lv_color_t c)
 	{
-		lv_style_set_bg_color(&style_, c);
+		bg_color_ = c;
 		return *this;
 	}
 
@@ -1166,7 +1105,7 @@ class Style
 	 */
 	Style &bg_opa(lv_opa_t opa)
 	{
-		lv_style_set_bg_opa(&style_, opa);
+		bg_opa_ = opa;
 		return *this;
 	}
 
@@ -1177,7 +1116,7 @@ class Style
 	 */
 	Style &radius(int32_t r)
 	{
-		lv_style_set_radius(&style_, r);
+		radius_ = r;
 		return *this;
 	}
 
@@ -1188,7 +1127,7 @@ class Style
 	 */
 	Style &border_color(lv_color_t c)
 	{
-		lv_style_set_border_color(&style_, c);
+		border_color_ = c;
 		return *this;
 	}
 
@@ -1199,7 +1138,7 @@ class Style
 	 */
 	Style &border_width(int32_t w)
 	{
-		lv_style_set_border_width(&style_, w);
+		border_width_ = w;
 		return *this;
 	}
 
@@ -1210,7 +1149,7 @@ class Style
 	 */
 	Style &pad_all(int32_t p)
 	{
-		lv_style_set_pad_all(&style_, p);
+		pad_all_ = p;
 		return *this;
 	}
 
@@ -1221,31 +1160,59 @@ class Style
 	 */
 	Style &text_color(lv_color_t c)
 	{
-		lv_style_set_text_color(&style_, c);
+		text_color_ = c;
 		return *this;
 	}
 
 	/**
 	 * @brief Sets the font used to render text.
-	 * @param[in] f Pointer to an LVGL font descriptor.
+	 * @param[in] f Borrowed font. Keep it alive while any widget uses it
+	 *              and for any future applications of this value or its copies.
 	 * @return Reference to this style for method chaining.
 	 */
 	Style &text_font(const lv_font_t *f)
 	{
-		lv_style_set_text_font(&style_, f);
+		text_font_ = f;
 		return *this;
 	}
 
       private:
-	lv_style_t style_;
+	template <typename Derived> friend class ObjectMixin;
+
+	std::optional<lv_color_t> bg_color_;
+	std::optional<lv_opa_t> bg_opa_;
+	std::optional<int32_t> radius_;
+	std::optional<lv_color_t> border_color_;
+	std::optional<int32_t> border_width_;
+	std::optional<int32_t> pad_all_;
+	std::optional<lv_color_t> text_color_;
+	std::optional<const lv_font_t *> text_font_;
+
+	void apply(lv_obj_t *obj, lv_style_selector_t selector) const
+	{
+		if (bg_color_)
+			lv_obj_set_style_bg_color(obj, *bg_color_, selector);
+		if (bg_opa_)
+			lv_obj_set_style_bg_opa(obj, *bg_opa_, selector);
+		if (radius_)
+			lv_obj_set_style_radius(obj, *radius_, selector);
+		if (border_color_)
+			lv_obj_set_style_border_color(obj, *border_color_, selector);
+		if (border_width_)
+			lv_obj_set_style_border_width(obj, *border_width_, selector);
+		if (pad_all_)
+			lv_obj_set_style_pad_all(obj, *pad_all_, selector);
+		if (text_color_)
+			lv_obj_set_style_text_color(obj, *text_color_, selector);
+		if (text_font_)
+			lv_obj_set_style_text_font(obj, *text_font_, selector);
+	}
 };
 
-/* Out-of-line definition: now that `Style` is complete, `style.get()` is
- * a valid call. (Declared inside ObjectMixin above.) */
 template <typename Derived>
-Derived &ObjectMixin<Derived>::add_style(Style &style, lv_style_selector_t selector)
+Derived &ObjectMixin<Derived>::apply_style(const Style &style, lv_style_selector_t selector)
 {
-	lv_obj_add_style(self().get(), style.get(), selector);
+	style.apply(self().get(), selector);
 	return self();
 }
 

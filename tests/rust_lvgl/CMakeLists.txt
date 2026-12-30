@@ -5,7 +5,7 @@
 # This file is part of oveRTOS.
 
 cmake_minimum_required(VERSION 3.14)
-project(ove_rust_lvgl C)
+project(ove_rust_lvgl C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 get_filename_component(OVE_ROOT ../.. ABSOLUTE)
 option(OVE_ZERO_HEAP "Use the zero-heap application configuration" OFF)
@@ -38,3 +38,11 @@ set_target_properties(lvgl PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DI
 add_library(ove_lvgl_text_test STATIC
     ${OVE_ROOT}/src/ove_lvgl_text.c ${OVE_ROOT}/src/ove_lvgl_canvas.c support.c canvas_support.c)
 target_link_libraries(ove_lvgl_text_test PUBLIC lvgl)
+
+add_executable(lvgl_style ${OVE_ROOT}/tests/cpp/lvgl_style.cpp)
+target_compile_features(lvgl_style PRIVATE cxx_std_20)
+target_include_directories(lvgl_style PRIVATE ${OVE_ROOT}/bindings/cpp)
+target_link_libraries(lvgl_style PRIVATE lvgl ove_lvgl_text_test lvgl)
+if(OVE_SANITIZE)
+    target_link_options(lvgl_style PRIVATE -fsanitize=address,undefined)
+endif()

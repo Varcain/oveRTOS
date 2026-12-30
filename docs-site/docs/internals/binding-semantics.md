@@ -1270,6 +1270,35 @@ are value-sized views; deleting the widget tree is an explicit `.del()`.
   escape hatch exists for genuinely unwrapped calls (e.g. the 3-byte `lv_color_t`
   return ABI on ARM), which should carry a one-line comment explaining why.
 
+### C++ styles
+
+Replace `button.add_style(style, selector)` with
+`button.apply_style(style, selector)`. A `Style` stores its properties
+inline and can be copied, moved or destroyed after the call. Hold the
+LVGL lock while applying it. Keep the widget alive and the style intact
+until all synchronous setter callbacks and the call itself return.
+
+```cpp
+// With the LVGL lock held
+ove::lvgl::Style rounded;
+rounded.radius(8).pad_all(4);
+button.apply_style(rounded, LV_PART_MAIN);
+button.apply_style(ove::lvgl::Style{}.radius(0), LV_STATE_PRESSED);
+```
+
+The pressed state overrides the radius and keeps the padding. Each call
+writes only the properties you set, including explicit zeros. These local
+values take precedence over ordinary attached styles for the same part
+and state. Reapply changes to each widget and selector you want to update.
+LVGL may allocate local storage per widget and selector even in zero-heap
+applications. Fonts remain borrowed. Keep them alive for all applications
+of the style and its copies, and while any widget uses them.
+
+For live sharing, replace `Style::get()` with a caller-owned `lv_style_t`
+and attach it using `lv_obj_add_style()`. Keep its address stable, report
+changes with `lv_obj_report_style_change()`, and detach it from every
+widget and selector or delete those widgets before resetting or destroying it.
+
 ---
 
 ## Error

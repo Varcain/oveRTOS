@@ -601,7 +601,7 @@ def test_rust_async_sem_sanitize(ove_dir, output_dir):
 
 
 def _test_rust_lvgl(ove_dir, output_dir, sanitize=False):
-    """Exercise native LVGL text/Canvas ownership in both application modes."""
+    """Exercise Rust text/Canvas ownership and C++ styles with native LVGL."""
     suite = "rust-lvgl-sanitize" if sanitize else "rust-lvgl"
     result = TestResults(suite=suite)
     for clib in ([False, True] if sanitize else [False]):
@@ -634,6 +634,10 @@ def _test_rust_lvgl(ove_dir, output_dir, sanitize=False):
                     "UBSAN_OPTIONS": "halt_on_error=1",
                 })
                 command += ["--target", "x86_64-unknown-linux-gnu"]
+            style = _run_owned_test_process(
+                [os.path.join(native, "lvgl_style")], env=env, timeout=30)
+            result.passed += int(style == 0)
+            result.failed += int(style != 0)
             # Legacy text exhaustion checks intentionally depend on the fixed
             # pool. The CLIB lane targets Canvas suballocation lifetimes.
             if clib:
