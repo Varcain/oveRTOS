@@ -54,6 +54,16 @@ enclosing type implements `Unpin`. Preserve pinning when using `InitMut::get_mut
 
 ## Zig static storage
 
+Both heap modes require `zig_storage_sizes.h` from the matching target build.
+The firmware build and host test runner provide it on the Zig module's
+include path. Allocator-backed wrappers and caller-owned slots both embed
+native storage and need its exact size and alignment.
+
+Heap-mode documentation and compile-only probes can define
+`OVE_ZIG_ANALYSIS_ONLY=1` with `-fno-emit-bin`. If the header is absent,
+storage types are incomplete and cannot be allocated. A header on the
+include path always takes precedence.
+
 Zig no longer exports `ove.StaticCell(T)`. Use a file-scope `var owner: T = undefined;`
 when startup initializes the owner before any access. Use `var owner: ?T = null;`
 to represent an empty slot, or an array of optional owners for independent

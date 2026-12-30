@@ -245,27 +245,10 @@ function(ove_build_zig_lib TARGET)
         list(APPEND ZIG_DEFINE_ARGS "-Dwint_t=unsigned int")
     endif()
 
-    # ── Generate storage sizes for zero-heap mode ─────────────────────────
-    # When CONFIG_OVE_ZERO_HEAP is enabled, Zig's @cImport needs
-    # correctly-sized opaque storage types (not 1-byte stubs).
-    # Compile a C probe to measure sizeof/alignof, extract KEY=VALUE sizes,
-    # then generate a C header that is included via -I before storage.h.
+    # Both allocator-backed wrappers and caller-owned slots embed native
+    # storage. Measure size and alignment with the target C compiler and
+    # make zig_storage_sizes.h available to @cImport in both heap modes.
     set(ZIG_SIZES_DEPS "")
-
-    # Read ove_config.h to check for zero-heap mode. Initialize before the
-    # conditional read so the if() below is always well-defined, including
-    # the first configure pass before ove_config.h has been generated.
-    # Storage sizes header is required in BOTH zero-heap and heap modes:
-    #   - Zero-heap: caller storage embedded in BSS via `var x: T = undefined;`
-    #     needs exact size at compile time.
-    #   - Heap: the binding's modernised `Type.create(allocator)` path
-    #     embeds storage inline in the wrapper's Backing struct so the Zig
-    #     allocator routes a single block.  Without correct sizes,
-    #     `c.ove_*_storage_t` is opaque/1-byte, the Backing struct is
-    #     undersized, and `ove_*_init` writes its real storage past the
-    #     allocation — corrupts the heap.  Failure mode observed: free
-    #     list corruption inside pvPortMalloc after the first Queue/
-    #     Thread/Timer create.
     set(ZIG_SIZES_C "${CMAKE_BINARY_DIR}/zig_storage_sizes.c")
     set(ZIG_SIZES_ENV "${CMAKE_BINARY_DIR}/zig_storage_sizes.env")
     set(ZIG_SIZES_HDR_DIR "${CMAKE_BINARY_DIR}/zig_sizes_include")

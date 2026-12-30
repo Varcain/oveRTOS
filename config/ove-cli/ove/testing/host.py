@@ -1619,12 +1619,8 @@ def _build_zig_test_binary(ove_dir, output_dir, *, debug=False, zero_heap=False)
         stub_build,
         extra_args=(["-DOVE_STUB_ZERO_HEAP=ON"] if zero_heap else None))
 
-    # Every Zig wrapper embeds its storage block and hands it to the static
-    # ove_*_init() APIs, so @cImport needs the real storage sizes in both
-    # modes; without them storage.h falls back to 1-byte placeholders and
-    # the C side writes past each allocation (ove_zig.cmake does the same
-    # for firmware builds).  The stub build emits ove_storage_sizes.env
-    # (KEY=VALUE); convert to `#define OVE_KEY VALUE`.
+    # Zig embeds native storage in both heap modes. Provide the same
+    # @cImport header as ove_zig.cmake using the host stub's measurements.
     gen_dir = os.path.join(output_dir, "tests",
                            "zig_zh_gen" if zero_heap else "zig_gen")
     os.makedirs(gen_dir, exist_ok=True)
@@ -1756,7 +1752,7 @@ def test_zig_infer(ove_dir, output_dir):
 
 
 def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=False):
-    """Check compile-time context rejection and run the inert timer suite."""
+    """Check storage and context diagnostics and run the inert timer suite."""
     zig = _find_zig(ove_dir)
     gen_dir = os.path.join(output_dir, "tests",
                            "zig_zh_gen" if zero_heap else "zig_gen")
@@ -1768,15 +1764,38 @@ def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=Fa
                                  "ove_test_zig_timer_contracts")
     opt_flag = "-ODebug" if debug else "-OReleaseSafe"
     flags = ["-target", "native-native-gnu", opt_flag, "--dep", "ove"]
-    bindings = [
-        "-Move=" + zig_bindings,
-        "-I" + gen_dir,
+    includes = [
         "-I" + os.path.join(ove_dir, "include"),
         "-I" + os.path.join(ove_dir, "tests"),
         "-I" + os.path.join(ove_dir, "tests", "host", "posix", "include"),
         "-I" + os.path.join(ove_dir, "tests", "host"),
-        "-lc",
     ]
+    # Omit the generated include directory, including its zero-heap config.
+    mode = ["-DCONFIG_OVE_ZERO_HEAP=1"] if zero_heap else []
+    analysis = ["-DOVE_ZIG_ANALYSIS_ONLY=1"]
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(contracts_exe)) as partial:
+        Path(partial, "zig_storage_sizes.h").write_text("#define OVE_SIZEOF_OVE_MUTEX_STORAGE 64\n")
+        for name, extra in [
+            ("missing_storage", []),
+            ("analysis_storage", analysis if zero_heap else ["-I" + partial, *analysis]),
+        ]:
+            probe = [zig, "build-obj", *flags, "-Mroot=storage_metadata.zig",
+                     *mode, *extra, *includes, "-Move=" + zig_bindings,
+                     "-lc", "-fno-emit-bin", "--color", "off"]
+            check = subprocess.run(probe, cwd=zig_test_dir, text=True, timeout=30,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if check.returncode == 1 and any(
+                "zig_storage_sizes.h" in line.partition("error:")[2]
+                for line in check.stdout.splitlines()
+            ):
+                result.passed += 1
+            else:
+                logger.error("Unexpected Zig %s diagnostics (status %d)\n%s",
+                             name, check.returncode, check.stdout)
+                result.failed += 1
+                result.failed_names.append(name)
+
+    bindings = ["-Move=" + zig_bindings, "-I" + gen_dir, *includes, "-lc"]
     probe = [zig, "build-obj", *flags, "-Mroot=invalid_contexts.zig", *bindings,
              "-fno-emit-bin", "--color", "off"]
     check = subprocess.run(probe, cwd=zig_test_dir, text=True, timeout=30,
@@ -1965,17 +1984,17 @@ def test_lvgl_bindings_compile(ove_dir, output_dir):
             '    @setEvalBranchQuota(1000000);\n'
             '    refAll(ove.lvgl);\n'
             '}\n')
-    zig_obj = os.path.join(output_dir, "tests", "lvgl_compile_zig.o")
     ok, _ = _compile_probe("zig", [
         zig, "build-obj", "-target", "native-native-gnu", "-OReleaseSafe",
         "--dep", "ove",
         "-Mroot=" + zig_probe,
+        "-DOVE_ZIG_ANALYSIS_ONLY=1",
         "-Move=" + os.path.join(ove_dir, "bindings", "zig", "ove", "src",
                                 "root.zig"),
         _inc("include"), _inc("tests", "host", "posix", "include"),
         _inc("dl", "lvgl"), _inc("dl"), "-I" + host_lv_conf, "-I" + gen_dir,
         "-lc",  # add libc include paths so @cImport finds <stdio.h> etc.
-        "-femit-bin=" + zig_obj,
+        "-fno-emit-bin",
     ])
     res.passed += ok
     if not ok:
