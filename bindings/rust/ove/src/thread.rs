@@ -988,6 +988,10 @@ pub struct JoinHandleBorrowed<'storage, T = ()> {
 }
 
 /// Owning handle returned by both heap and zero-heap builders.
+///
+/// After FreeRTOS scheduler startup, `join()` and [`Drop`] can consume
+/// notifications already pending or arriving during the join in the
+/// caller's default slot (index 0).
 pub type JoinHandle<T = ()> = JoinHandleBorrowed<'static, T>;
 
 // SAFETY: same as Thread — the handle is RTOS-managed.

@@ -104,13 +104,8 @@ struct ove_thread {
 	void *arg;
 	/* Trace lane generation: a new value at every thread start. */
 	uint32_t generation;
-	/* Cooperative join: worker sets `exited=1` + DMB + reads `destroyer`
-	 * after `entry()` returns; destroyer publishes `destroyer` + DMB +
-	 * reads `exited`.  Whichever side wins the race notifies the other
-	 * via the destroyer task's built-in 32-bit notification slot —
-	 * replaces the earlier (StaticSemaphore_t + SemaphoreHandle_t) pair
-	 * with no kernel object and a fast drain on the typical case
-	 * (worker already done by destroy time). */
+	/* Access both fields atomically. The worker publishes completion in
+	 * exited and uses the destroyer's default notification slot to wake it. */
 	volatile uint32_t exited;
 	TaskHandle_t destroyer;
 #ifdef CONFIG_OVE_THREAD_STATE_STATS

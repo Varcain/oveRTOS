@@ -438,6 +438,9 @@ fn makeTrampoline(
 ///
 /// Both heap modes support allocator-backed `spawn` and caller-backed
 /// `spawnIn`. Only the wrapper may move. Keep one owner for cleanup.
+/// After FreeRTOS scheduler startup, `deinit()` can consume notifications
+/// already pending or arriving during the join in the caller's default
+/// slot (index 0).
 ///
 /// ```zig
 /// var th = try ove.Thread(2048).spawn(allocator, .{ .name = "worker" }, workerEntry, .{});

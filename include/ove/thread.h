@@ -18,6 +18,10 @@
  *  - @c _init() / @c _deinit() — caller-supplied storage and stack buffer.
  *    Available in both modes.  See @c OVE_THREAD_DEFINE_STATIC for a
  *    one-step static helper.
+ *
+ * After FreeRTOS scheduler startup, ove_thread_destroy() and
+ * ove_thread_deinit() may consume notifications pending or received
+ * during the join in the caller's default notification slot (index 0).
  * @{
  */
 

@@ -16,6 +16,7 @@
 #include <string.h>
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 #include "FreeRTOS.h"
+#include "task.h"
 #endif
 #ifdef CONFIG_OVE_RTOS_NUTTX
 #include <pthread.h>
@@ -548,6 +549,68 @@ static void test_create_null_entry(void **state)
 	ove_thread_t h = NULL;
 	assert_int_equal(ove_thread_create(&h, "t13", NULL, NULL, OVE_PRIO_NORMAL, 4096),
 			 OVE_ERR_INVALID_PARAM);
+}
+#endif
+
+#ifdef CONFIG_OVE_RTOS_FREERTOS
+enum join_wake { STALE_GIVE, EARLY_GIVE, EARLY_ZERO };
+
+struct join_probe {
+	TaskHandle_t joiner;
+	enum join_wake wake;
+	atomic_int completed;
+};
+
+static void entry_notify_joiner(void *arg)
+{
+	struct join_probe *probe = arg;
+	/* The runner outranks this idle worker. Waking it preempts us before
+	 * we can record completion, so it must block again to let us finish. */
+	if (probe->wake == EARLY_GIVE)
+		xTaskNotifyGive(probe->joiner);
+	else if (probe->wake == EARLY_ZERO)
+		xTaskNotify(probe->joiner, 0, eNoAction);
+	atomic_store(&probe->completed, 1);
+}
+
+static void check_join_wake(enum join_wake wake)
+{
+	struct join_probe probe = {.joiner = xTaskGetCurrentTaskHandle(), .wake = wake};
+	ove_thread_t h = NULL;
+#ifdef CONFIG_OVE_ZERO_HEAP
+	OVE_TEST_ASSERT_OK(ove_thread_init(&h, &s_th_storage, "join", entry_notify_joiner, &probe,
+					   OVE_PRIO_IDLE, sizeof(s_th_stack), s_th_stack));
+#else
+	atomic_store(&discards, 0);
+	OVE_TEST_ASSERT_OK(ove_thread_create_with_cleanup(&h, "join", entry_notify_joiner, &probe,
+							  OVE_PRIO_IDLE, 4096, count_discard));
+#endif
+	if (wake == STALE_GIVE)
+		xTaskNotifyGive(probe.joiner);
+	OVE_TEST_ASSERT_OK(ove_test_thread_destroy(h));
+	assert_int_equal(atomic_load(&probe.completed), 1);
+#ifndef CONFIG_OVE_ZERO_HEAP
+	assert_int_equal(atomic_load(&discards), 0);
+#endif
+	assert_int_equal(xTaskNotifyWait(0, UINT32_MAX, NULL, 0), pdFALSE);
+}
+
+static void test_join_with_pending_notification(void **state)
+{
+	(void)state;
+	check_join_wake(STALE_GIVE);
+}
+
+static void test_join_with_early_notification(void **state)
+{
+	(void)state;
+	check_join_wake(EARLY_GIVE);
+}
+
+static void test_join_with_zero_notification(void **state)
+{
+	(void)state;
+	check_join_wake(EARLY_ZERO);
 }
 #endif
 
@@ -1400,6 +1463,9 @@ int test_thread_run(void)
 		cmocka_unit_test(test_reuse_backing_after_deinit),
 #if defined(CONFIG_OVE_RTOS_FREERTOS)
 		cmocka_unit_test(test_thread_uses_supplied_stack_bounds),
+		cmocka_unit_test(test_join_with_pending_notification),
+		cmocka_unit_test(test_join_with_early_notification),
+		cmocka_unit_test(test_join_with_zero_notification),
 #endif
 		cmocka_unit_test(test_thread_rejects_invalid_stack),
 		cmocka_unit_test(test_entry_arg),

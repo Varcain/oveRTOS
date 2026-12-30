@@ -381,6 +381,9 @@ template <typename F> inline void capturing_trampoline(void *ctx)
  * teardown and acquire new ones after restart.
  * Join, destruction and move assignment must run in another task.
  * Self-join or a failed native join aborts even in release builds.
+ * After FreeRTOS scheduler startup, @c join and implicit joins in the
+ * destructor or move assignment can consume notifications already pending
+ * or arriving during the join in the caller's default slot (index 0).
  *
  * In zero-heap mode (`CONFIG_OVE_ZERO_HEAP`) the stack is stored as a
  * member array and move operations are disabled.

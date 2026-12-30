@@ -139,6 +139,11 @@ Otherwise they join the worker. A worker that can run indefinitely must
 return on a cooperative stop request. Its owner must wake any unrelated
 blocking wait before teardown.
 
+Once the FreeRTOS scheduler starts, both calls use the joining task's
+default notification slot (index 0). They can consume notifications already
+pending or sent during the join. Keep application notifications that must
+survive a join in a separate slot or use another synchronization primitive.
+
 ### Cleanup before entry
 
 If the worker takes ownership of its argument, use

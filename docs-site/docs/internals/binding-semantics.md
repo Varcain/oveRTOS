@@ -297,6 +297,10 @@ to it preserves that value. Expired deadlines probe with a zero timeout.
 - Rust `join()` consumes the owner even on error. It returns `Error::WouldBlock`
   for self-join and propagates native cleanup errors in both modes. Drop
   cannot report failure. Neither path retries or releases resources on error.
+- After FreeRTOS scheduler startup, joins can consume notifications already
+  pending or arriving during the join in the caller's default slot (index 0).
+  This applies to C++ and Rust `join()`, C++ destruction and replacement by
+  move assignment, Rust `Drop` and Zig `deinit()`.
 - Cooperative cancellation is the supported shutdown path: the entry loops
   `while (!stop_requested())` and the owner calls `request_stop()` (implicitly
   via drop, or explicitly).

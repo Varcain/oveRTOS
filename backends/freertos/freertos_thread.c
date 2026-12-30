@@ -17,18 +17,11 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
-#include <stdatomic.h>
 #include <string.h>
 
 #ifdef CONFIG_OVE_TRACE_STREAM
 #include "ove_trace_ring.h"
 #endif
-
-/* Portable Cortex-M memory barrier.  CMSIS exposes `__DMB()` via
- * `cmsis_compiler.h`, but the QEMU MPS2-AN500 FreeRTOS test build
- * doesn't pull CMSIS in, so use the standard C11 atomic_thread_fence
- * (GCC emits `dmb sy` on ARMv7-M) for portability. */
-#define OVE_DMB() atomic_thread_fence(memory_order_seq_cst)
 
 #if configGENERATE_RUN_TIME_STATS == 1
 static uint32_t runtime_percent(configRUN_TIME_COUNTER_TYPE part, configRUN_TIME_COUNTER_TYPE total)
@@ -61,24 +54,12 @@ static void freertos_thread_wrapper(void *param)
 #ifdef CONFIG_OVE_THREAD_STATE_STATS
 	ove_backend_trace_task_exited(s);
 #endif
-	/* Dekker-style join handshake (paired with wait_for_worker_exit()):
-	 *   1. publish exited = 1
-	 *   2. memory barrier so the destroyer's read of `destroyer` (below)
-	 *      can't be reordered before the publish
-	 *   3. read destroyer; if non-null, the destroyer is or will be
-	 *      blocked on its own notification slot — wake it
-	 *
-	 * The barrier on this side, paired with the destroyer's
-	 * publish-then-DMB-then-read of `exited`, guarantees that at least
-	 * one of {worker sees destroyer, destroyer sees exited} is true.
-	 * That is enough to ensure no deadlock: if worker doesn't notify
-	 * (because destroyer hadn't published yet), destroyer's read of
-	 * exited will see 1 and skip the blocking ulTaskNotifyTake. */
-	s->exited = 1u;
-	OVE_DMB();
-	if (s->destroyer != NULL) {
-		xTaskNotifyGive(s->destroyer);
-	}
+	/* Both sides publish before looking for the other. Sequential consistency
+	 * ensures the worker sees the joiner or the joiner sees completion. */
+	__atomic_store_n(&s->exited, 1u, __ATOMIC_SEQ_CST);
+	TaskHandle_t destroyer = __atomic_load_n(&s->destroyer, __ATOMIC_SEQ_CST);
+	if (destroyer != NULL)
+		xTaskNotifyGive(destroyer);
 	vTaskSuspend(NULL);
 }
 
@@ -98,8 +79,8 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 
 	storage->entry = entry;
 	storage->arg = arg;
-	storage->destroyer = NULL;
-	storage->exited = 0u;
+	__atomic_store_n(&storage->destroyer, NULL, __ATOMIC_RELAXED);
+	__atomic_store_n(&storage->exited, 0u, __ATOMIC_RELAXED);
 	storage->stop_requested = 0;
 	storage->generation = ove_thread_next_generation(&g_thread_generation);
 
@@ -122,24 +103,8 @@ int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *storage, const c
 	return OVE_OK;
 }
 
-/* Return true for a dormant task that will never enter its worker.
- * Otherwise wait for the worker to finish its entry().  Dekker-style
- * handshake (worker side in freertos_thread_wrapper):
- *
- *   1. publish destroyer = ourself
- *   2. memory barrier
- *   3. read worker's `exited` flag
- *      - 1 → worker is past its entry().  It MAY have notified us (if
- *            it observed our destroyer publish) — drain any stale
- *            notification and return.
- *      - 0 → worker is still running entry().  By the barrier rule it
- *            will observe our destroyer write and notify us when it
- *            transitions out of entry().  Block on the notification.
- *
- * Replaces the earlier xSemaphoreCreateBinaryStatic / Take-Give pair
- * (~3 µs round trip + a kernel object) with a barrier + a one-word
- * read on the typical (worker-already-done) path. */
-static bool wait_for_worker_exit(ove_thread_t handle)
+/* Delete the task and return true if it never entered its worker. */
+static bool delete_worker(ove_thread_t handle)
 {
 	if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
 		/* Before startup vTaskDelete leaves the selected TCB unchanged.
@@ -156,15 +121,19 @@ static bool wait_for_worker_exit(ove_thread_t handle)
 			__tls[0] = boot_tp;
 #endif
 		}
+		vTaskDelete(handle->task);
 		return true;
 	}
-	handle->destroyer = xTaskGetCurrentTaskHandle();
-	OVE_DMB();
-	if (handle->exited) {
-		(void)ulTaskNotifyTake(pdTRUE, 0);
-	} else {
-		(void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-	}
+
+	__atomic_store_n(&handle->destroyer, xTaskGetCurrentTaskHandle(), __ATOMIC_SEQ_CST);
+	/* Unrelated notifications can wake us. Wait on pending state so even
+	 * a give that wraps the notification value to zero wakes the joiner. */
+	while (!__atomic_load_n(&handle->exited, __ATOMIC_SEQ_CST))
+		(void)xTaskNotifyWait(0, UINT32_MAX, NULL, portMAX_DELAY);
+
+	vTaskDelete(handle->task);
+	/* The worker could still notify between the final check and deletion. */
+	(void)xTaskNotifyWait(0, UINT32_MAX, NULL, 0);
 	return false;
 }
 
@@ -175,8 +144,7 @@ int ove_thread_deinit(ove_thread_t handle)
 	if (ret)
 		return ret;
 
-	wait_for_worker_exit(handle);
-	vTaskDelete(handle->task);
+	delete_worker(handle);
 	return OVE_OK;
 }
 
@@ -240,8 +208,8 @@ int ove_thread_create_with_cleanup(ove_thread_t *handle, const char *name, ove_t
 
 	wrapper->entry = entry;
 	wrapper->arg = arg;
-	wrapper->destroyer = NULL;
-	wrapper->exited = 0u;
+	__atomic_store_n(&wrapper->destroyer, NULL, __ATOMIC_RELAXED);
+	__atomic_store_n(&wrapper->exited, 0u, __ATOMIC_RELAXED);
 	wrapper->stop_requested = 0;
 	wrapper->generation = ove_thread_next_generation(&g_thread_generation);
 
@@ -275,8 +243,7 @@ int ove_thread_destroy(ove_thread_t handle)
 		return ret;
 
 	struct heap_thread *heap = (struct heap_thread *)handle;
-	bool dormant = wait_for_worker_exit(handle);
-	vTaskDelete(handle->task);
+	bool dormant = delete_worker(handle);
 	if (dormant && heap->discard != NULL)
 		heap->discard(handle->arg);
 #if (configSTACK_ALLOCATION_FROM_SEPARATE_HEAP == 1)
