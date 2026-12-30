@@ -365,7 +365,7 @@ static void infer_thread(void *arg)
 /* ── Entry point ───────────────────────────────────────────────────── */
 
 #ifdef CONFIG_OVE_ZERO_HEAP
-OVE_THREAD_DEFINE_STATIC(infer_thread_handle, 8192, infer_thread, NULL, OVE_PRIO_NORMAL, "infer");
+OVE_THREAD_DEFINE(infer_storage, 8192);
 #endif
 
 void ove_main(void)
@@ -443,15 +443,18 @@ void ove_main(void)
 	}
 	OVE_LOG_INF("Audio streaming: 16kHz mono, DMIC input");
 
-#ifndef CONFIG_OVE_ZERO_HEAP
 	ove_thread_t infer_th;
-	if (ove_thread_create(&infer_th, "infer", infer_thread, NULL, OVE_PRIO_NORMAL, 8192) !=
-	    OVE_OK) {
+#ifdef CONFIG_OVE_ZERO_HEAP
+	rc = OVE_THREAD_INIT_DEFINED(infer_th, infer_storage, "infer", infer_thread, NULL,
+				     OVE_PRIO_NORMAL);
+#else
+	rc = ove_thread_create(&infer_th, "infer", infer_thread, NULL, OVE_PRIO_NORMAL, 8192);
+#endif
+	if (rc != OVE_OK) {
 		OVE_LOG_ERR("Failed to spawn infer thread");
 		ove_run();
 		return;
 	}
-#endif
 
 	OVE_LOG_INF("Say \"yes\" or \"no\" near the microphone...");
 
