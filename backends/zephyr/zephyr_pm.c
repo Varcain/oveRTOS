@@ -175,10 +175,14 @@ int ove_hal_pm_setup(void)
 
 void ove_hal_pm_teardown(void)
 {
+	/* The worker can run before k_thread_create publishes pm_idle_tid. */
+	if (k_current_get() == &pm_idle_thread_data)
+		__builtin_trap();
 	if (!atomic_get(&pm_idle_running))
 		return;
 	atomic_set(&pm_idle_running, 0);
-	k_thread_join(pm_idle_tid, K_FOREVER);
+	if (k_thread_join(pm_idle_tid, K_FOREVER) != 0)
+		__builtin_trap();
 	pm_idle_tid = NULL;
 }
 

@@ -14,7 +14,10 @@
 #include "ove/log.h"
 #include "ove_backend_common.h"
 
-#include <pthread.h>
+#include <errno.h>
+#include <nuttx/fs/fs.h>
+#include <nuttx/sched.h>
+#include <nuttx/semaphore.h>
 #include <sched.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -120,42 +123,53 @@ void ove_hal_pm_idle_hook(void)
  * yield without burning CPU; sched_yield() lets a higher-priority task
  * run if any is ready, otherwise NuttX's idle task takes over.
  */
-static pthread_t pm_thread;
+/* Teardown can run in a different task group, where pthread_join cannot
+ * reap a pthread created by setup. Give the poller its own task instead. */
+static pid_t pm_pid;
 static atomic_int pm_thread_running;
+static sem_t pm_ready = SEM_INITIALIZER(0);
 
-static void *pm_idle_thread(void *arg)
+static int pm_idle_task(int argc, char *argv[])
 {
-	(void)arg;
+	(void)argc;
+	(void)argv;
+
+	/* Drop inherited references before setup returns. As in fdlist_free,
+	 * use bare slot indices, including with FDCHECK. Keep standard I/O. */
+	struct fdlist *files = nxsched_get_fdlist();
+	int count = fdlist_count(files);
+	for (int fd = STDERR_FILENO + 1; fd < count; ++fd)
+		(void)fdlist_close(files, fd);
+
+	/* Acknowledge at the creator's priority before dropping to idle. */
+	struct sched_param idle = {.sched_priority = sched_get_priority_min(SCHED_RR)};
+	if (nxsem_post(&pm_ready) != 0 || sched_setparam(0, &idle) != 0)
+		__builtin_trap();
+
 	while (atomic_load_explicit(&pm_thread_running, memory_order_acquire)) {
 		ove_pm_idle_process();
 		sched_yield();
 	}
-	return NULL;
+	return 0;
 }
 
 int ove_hal_pm_setup(void)
 {
-	pthread_attr_t attr;
-	struct sched_param sp;
-	int rc;
-
 	if (atomic_load_explicit(&pm_thread_running, memory_order_acquire))
 		return OVE_OK;
 
-	pthread_attr_init(&attr);
-	pthread_attr_setstacksize(&attr, 4096);
-	sp.sched_priority = sched_get_priority_min(SCHED_RR);
-	pthread_attr_setschedpolicy(&attr, SCHED_RR);
-	pthread_attr_setschedparam(&attr, &sp);
-
+	struct sched_param creator;
+	if (sched_getparam(0, &creator) != 0)
+		return OVE_ERR_IO;
 	atomic_store_explicit(&pm_thread_running, 1, memory_order_release);
-	rc = pthread_create(&pm_thread, &attr, pm_idle_thread, NULL);
-	pthread_attr_destroy(&attr);
-	if (rc != 0) {
+	pm_pid = task_create("ove_pm_idle", creator.sched_priority, 4096, pm_idle_task, NULL);
+	if (pm_pid < 0) {
 		atomic_store_explicit(&pm_thread_running, 0, memory_order_release);
-		OVE_LOG_ERR("pm: failed to spawn idle thread (errno=%d)", rc);
+		OVE_LOG_ERR("pm: failed to spawn idle task (errno=%d)", errno);
 		return OVE_ERR_NO_MEMORY;
 	}
+	if (nxsem_wait_uninterruptible(&pm_ready) != 0)
+		__builtin_trap();
 	return OVE_OK;
 }
 
@@ -163,8 +177,25 @@ void ove_hal_pm_teardown(void)
 {
 	if (!atomic_load_explicit(&pm_thread_running, memory_order_acquire))
 		return;
+	/* A self-stop is unsafe even before task_create publishes the PID. */
+	if (pm_pid <= 0 || gettid() == pm_pid)
+		__builtin_trap();
 	atomic_store_explicit(&pm_thread_running, 0, memory_order_release);
-	pthread_join(pm_thread, NULL);
+
+	/* Wait for the task to leave the scheduler before the caller destroys
+	 * the PM mutex. Sleep so the low-priority poller can finish. */
+	struct sched_param param;
+	int saved_errno = errno;
+	int status;
+	while ((status = sched_getparam(pm_pid, &param)) == 0) {
+		int ret = usleep(1000);
+		if (ret != 0 && ret != EINTR && !(ret == -1 && errno == EINTR))
+			__builtin_trap();
+	}
+	if (status != -1 || errno != ESRCH)
+		__builtin_trap();
+	errno = saved_errno;
+	pm_pid = 0;
 }
 
 #endif /* CONFIG_OVE_PM */
