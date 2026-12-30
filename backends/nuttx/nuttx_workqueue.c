@@ -10,6 +10,7 @@
 #include "ove/irq.h"
 #include "ove_stack_validate.h"
 #include "ove_work_owner.h"
+#include "ove_work_pending.h"
 #include "ove/storage.h"
 #include "ove_nuttx_priority.h"
 #include <nuttx/irq.h>
@@ -27,7 +28,6 @@ enum {
 	WORK_IDLE,
 	WORK_QUEUED,
 	WORK_RUNNING,
-	WORK_CANCELLED,
 };
 
 static void work_complete(struct ove_work *work)
@@ -42,70 +42,69 @@ static void work_complete(struct ove_work *work)
 	sched_unlock();
 }
 
+/* Under IRQ exclusion, extend unsigned tick deltas across native wrap.
+ * While work is pending, sample at least once per full clock cycle. */
+static uint64_t work_now(struct ove_workqueue *nwq)
+{
+	clock_t now = clock_systime_ticks();
+	if (nwq->count == 0)
+		nwq->elapsed = 0;
+	else
+		nwq->elapsed += now - nwq->last_tick;
+	nwq->last_tick = now;
+	return nwq->elapsed;
+}
+
+/* Called under IRQ exclusion after publishing the change. A single token
+ * suffices even when several changes precede the next scan. */
+static void wake_worker(struct ove_workqueue *nwq)
+{
+	int value;
+	if (nxsem_get_value(&nwq->wake, &value) != 0 || (value <= 0 && nxsem_post(&nwq->wake) != 0))
+		__builtin_trap();
+}
+
 static int wq_task_fn(int argc, char *argv[])
 {
 	struct ove_workqueue *nwq;
-	struct ove_work *work;
-	irqstate_t flags;
 
 	(void)argc;
 	nwq = (struct ove_workqueue *)strtoul(argv[1], NULL, 0);
 
 	while (1) {
-		int ret = nxsem_wait(&nwq->not_empty);
-		if (ret == -EINTR) {
-			continue;
-		}
-		if (ret < 0 || !nwq->running) {
+		irqstate_t flags = enter_critical_section();
+		if (!nwq->running) {
+			leave_critical_section(flags);
 			break;
 		}
 
-		flags = enter_critical_section();
-		if (nwq->count == 0) {
+		uint64_t next;
+		uint64_t now = work_now(nwq);
+		ove_work_t work = ove_work_take_ready(nwq, now, &next);
+		if (work) {
+			__atomic_store_n(&work->state, WORK_RUNNING, __ATOMIC_RELEASE);
 			leave_critical_section(flags);
+			work->handler(work);
+			work_complete(work);
 			continue;
 		}
-		work = nwq->ring[nwq->tail];
-		nwq->tail = (nwq->tail + 1) % OVE_WQ_QUEUE_DEPTH;
-		nwq->count--;
-		nwq->active_work = work;
 		leave_critical_section(flags);
-		nxsem_post(&nwq->not_full);
 
-		if (work == NULL) {
-			break; /* poison pill */
+		/* Keep only the deadline across a wait. Every wake, including an
+		 * interruption, rescans the queue. wd_start rejects long waits. */
+		int ret;
+		if (next) {
+			uint64_t ticks = next - now;
+			if (ticks >= WDOG_MAX_DELAY)
+				ticks = WDOG_MAX_DELAY - 1;
+			if (ticks > UINT32_MAX)
+				ticks = UINT32_MAX;
+			ret = nxsem_tickwait(&nwq->wake, (uint32_t)ticks);
+		} else {
+			ret = nxsem_wait(&nwq->wake);
 		}
-
-		flags = enter_critical_section();
-		int delay = work->delay_ms > 0 && nwq->running &&
-			    __atomic_load_n(&work->state, __ATOMIC_ACQUIRE) == WORK_QUEUED;
-		nwq->active_delaying = delay;
-		leave_critical_section(flags);
-		if (delay) {
-			/* Sleep via tick wait on never-posted semaphore;
-			 * interruptible by destroy posting delay_sem */
-			nxsem_tickwait(&nwq->delay_sem, MSEC2TICK(work->delay_ms));
-		}
-		flags = enter_critical_section();
-		nwq->active_delaying = 0;
-		/* A cancel may have posted after the timeout expired but before
-		 * this critical section. Do not let that stale wake shorten the next
-		 * delayed item handled by this single worker. */
-		(void)nxsem_trywait(&nwq->delay_sem);
-		leave_critical_section(flags);
-		work->delay_ms = 0;
-
-		int expected = WORK_QUEUED;
-		if (nwq->running &&
-		    __atomic_compare_exchange_n(&work->state, &expected, WORK_RUNNING, 0,
-						__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-			work->handler(work);
-		}
-
-		flags = enter_critical_section();
-		nwq->active_work = NULL;
-		leave_critical_section(flags);
-		work_complete(work);
+		if (ret != 0 && ret != -EINTR && ret != -ETIMEDOUT)
+			__builtin_trap();
 	}
 
 	if (nxsem_post(&nwq->stopped_sem) != 0)
@@ -132,23 +131,13 @@ static int wq_start(struct ove_workqueue *nwq, const char *name, ove_prio_t prio
 	char addr_str[20];
 	int pid;
 
-	nxsem_init(&nwq->not_full, 0, OVE_WQ_QUEUE_DEPTH);
-	nxsem_init(&nwq->not_empty, 0, 0);
-#ifdef CONFIG_PRIORITY_INHERITANCE
-	/* Counting semaphores an interrupt takes or gives must not track holders
-	 * (nxsem_init already leaves them so; this keeps it if that changes),
-	 * or an interrupt's try-wait would record the task it preempted. */
-	nxsem_set_protocol(&nwq->not_full, SEM_PRIO_NONE);
-	nxsem_set_protocol(&nwq->not_empty, SEM_PRIO_NONE);
-#endif
-	nxsem_init(&nwq->delay_sem, 0, 0);
-	nxsem_init(&nwq->stopped_sem, 0, 0);
+	if (nxsem_init(&nwq->wake, 0, 0) != 0)
+		return OVE_ERR_NO_MEMORY;
+	if (nxsem_init(&nwq->stopped_sem, 0, 0) != 0) {
+		nxsem_destroy(&nwq->wake);
+		return OVE_ERR_NO_MEMORY;
+	}
 	nwq->running = 1;
-	nwq->head = 0;
-	nwq->tail = 0;
-	nwq->count = 0;
-	nwq->active_work = NULL;
-	nwq->active_delaying = 0;
 
 	if (stack_size == 0) {
 		stack_size = 2048;
@@ -162,9 +151,7 @@ static int wq_start(struct ove_workqueue *nwq, const char *name, ove_prio_t prio
 					     (int)stack_size, wq_task_fn, argv_args);
 	}
 	if (pid < 0) {
-		nxsem_destroy(&nwq->not_full);
-		nxsem_destroy(&nwq->not_empty);
-		nxsem_destroy(&nwq->delay_sem);
+		nxsem_destroy(&nwq->wake);
 		nxsem_destroy(&nwq->stopped_sem);
 		return OVE_ERR_NO_MEMORY;
 	}
@@ -175,9 +162,11 @@ static int wq_start(struct ove_workqueue *nwq, const char *name, ove_prio_t prio
 
 static void wq_stop(struct ove_workqueue *nwq)
 {
+	irqstate_t flags = enter_critical_section();
 	nwq->running = 0;
-	if (nxsem_post(&nwq->delay_sem) != 0 || nxsem_post(&nwq->not_empty) != 0 ||
-	    nxsem_wait_uninterruptible(&nwq->stopped_sem) != 0)
+	wake_worker(nwq);
+	leave_critical_section(flags);
+	if (nxsem_wait_uninterruptible(&nwq->stopped_sem) != 0)
 		__builtin_trap();
 
 	/* The worker posts before returning. On single-core NuttX (required
@@ -195,15 +184,7 @@ static void wq_stop(struct ove_workqueue *nwq)
 		__builtin_trap();
 	errno = saved_errno;
 
-	/* Publish completion for entries the stopped worker never dequeued. */
-	while (nwq->count > 0) {
-		struct ove_work *work = nwq->ring[nwq->tail];
-		nwq->tail = (nwq->tail + 1) % OVE_WQ_QUEUE_DEPTH;
-		nwq->count--;
-		work_complete(work);
-	}
-	if (nxsem_destroy(&nwq->not_full) != 0 || nxsem_destroy(&nwq->not_empty) != 0 ||
-	    nxsem_destroy(&nwq->delay_sem) != 0 || nxsem_destroy(&nwq->stopped_sem) != 0)
+	if (nxsem_destroy(&nwq->wake) != 0 || nxsem_destroy(&nwq->stopped_sem) != 0)
 		__builtin_trap();
 }
 
@@ -250,7 +231,7 @@ int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *storage, ove_work
 	}
 
 	storage->handler = handler;
-	storage->delay_ms = 0;
+	storage->deadline = 0;
 	storage->state = WORK_IDLE;
 	if (nxsem_init(&storage->completion_sem, 0, 0) != 0)
 		return OVE_ERR_NO_MEMORY;
@@ -279,39 +260,28 @@ int ove_work_deinit_checked(ove_work_t work)
 static int submit_with_delay(ove_work_t work, uint32_t delay_ms)
 {
 	struct ove_workqueue *nwq = ove_work_owner(work);
-	struct ove_work *nw = work;
-	irqstate_t flags;
 	if (!nwq)
 		return OVE_ERR_INVALID_PARAM;
-	if (!nwq->running)
-		return OVE_ERR_BUSY;
 
-	int expected = WORK_IDLE;
-	if (!__atomic_compare_exchange_n(&nw->state, &expected, WORK_QUEUED, 0, __ATOMIC_ACQ_REL,
-					 __ATOMIC_ACQUIRE))
-		return OVE_ERR_BUSY; /* not ours: leave its delay alone */
-	nw->delay_ms = delay_ms;
+	/* Allow for the partial first tick of a positive delay. */
+	uint64_t ticks = 0;
+	if (delay_ms)
+		ticks = ((uint64_t)delay_ms * 1000 + USEC_PER_TICK - 1) / USEC_PER_TICK + 1;
 
-	int ret = nxsem_wait_uninterruptible(&nwq->not_full);
-	if (ret < 0) {
-		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_TIMEOUT;
+	irqstate_t flags = enter_critical_section();
+	int ret = OVE_OK;
+	if (!nwq->running || __atomic_load_n(&work->state, __ATOMIC_ACQUIRE) != WORK_IDLE) {
+		ret = OVE_ERR_BUSY;
+	} else if (nwq->count == OVE_WQ_QUEUE_DEPTH) {
+		ret = OVE_ERR_QUEUE_FULL;
+	} else {
+		work->deadline = work_now(nwq) + ticks;
+		nwq->queue[nwq->count++] = work;
+		__atomic_store_n(&work->state, WORK_QUEUED, __ATOMIC_RELEASE);
+		wake_worker(nwq);
 	}
-
-	flags = enter_critical_section();
-	if (!nwq->running) {
-		leave_critical_section(flags);
-		nxsem_post(&nwq->not_full);
-		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_BUSY;
-	}
-	nwq->ring[nwq->head] = nw;
-	nwq->head = (nwq->head + 1) % OVE_WQ_QUEUE_DEPTH;
-	nwq->count++;
 	leave_critical_section(flags);
-
-	nxsem_post(&nwq->not_empty);
-	return OVE_OK;
+	return ret;
 }
 
 int ove_work_schedule(ove_work_t work)
@@ -319,42 +289,9 @@ int ove_work_schedule(ove_work_t work)
 	return submit_with_delay(work, 0);
 }
 
-/* The thread path above without its one wait: a free slot is taken with a
- * try-wait, and the ring is guarded by a critical section, which an
- * interrupt can enter, not a mutex. */
 int ove_work_schedule_from_isr(ove_work_t work)
 {
-	struct ove_workqueue *nwq = ove_work_owner(work);
-	struct ove_work *nw = work;
-	if (!nwq)
-		return OVE_ERR_INVALID_PARAM;
-	if (!nwq->running)
-		return OVE_ERR_BUSY;
-	int expected = WORK_IDLE;
-	if (!__atomic_compare_exchange_n(&nw->state, &expected, WORK_QUEUED, 0, __ATOMIC_ACQ_REL,
-					 __ATOMIC_ACQUIRE))
-		return OVE_ERR_BUSY;
-	nw->delay_ms = 0;
-
-	if (nxsem_trywait(&nwq->not_full) < 0) {
-		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_QUEUE_FULL;
-	}
-
-	irqstate_t flags = enter_critical_section();
-	if (!nwq->running) {
-		leave_critical_section(flags);
-		nxsem_post(&nwq->not_full);
-		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
-		return OVE_ERR_BUSY;
-	}
-	nwq->ring[nwq->head] = nw;
-	nwq->head = (nwq->head + 1) % OVE_WQ_QUEUE_DEPTH;
-	nwq->count++;
-	leave_critical_section(flags);
-
-	nxsem_post(&nwq->not_empty);
-	return OVE_OK;
+	return submit_with_delay(work, 0);
 }
 
 int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms)
@@ -372,27 +309,28 @@ int ove_work_cancel(ove_work_t work)
 	if (!(ove_sync_context() & OVE_SYNC_CONTEXT_BLOCKING))
 		return OVE_ERR_BUSY;
 
-	/* Exclude the worker through the wake so a timeout cannot leave
-	 * a stale delay token for the next submission. */
-	sched_lock();
+	irqstate_t flags = enter_critical_section();
 	int state = __atomic_load_n(&nw->state, __ATOMIC_ACQUIRE);
 	if (state != WORK_IDLE && nxsched_self()->pid == nwq->worker_pid) {
-		sched_unlock();
+		leave_critical_section(flags);
 		return OVE_ERR_BUSY;
 	}
 	if (state == WORK_QUEUED) {
-		__atomic_store_n(&nw->state, WORK_CANCELLED, __ATOMIC_RELEASE);
-		if (nwq->active_work == nw && nwq->active_delaying &&
-		    nxsem_post(&nwq->delay_sem) != 0)
+		unsigned i = 0;
+		while (i < nwq->count && nwq->queue[i] != nw)
+			i++;
+		if (i == nwq->count)
 			__builtin_trap();
+		ove_work_remove_at(nwq, i);
+		__atomic_store_n(&nw->state, WORK_IDLE, __ATOMIC_RELEASE);
+		wake_worker(nwq);
 	}
-	sched_unlock();
-	wait_for_completion(nw);
+	leave_critical_section(flags);
+	if (state == WORK_RUNNING)
+		wait_for_completion(nw);
 	return state == WORK_QUEUED ? OVE_OK : OVE_ERR_INVAL;
 }
 
-/* WORK_QUEUED covers both queued and delayed items: the worker sleeps a
- * delay out before it starts the handler. */
 bool ove_work_is_pending(ove_work_t work)
 {
 	struct ove_work *nw = work;

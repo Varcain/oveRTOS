@@ -141,9 +141,9 @@ typedef struct ove_eventgroup ove_eventgroup_storage_t;
 #define OVE_WQ_QUEUE_DEPTH 16
 
 struct ove_work {
+	uint64_t deadline;
 	void (*handler)(struct ove_work *);
-	uint32_t delay_ms;
-	/* 0 idle, 1 queued/delayed, 2 running, 3 cancellation requested. */
+	/* 0 idle, 1 queued/delayed, 2 running. */
 	int state;
 	sem_t completion_sem;
 	int completion_sem_inited;
@@ -152,15 +152,11 @@ struct ove_work {
 
 struct ove_workqueue {
 	pid_t worker_pid;
-	struct ove_work *ring[OVE_WQ_QUEUE_DEPTH];
-	unsigned int head;
-	unsigned int tail;
+	struct ove_work *queue[OVE_WQ_QUEUE_DEPTH];
 	unsigned int count;
-	struct ove_work *active_work;
-	int active_delaying;
-	sem_t not_full;
-	sem_t not_empty;
-	sem_t delay_sem;
+	clock_t last_tick;
+	uint64_t elapsed;
+	sem_t wake;
 	sem_t stopped_sem;
 	volatile int running;
 	size_t bound_items;

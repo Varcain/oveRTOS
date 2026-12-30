@@ -598,7 +598,7 @@ static void test_wq_submit_from_isr(void **state)
 	ove_test_workqueue_destroy(wq);
 }
 
-#ifdef CONFIG_OVE_RTOS_POSIX
+#if defined(CONFIG_OVE_RTOS_POSIX) || defined(CONFIG_OVE_RTOS_NUTTX)
 static void test_wq_earlier_deadlines(void **state)
 {
 	(void)state;
@@ -902,7 +902,7 @@ int test_workqueue_run(void)
 		cmocka_unit_test_setup(test_wq_work_is_pending, wq_setup),
 		cmocka_unit_test_setup(test_wq_busy_resubmit_keeps_delay, wq_setup),
 		cmocka_unit_test_setup(test_wq_submit_from_isr, wq_setup),
-#ifdef CONFIG_OVE_RTOS_POSIX
+#if defined(CONFIG_OVE_RTOS_POSIX) || defined(CONFIG_OVE_RTOS_NUTTX)
 		cmocka_unit_test_setup(test_wq_earlier_deadlines, wq_setup),
 		cmocka_unit_test_setup(test_wq_delays_reserve_slots, wq_setup),
 #endif
