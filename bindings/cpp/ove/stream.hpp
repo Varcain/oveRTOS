@@ -48,6 +48,10 @@ namespace ove
  * capacity and a watermark `trigger` level.  Receivers block until at least
  * `trigger` bytes are available; senders block if the buffer is full.
  *
+ * A native `ove_stream_set_notify` hook runs outside the stream lock after
+ * each deposited chunk, even below the trigger. One task send can invoke
+ * it repeatedly. An ISR send invokes it once if any bytes fit.
+ *
  * In zero-heap mode the buffer is stored inline in the wrapper. Serialize
  * initialization, moves and destruction with all access, including interrupts.
  * Without a handle, transfers and reset report Error::BadHandle or false

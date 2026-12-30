@@ -12,6 +12,10 @@
 //! receiver wakes only after at least `trigger` bytes are available.
 //! Deadline waits also return `time.ClockError`. Available when `CONFIG_OVE_STREAM` is enabled.
 //!
+//! A native `ove_stream_set_notify` hook runs outside the stream lock after
+//! each deposited chunk, even below the trigger. One task send can invoke
+//! it repeatedly. An ISR send invokes it once if any bytes fit.
+//!
 //! On NuttX, positive finite waits round up to ticks and saturate at
 //! min(WDOG_MAX_DELAY - 2, INT32_MAX - 1) ticks: 1,073,741,821 with
 //! 32-bit clocks or 2,147,483,646 with 64-bit clocks. Timeout and stream

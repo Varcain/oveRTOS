@@ -76,16 +76,16 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 	const uint8_t *src = data;
 	size_t sent = 0;
 
-	pthread_mutex_lock(&s->lock);
-
 	struct timespec ts;
 	if (timeout_ns != OVE_WAIT_FOREVER && timeout_ns > 0) {
 		ns_to_abstime(timeout_ns, &ts);
 	}
 
 	while (sent < len) {
+		pthread_mutex_lock(&s->lock);
 		while (s->ring.count >= s->ring.size) {
 			if (timeout_ns == 0) {
+				pthread_mutex_unlock(&s->lock);
 				goto done;
 			}
 			int ret;
@@ -95,6 +95,7 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 				ret = pthread_cond_timedwait(&s->space_avail, &s->lock, &ts);
 			}
 			if (ret == ETIMEDOUT) {
+				pthread_mutex_unlock(&s->lock);
 				goto done;
 			}
 		}
@@ -102,17 +103,17 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		if (s->ring.count >= s->trigger) {
 			pthread_cond_broadcast(&s->data_avail);
 		}
+		ove_notify_cb notify_cb = s->notify_cb;
+		void *notify_ud = s->notify_ud;
+		pthread_mutex_unlock(&s->lock);
+		if (notify_cb) {
+			notify_cb(notify_ud);
+		}
+		/* The ISR wrapper gets one deposit even if the callback drains it. */
+		if (timeout_ns == 0)
+			break;
 	}
-done:;
-	/* Snapshot the notify hook under the lock so we can fire it after
-	 * unlocking — callbacks (e.g. Rust AtomicWaker::wake) must not run
-	 * with the stream mutex held in case the wake path re-enters. */
-	ove_notify_cb notify_cb = (sent > 0) ? s->notify_cb : NULL;
-	void *notify_ud = s->notify_ud;
-	pthread_mutex_unlock(&s->lock);
-	if (notify_cb) {
-		notify_cb(notify_ud);
-	}
+done:
 	if (bytes_sent) {
 		*bytes_sent = sent;
 	}

@@ -321,8 +321,10 @@ impl<const N: usize> Stream<N> {
         unsafe { bindings::ove_stream_space_available(self.handle) }
     }
 
-    /// Register a notify callback fired after every successful send.
-    /// Wraps the C-level `ove_stream_set_notify`.
+    /// Register a callback that runs outside the stream lock after each
+    /// deposited chunk, even below the trigger. One task send may call it
+    /// several times. An ISR send calls it once if any bytes fit. Neither
+    /// send calls it when no bytes move.
     ///
     /// # Safety
     /// Serialize registrations, replacements and removals with each other.

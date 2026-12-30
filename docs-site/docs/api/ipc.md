@@ -301,6 +301,7 @@ graph LR
 | `ove_stream_receive` | `int (ove_stream_t stream, void *buf, size_t len, uint64_t timeout_ns, size_t *bytes_received)` | Receive bytes; blocks up to `timeout_ns` until `trigger` bytes are available, then takes up to `len`. |
 | `ove_stream_send_from_isr` | `int (ove_stream_t stream, const void *data, size_t len, size_t *bytes_sent)` | ISR-safe non-blocking send. |
 | `ove_stream_receive_from_isr` | `int (ove_stream_t stream, void *buf, size_t len, size_t *bytes_received)` | ISR-safe non-blocking receive; takes what is there, even below `trigger`. |
+| `ove_stream_set_notify` | `int (ove_stream_t stream, ove_notify_cb cb, void *user_data)` | Register a callback for each deposited chunk. Pass NULL for `cb` to clear it. |
 | `ove_stream_reset` | `int (ove_stream_t stream)` | Discard all buffered bytes; wakes a sender blocked on a full stream. |
 | `ove_stream_bytes_available` | `size_t (ove_stream_t stream)` | Bytes currently readable. Thread context only on FreeRTOS. |
 | `ove_stream_space_available` | `size_t (ove_stream_t stream)` | Bytes that could be sent now without blocking (a snapshot). Thread context only on FreeRTOS. |
@@ -316,6 +317,16 @@ The same rules hold on every engine:
   space or for the trigger level; `data` / `buf` may then be NULL.
 - A NULL stream, or a NULL `data` / `buf` with a non-zero `len`, returns
   `OVE_ERR_INVALID_PARAM`.
+
+The sender captures the current callback and its data together on each
+deposit, then calls it outside the stream lock, even below the trigger.
+A task sending more than the available space can notify several times so
+a reader can free space before the send returns. An ISR send notifies once
+if any bytes fit. Neither send notifies when no bytes move.
+
+Register from task context. Keep the callback nonblocking and ISR-safe.
+Replacement or removal can return while an earlier sender still holds the
+old callback and data. Keep both alive until those calls finish.
 
 ### Example: Serial Data Buffering
 

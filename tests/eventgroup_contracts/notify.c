@@ -132,11 +132,6 @@ static void replace_stream(void)
 {
 	assert(ove_stream_set_notify(&stream, replacement, &replacements) == OVE_OK);
 }
-/* Task sends release the ring before the final notification snapshot. */
-static void after_write(void)
-{
-	on_unlock = replace_stream;
-}
 static void group_published(void)
 {
 	assert(group.notify_cb == original && group.notify_ud == &calls);
@@ -166,7 +161,7 @@ static void check_stream(bool isr)
 	on_unlock = stream_published;
 	assert(ove_stream_set_notify(&stream, original, &calls) == OVE_OK);
 	assert(!on_unlock);
-	on_unlock = isr ? replace_stream : after_write;
+	on_unlock = replace_stream;
 	if (isr)
 		assert(ove_stream_send_from_isr(&stream, "a", 1, NULL) == OVE_OK);
 	else

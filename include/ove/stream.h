@@ -294,18 +294,21 @@ size_t ove_stream_bytes_available(ove_stream_t stream);
 size_t ove_stream_space_available(ove_stream_t stream);
 
 /**
- * @brief Register a notify callback fired after every successful send.
+ * @brief Register a callback for each chunk deposited in the stream.
  *
- * The callback is invoked at the tail of @ref ove_stream_send and
- * @ref ove_stream_send_from_isr — once data has actually been deposited.
+ * The sender captures the callback and data together on each deposit
+ * and calls it after releasing the stream lock, even below the trigger.
+ * A single @ref ove_stream_send may invoke it several times, allowing a
+ * reader to free space before the sender waits. @ref ove_stream_send_from_isr
+ * invokes it once if any bytes fit. Neither call notifies on zero progress.
+ *
  * Only one callback slot per stream; a later call replaces an earlier
  * registration. Pass @c cb=NULL to clear.
  *
  * Register from task context. Registration requires privileged mode on the
- * FreeRTOS MPU port and supervisor mode on Zephyr. Concurrent sends capture
- * the callback and data as a pair. A saved pair can run after
- * replacement or removal returns. Keep callback code and data alive until
- * all such calls finish.
+ * FreeRTOS MPU port and supervisor mode on Zephyr. A saved pair can run
+ * after replacement or removal returns. Keep callback code and data alive
+ * until all such calls finish.
  *
  * Designed for higher-level async runtimes that need a wake hook:
  * the Rust binding registers a callback that calls
@@ -316,7 +319,7 @@ size_t ove_stream_space_available(ove_stream_t stream);
  * non-blocking — typically a single store + waker poke.
  *
  * @param[in] stream     Stream handle.
- * @param[in] cb         Callback to invoke after successful sends, or
+ * @param[in] cb         Callback to invoke after each deposit, or
  *                       @c NULL to clear.
  * @param[in] user_data  Opaque pointer forwarded to @p cb.
  * @return OVE_OK on success, negative error code on failure.

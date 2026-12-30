@@ -74,6 +74,8 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 
 	while (written < len) {
 		bool wrote = false;
+		ove_notify_cb notify = NULL;
+		void *user_data = NULL;
 		bool have_trigger = false;
 		bool forward = false;
 
@@ -82,6 +84,8 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 			written += ove_ring_write(&stream->ring, src + written, len - written);
 			have_trigger = stream->ring.count >= stream->trigger;
 			forward = waited && stream->ring.count < stream->ring.size;
+			notify = stream->notify_cb;
+			user_data = stream->notify_ud;
 			wrote = true;
 		}
 		taskEXIT_CRITICAL();
@@ -93,6 +97,9 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 			if (forward) {
 				(void)xSemaphoreGive(stream->space_sem);
 			}
+			if (notify != NULL) {
+				notify(user_data);
+			}
 			continue;
 		}
 		if (xTaskCheckForTimeOut(&deadline, &ticks) != pdFALSE) {
@@ -102,14 +109,6 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		(void)xSemaphoreTake(stream->space_sem, ticks);
 	}
 
-	if (written > 0) {
-		taskENTER_CRITICAL();
-		ove_notify_cb notify = stream->notify_cb;
-		void *user_data = stream->notify_ud;
-		taskEXIT_CRITICAL();
-		if (notify != NULL)
-			notify(user_data);
-	}
 	if (bytes_sent != NULL) {
 		*bytes_sent = written;
 	}

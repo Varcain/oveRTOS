@@ -770,6 +770,85 @@ static void isr_receive(void *arg)
 	c->rc_recv = ove_stream_receive_from_isr(c->s, c->buf, c->buf_len, &c->received);
 }
 
+static void count_stream_notify(void *arg)
+{
+	int *calls = arg;
+	__atomic_fetch_add(calls, 1, __ATOMIC_RELEASE);
+}
+
+static void send_five(void *arg)
+{
+	struct isr_stream_call *c = arg;
+	c->rc_send = ove_stream_send(c->s, c->data, c->len, OVE_MS(500), &c->sent);
+}
+
+/* A reader driven only by notifications must be able to free space before
+ * send returns. The last byte is below the trigger, so drain it in an ISR. */
+static void test_stream_notify_each_chunk(void **state)
+{
+	(void)state;
+	ove_stream_t s = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_stream_create(&s, &s_strm_storage_tiny, s_strm_buf_tiny, 4, 4));
+	int calls = 0;
+	int hook = ove_stream_set_notify(s, count_stream_notify, &calls);
+	static const uint8_t tx[] = {1, 2, 3, 4, 5};
+	struct isr_stream_call sender = {.s = s, .data = tx, .len = sizeof(tx)};
+	ove_thread_t th = NULL;
+	int started = ove_test_thread_run(&th, &s_th_storage, "send5", send_five, &sender,
+					  s_th_stack, 4096);
+	uint8_t rx[5] = {0};
+	size_t first = 0;
+	int rc = -1;
+	if (started == OVE_OK && wait_for_flag(&calls, 1, 750))
+		rc = ove_stream_receive(s, rx, 4, 0, &first);
+	int joined = started == OVE_OK ? ove_test_thread_destroy(th) : started;
+	struct isr_stream_call tail = {.s = s, .buf = rx + 4, .buf_len = 1, .rc_recv = -1};
+	int total = __atomic_load_n(&calls, __ATOMIC_ACQUIRE);
+	if (total == 2)
+		ove_test_run_in_isr(isr_receive, &tail);
+	ove_test_stream_destroy(s);
+
+	OVE_TEST_ASSERT_OK(hook);
+	OVE_TEST_ASSERT_OK(started);
+	OVE_TEST_ASSERT_OK(joined);
+	OVE_TEST_ASSERT_OK(sender.rc_send);
+	assert_int_equal(sender.sent, 5);
+	assert_int_equal(total, 2);
+	OVE_TEST_ASSERT_OK(rc);
+	assert_int_equal(first, 4);
+	OVE_TEST_ASSERT_OK(tail.rc_recv);
+	assert_int_equal(tail.received, 1);
+	assert_memory_equal(rx, tx, sizeof(tx));
+}
+
+static void test_stream_notify_only_on_progress(void **state)
+{
+	(void)state;
+	ove_stream_t s = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_stream_create(&s, &s_strm_storage_tiny, s_strm_buf_tiny, 4, 4));
+	int calls = 0;
+	int hook = ove_stream_set_notify(s, count_stream_notify, &calls);
+	static const uint8_t tx[] = {1, 2, 3, 4, 5};
+	struct isr_stream_call fill = {.s = s, .data = tx, .len = sizeof(tx)};
+	ove_test_run_in_isr(isr_send, &fill);
+	int first = __atomic_load_n(&calls, __ATOMIC_ACQUIRE);
+	struct isr_stream_call full = {.s = s, .data = tx, .len = 1, .sent = 99};
+	ove_test_run_in_isr(isr_send, &full);
+	size_t sent = 99;
+	int rc = ove_stream_send(s, tx, 1, 0, &sent);
+	ove_test_stream_destroy(s);
+
+	OVE_TEST_ASSERT_OK(hook);
+	OVE_TEST_ASSERT_OK(fill.rc_send);
+	assert_int_equal(fill.sent, 4);
+	assert_int_equal(first, 1);
+	OVE_TEST_ASSERT_OK(full.rc_send);
+	assert_int_equal(full.sent, 0);
+	OVE_TEST_ASSERT_OK(rc);
+	assert_int_equal(sent, 0);
+	assert_int_equal(__atomic_load_n(&calls, __ATOMIC_ACQUIRE), 1);
+}
+
 /* An interrupt receive takes what is there, below the trigger level too:
  * the host test backend applied the trigger and returned nothing. */
 static void test_stream_receive_from_isr_ignores_trigger(void **state)
@@ -1021,6 +1100,8 @@ int test_stream_run(void)
 		cmocka_unit_test(test_stream_zero_len_never_waits),
 		cmocka_unit_test(test_stream_zero_len_from_isr),
 		cmocka_unit_test(test_stream_receive_from_isr_ignores_trigger),
+		cmocka_unit_test(test_stream_notify_each_chunk),
+		cmocka_unit_test(test_stream_notify_only_on_progress),
 		cmocka_unit_test(test_stream_reset_wakes_sender),
 		cmocka_unit_test(test_stream_send_wakes_readers),
 		cmocka_unit_test(test_stream_isr_send_wakes_readers),

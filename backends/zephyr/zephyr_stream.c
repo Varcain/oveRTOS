@@ -94,12 +94,17 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 			written += ove_ring_write(&stream->ring, src + written, len - written);
 			bool have_trigger = stream->ring.count >= stream->trigger;
 			bool forward = waited && stream->ring.count < stream->ring.size;
+			ove_notify_cb notify = stream->notify_cb;
+			void *user_data = stream->notify_ud;
 			k_spin_unlock(&stream->lock, key);
 			if (have_trigger) {
 				k_sem_give(&stream->data_sem);
 			}
 			if (forward) {
 				k_sem_give(&stream->space_sem);
+			}
+			if (notify != NULL) {
+				notify(user_data);
 			}
 			continue;
 		}
@@ -112,14 +117,6 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		(void)k_sem_take(&stream->space_sem, sys_timepoint_timeout(end));
 	}
 
-	if (written > 0) {
-		k_spinlock_key_t key = k_spin_lock(&stream->lock);
-		ove_notify_cb notify = stream->notify_cb;
-		void *user_data = stream->notify_ud;
-		k_spin_unlock(&stream->lock, key);
-		if (notify != NULL)
-			notify(user_data);
-	}
 	if (bytes_sent != NULL) {
 		*bytes_sent = written;
 	}

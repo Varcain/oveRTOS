@@ -113,6 +113,8 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 
 	while (written < len) {
 		bool wrote = false;
+		ove_notify_cb notify = NULL;
+		void *user_data = NULL;
 		bool post = false;
 		bool forward = false;
 
@@ -122,6 +124,8 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 			post = ns->ring.count >= ns->trigger && hint_wanted(&ns->data_sem);
 			forward = waited && ns->ring.count < ns->ring.size &&
 				  hint_wanted(&ns->space_sem);
+			notify = ns->notify_cb;
+			user_data = ns->notify_ud;
 			wrote = true;
 		}
 		leave_critical_section(flags);
@@ -133,6 +137,9 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 			nxsem_post(&ns->space_sem);
 		}
 		if (wrote) {
+			if (notify != NULL) {
+				notify(user_data);
+			}
 			continue;
 		}
 		if (deadline_passed(timeout_ns, deadline)) {
@@ -140,14 +147,6 @@ int ove_stream_send(ove_stream_t stream, const void *data, size_t len, uint64_t 
 		}
 		waited = true;
 		wait_hint(&ns->space_sem, timeout_ns, deadline);
-	}
-
-	irqstate_t flags = enter_critical_section();
-	ove_notify_cb notify_cb = ns->notify_cb;
-	void *notify_ud = ns->notify_ud;
-	leave_critical_section(flags);
-	if (written > 0 && notify_cb != NULL) {
-		notify_cb(notify_ud);
 	}
 
 	if (bytes_sent != NULL) {

@@ -9,6 +9,8 @@
 //!
 //! Install the wake callback with [`AsyncStream::arm`] after final
 //! placement. Reads register a waker and recheck the stream for data.
+//! Each deposited chunk can wake the reader before the send returns.
+//! A wake below the trigger can leave the read pending.
 
 use core::future::poll_fn;
 use core::task::Poll;
