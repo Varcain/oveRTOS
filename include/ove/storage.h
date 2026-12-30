@@ -791,16 +791,27 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
 /**
  * @brief Declare and auto-initialise a static UART.
  *
+ * The RX array determines the capacity. The constructor overrides
+ * @c rx_buf_size in a private copy of the configuration.
+ *
  * @param name       Variable name for the resulting @c ove_uart_t handle.
  * @param rx_buf_sz  RX buffer size in bytes (must be compile-time constant).
  * @param cfg_ptr    Pointer to a @c struct ove_uart_cfg.
  */
-#define OVE_UART_DEFINE_STATIC(name, rx_buf_sz, cfg_ptr)                                  \
-	static ove_uart_storage_t _##name##_storage;                                      \
-	static uint8_t _##name##_rx_buf[(rx_buf_sz)];                                     \
-	static ove_uart_t name;                                                           \
-	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                               \
-	int _err = ove_uart_init(&name, &_##name##_storage, _##name##_rx_buf, (cfg_ptr)); \
+#define OVE_UART_DEFINE_STATIC(name, rx_buf_sz, cfg_ptr)                                           \
+	static ove_uart_storage_t _##name##_storage;                                               \
+	static uint8_t _##name##_rx_buf[(rx_buf_sz)];                                              \
+	static ove_uart_t name;                                                                    \
+	static int _##name##_init(const struct ove_uart_cfg *_##name##_input)                      \
+	{                                                                                          \
+		if (!_##name##_input)                                                              \
+			return OVE_ERR_INVALID_PARAM;                                              \
+		struct ove_uart_cfg _##name##_cfg = *_##name##_input;                              \
+		_##name##_cfg.rx_buf_size = sizeof(_##name##_rx_buf);                              \
+		return ove_uart_init(&name, &_##name##_storage, _##name##_rx_buf, &_##name##_cfg); \
+	}                                                                                          \
+	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                                        \
+	int _err = _##name##_init((cfg_ptr));                                                      \
 	OVE_DEFINE_STATIC_CTOR_END_(name)
 #endif /* CONFIG_OVE_UART */
 

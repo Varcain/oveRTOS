@@ -3,6 +3,7 @@
  */
 
 #include "ove/hal/hal_uart.h"
+#include "ove/storage.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -12,6 +13,10 @@ static int failed, opens, closes, writes, flushes;
 static int open_result, rx_result;
 static struct ove_uart_cfg cfg = {
 	.instance = 1, .baudrate = 115200, .data_bits = 8, .rx_buf_size = 8};
+static struct ove_uart_cfg static_cfg = {
+	.instance = 2, .baudrate = 115200, .data_bits = 8, .rx_buf_size = 16};
+static int evaluations;
+OVE_UART_DEFINE_STATIC(static_uart, 8, (evaluations++, &static_cfg));
 
 #define CHECK(expr)                                                   \
 	do {                                                          \
@@ -95,6 +100,10 @@ int ove_hal_uart_tx_flush(ove_uart_t uart)
 
 int main(void)
 {
+	REQUIRE(static_uart != NULL);
+	CHECK(static_uart->rx_buf_size == 8);
+	CHECK(static_cfg.rx_buf_size == 16 && evaluations == 1);
+
 	struct ove_uart_cfg other = cfg;
 	other.instance = 999;
 	ove_uart_storage_t first = {0}, second = {0};
@@ -142,5 +151,6 @@ int main(void)
 	REQUIRE(ove_uart_init(&owner, &first, buf, &cfg) == OVE_OK);
 	ove_uart_deinit(owner);
 	ove_uart_deinit(peer);
+	ove_uart_deinit(static_uart);
 	return failed;
 }

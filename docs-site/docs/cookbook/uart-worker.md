@@ -77,7 +77,7 @@ void ove_main(void)
 
 When the receive buffer is full, the driver drops the bytes that do not fit; there is no overrun counter to read. For protocols that frame with delimiters this is recoverable: the parser resyncs on the next delimiter. For protocols that don't frame (binary positional formats), add a length and checksum to each packet so the parser can detect a gap, drop its state and wait for the next start marker. If drops happen in practice, raise `rx_buf_size` or the parser thread's priority.
 
-For a zero-heap build, `OVE_UART_DEFINE_STATIC(name, rx_buf_sz, cfg_ptr)` declares the storage and RX buffer at file scope and initialises the UART before `ove_main()` runs; drop the `ove_uart_create()` call.
+For a zero-heap UART, move `cfg` to file scope and replace the handle declaration and `ove_uart_create()` call with `OVE_UART_DEFINE_STATIC(uart, RX_BUF_SIZE, &cfg)`. The macro initialises the UART before `ove_main()` runs. It uses the size of its RX array and leaves `cfg` unchanged, so you can omit `.rx_buf_size`. If you call `ove_uart_init()` directly, set `.rx_buf_size` to the size of your backing array in bytes.
 
 ## Where else in the tree
 
