@@ -39,9 +39,11 @@ foreach(bits 16 32 64)
             set(config "#pragma once\n#define CONFIG_OVE_RTOS_FREERTOS 1\n#define CONFIG_OVE_SYNC 1\n#define CONFIG_OVE_QUEUE 1\n#define CONFIG_OVE_STREAM 1\n#define CONFIG_OVE_EVENTGROUP 1\n#define CONFIG_OVE_NET 1\n")
             if(mode STREQUAL "zero")
                 string(APPEND config "#define CONFIG_OVE_ZERO_HEAP 1\n")
-                foreach(pool SEM MUTEX MBOX THREAD)
+                foreach(pool SEM MUTEX MBOX)
                     string(APPEND config "#define CONFIG_OVE_NET_LWIP_SYS_${pool}_POOL 2\n")
                 endforeach()
+                # One permanent TCP/IP task plus the two task pool observers.
+                string(APPEND config "#define CONFIG_OVE_NET_LWIP_SYS_THREAD_POOL 3\n")
             endif()
             file(WRITE "${folder}/ove_config.h" "${config}")
             add_executable(${name} native.c sockets.c netif.c

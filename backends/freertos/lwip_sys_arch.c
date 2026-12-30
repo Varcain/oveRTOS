@@ -22,6 +22,8 @@
 #include "task.h"
 #include "semphr.h"
 #include "ove_ns_to_ticks.h"
+#include "ove_lwip_start.h"
+#include <string.h>
 
 /* ── Zero-heap static pools ─────────────────────────────────── */
 
@@ -368,6 +370,27 @@ void sys_mbox_set_invalid(sys_mbox_t *mbox)
 #define portPRIVILEGE_BIT 0u
 #endif
 
+/* tcpip_init discards the sys_thread_new result after initializing pools,
+ * timers, mailbox and core lock. Only its caller may save the failed entry.
+ * The interface claim serializes retries, including a different caller. */
+static TaskHandle_t s_tcpip_starter;
+static lwip_thread_fn s_tcpip_retry;
+
+bool ove_lwip_start_tcpip(tcpip_init_done_fn done)
+{
+	if (s_tcpip_retry) {
+		if (!sys_thread_new(TCPIP_THREAD_NAME, s_tcpip_retry, NULL, TCPIP_THREAD_STACKSIZE,
+				    TCPIP_THREAD_PRIO))
+			return false;
+		s_tcpip_retry = NULL;
+	} else {
+		__atomic_store_n(&s_tcpip_starter, xTaskGetCurrentTaskHandle(), __ATOMIC_RELEASE);
+		tcpip_init(done, NULL);
+		__atomic_store_n(&s_tcpip_starter, NULL, __ATOMIC_RELEASE);
+	}
+	return !s_tcpip_retry;
+}
+
 sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg, int stacksize,
 			    int prio)
 {
@@ -385,6 +408,12 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn thread, void *arg, 
 #else
 	xTaskCreate(thread, name, (configSTACK_DEPTH_TYPE)(stacksize / 4), arg, uprio, &task);
 #endif
+	if (!task) {
+		TaskHandle_t starter = __atomic_load_n(&s_tcpip_starter, __ATOMIC_ACQUIRE);
+		if (starter && starter == xTaskGetCurrentTaskHandle() && name &&
+		    strcmp(name, TCPIP_THREAD_NAME) == 0)
+			s_tcpip_retry = thread;
+	}
 	return task;
 }
 

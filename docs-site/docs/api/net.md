@@ -200,6 +200,11 @@ creates its RX task once. Competing or repeated `ove_netif_up` calls return
 Deinit or destroy releases ownership and leaves connectivity in place.
 The next successful `ove_netif_up` applies its own address configuration.
 
+If FreeRTOS cannot create the TCP/IP task, `ove_netif_up` releases the claim
+and returns `OVE_ERR_NO_MEMORY`. Any initialized handle can retry when task
+resources are available. The retry reuses lwIP's initialized state. Earlier
+lwIP allocation failures during initialization can still trigger assertions.
+
 On Zephyr, a configured `ove_netif_up` returns `OVE_ERR_BUSY` before making
 changes if another setup or `ove_dns_resolve` is in progress. Any handle
 can retry when the operation finishes. DNS lookups wait for setup and other

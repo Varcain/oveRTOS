@@ -282,6 +282,8 @@ impl NetIf {
     /// # Errors
     /// Returns an error if the RTOS cannot bring the interface up (e.g.
     /// invalid configuration or hardware failure).
+    /// If FreeRTOS cannot create the TCP/IP task, `up` returns `Error::NoMemory`
+    /// and releases the claim. Retry `up` when task resources are available.
     pub fn up(&mut self, cfg: &NetIfConfig) -> Result<()> {
         let rc = unsafe { bindings::ove_netif_up(self.handle(), &cfg.0) };
         Error::from_code(rc)

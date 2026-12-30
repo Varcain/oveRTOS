@@ -3,6 +3,7 @@
 #include "ove/ove.h"
 #include "ove_netif_internal.h"
 #include <lwip/tcpip.h>
+#include <lwip/sys.h>
 #include <lwip/dhcp.h>
 #include <lwip/dns.h>
 #include <stdlib.h>
@@ -12,20 +13,28 @@ void check_core_locked(void);
 void dns_startup_cases(void);
 struct netif *netif_default;
 static unsigned inits, adds, tasks, starts;
+static unsigned attempts, delays;
 static bool up, dhcp;
 static ove_netif_t rival;
 static int nested;
 static tcpip_init_done_fn ready;
 static void *context;
 
+static void tcpip_worker(void *arg)
+{
+	abort();
+}
 void tcpip_init(tcpip_init_done_fn fn, void *arg)
 {
 	++inits;
 	ready = fn;
 	context = arg;
+	sys_thread_new(TCPIP_THREAD_NAME, tcpip_worker, NULL, TCPIP_THREAD_STACKSIZE,
+		       TCPIP_THREAD_PRIO);
 }
 void vTaskDelay(TickType_t ticks)
 {
+	++delays;
 	if (inits == 1)
 		nested = ove_netif_up(rival, NULL);
 	dns_startup_cases();
@@ -35,9 +44,21 @@ void vTaskDelete(TaskHandle_t task)
 {
 	abort();
 }
+static TaskHandle_t create_worker(const char *name, void *arg, UBaseType_t priority)
+{
+	if (!name || strcmp(name, TCPIP_THREAD_NAME) || arg || priority != TCPIP_THREAD_PRIO)
+		abort();
+	return ++attempts <= 2 ? NULL : xTaskGetCurrentTaskHandle();
+}
 BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t size, void *arg,
 		       UBaseType_t priority, TaskHandle_t *out)
 {
+	if (fn == tcpip_worker) {
+		if (!out || size != TCPIP_THREAD_STACKSIZE / 4)
+			abort();
+		*out = create_worker(name, arg, priority);
+		return *out ? pdPASS : pdFALSE;
+	}
 	return ++tasks == 1 ? pdFALSE : pdPASS;
 }
 TaskHandle_t xTaskCreateStatic(TaskFunction_t fn, const char *name, uint32_t size, void *arg,
@@ -48,6 +69,8 @@ TaskHandle_t xTaskCreateStatic(TaskFunction_t fn, const char *name, uint32_t siz
 	if (name && strcmp(name, "worker") == 0)
 		return pool_task(task, stack);
 #endif
+	if (fn == tcpip_worker)
+		return create_worker(name, arg, priority);
 	return ++tasks == 1 ? NULL : xTaskGetCurrentTaskHandle();
 }
 err_t ethernet_input(struct pbuf *p, struct netif *n)
@@ -120,8 +143,17 @@ void netif_cases(void (*check)(bool, const char *), const unsigned *takes)
 	      "no core lock before TCP/IP startup");
 	check(!ove_netif_init(&owner, &a) && !ove_netif_init(&rival, &b), "initialize netifs");
 	check(!a.lwip_netif && !b.lwip_netif, "initialization clears stale attachment");
-	check(ove_netif_up(owner, NULL) != OVE_OK && !a.lwip_netif, "registration failure");
-	check(nested == OVE_ERR_BUSY && inits == 1, "exclusive bootstrap");
+	check(ove_netif_up(owner, NULL) == OVE_ERR_NO_MEMORY && attempts == 1,
+	      "TCP/IP creation failure");
+	check(ove_netif_up(rival, NULL) == OVE_ERR_NO_MEMORY && attempts == 2,
+	      "rival retries TCP/IP creation");
+	check(!delays && !adds && !tasks && !a.lwip_netif && !b.lwip_netif &&
+		      ove_netif_get_default_addr(&ip, NULL, NULL) != OVE_OK && *takes == before,
+	      "failed creation skips wait, core lock and registration");
+	check(ove_netif_up(owner, NULL) == OVE_ERR_NOT_SUPPORTED && !a.lwip_netif,
+	      "registration failure");
+	check(nested == OVE_ERR_BUSY && inits == 1 && attempts == 3 && delays == 1,
+	      "exclusive bootstrap waits for successful task");
 	check(ove_netif_get_default_addr(&ip, NULL, NULL) != OVE_OK, "no registered default");
 	check(ove_netif_up(owner, NULL) == OVE_ERR_NO_MEMORY && !a.lwip_netif && !up,
 	      "RX creation failure");

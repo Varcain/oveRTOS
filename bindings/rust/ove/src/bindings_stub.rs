@@ -3439,7 +3439,7 @@ unsafe extern "C" {
     pub fn ove_netif_deinit(netif: ove_netif_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Bring the network interface up.\n Serialize calls on each handle. On FreeRTOS, competing or repeated up\n calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.\n On Zephyr, configured up calls return OVE_ERR_BUSY during another setup\n or ove_dns_resolve(). OVE_ERR_NET_DNS_FAIL can leave IP changes in place\n and the previous DNS server unavailable.\n\n @param[in] netif Handle returned by ove_netif_init().\n @param[in] cfg   Interface configuration (DHCP or static).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Bring the network interface up.\n Serialize calls on each handle. On FreeRTOS, competing or repeated up\n calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.\n If FreeRTOS cannot create the TCP/IP task, up returns OVE_ERR_NO_MEMORY\n and releases the claim. Retry up when task resources are available.\n On Zephyr, configured up calls return OVE_ERR_BUSY during another setup\n or ove_dns_resolve(). OVE_ERR_NET_DNS_FAIL can leave IP changes in place\n and the previous DNS server unavailable.\n\n @param[in] netif Handle returned by ove_netif_init().\n @param[in] cfg   Interface configuration (DHCP or static).\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_netif_up(netif: ove_netif_t, cfg: *const ove_netif_config_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

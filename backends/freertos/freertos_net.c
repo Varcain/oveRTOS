@@ -30,6 +30,7 @@
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
 #include "lwip/tcpip.h"
+#include "ove_lwip_start.h"
 #if defined(OVE_LWIP_TCP_INFO) && LWIP_TCP
 #include "lwip/api.h"
 #include "lwip/priv/tcp_priv.h"
@@ -340,7 +341,10 @@ int ove_netif_up(ove_netif_t netif, const ove_netif_config_t *cfg)
 
 	/* Initialise the lwIP TCP/IP thread (once) */
 	if (!__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE)) {
-		tcpip_init(tcpip_init_done, NULL);
+		if (!ove_lwip_start_tcpip(tcpip_init_done)) {
+			__atomic_store_n(&s_claimed, 0, __ATOMIC_RELEASE);
+			return OVE_ERR_NO_MEMORY;
+		}
 		while (!__atomic_load_n(&s_tcpip_ready, __ATOMIC_ACQUIRE)) {
 			vTaskDelay(ove_ms_to_ticks(10));
 		}
