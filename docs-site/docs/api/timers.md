@@ -207,30 +207,49 @@ int app_init(void)
 
 ## WorkQueue
 
-A WorkQueue is a dedicated worker thread that drains a queue of work items. Each work item carries a handler function pointer; the worker calls each handler in FIFO order. An optional delay allows items to be scheduled for future execution, and pending items can be cancelled before execution begins.
+Each WorkQueue has a dedicated worker thread that runs one handler at a time.
+FreeRTOS and NuttX have 16 pending slots per queue and the POSIX host has 64.
+The worker takes the first ready item in submission order, skipping items
+whose delays have yet to expire. A running handler can hold up all later work.
+
+All three submission calls check for a pending or running item first
+(`OVE_ERR_BUSY`). If no slot is free they return `OVE_ERR_QUEUE_FULL`
+without waiting for space. Accepted items hold a slot until dispatch or
+cancellation. Delays start at submission and need no extra space at expiry.
+
+Zephyr uses a native queue with no fixed slot limit. Delayed items join
+the queue at expiry. Standard builds use 64-bit timeouts. With custom
+32-bit timeouts, keep converted tick counts below both rollover and the
+reserved forever value. On NuttX, while work is pending the queue needs
+to sample the tick counter at intervals shorter than one full counter
+wrap. Allow the worker to run often enough, including between handlers.
 
 Bind each item to a live queue at creation. Use `ove_work_schedule(work)`
 from a thread, `ove_work_schedule_from_isr(work)` from an interrupt or
 `ove_work_schedule_delayed(work, ms)` for a delay from a thread.
-To switch queues, close and recreate the item.
+The ISR call is nonblocking on RTOS targets. The POSIX host simulates it
+with a mutex. To switch queues, close and recreate the item.
+Regenerate target storage sizes and rebuild consumers for the new FreeRTOS
+and NuttX item and queue layouts.
 
 ### Execution Flow
 
 ```mermaid
 graph LR
     subgraph Submitters
-        ISR["Thread / ISR"]
+        THREAD["Thread"]
+        ISR["ISR"]
     end
 
     subgraph WQ["WorkQueue"]
         direction LR
-        FIFO["Internal Queue\n(FIFO of work items)"]
+        PENDING["Pending work"]
         WORKER["Worker Thread\n(priority P)"]
-        FIFO -->|"dequeue"| WORKER
+        PENDING -->|"first ready item"| WORKER
     end
 
-    ISR -->|"ove_work_schedule(work)\nove_work_schedule_from_isr(work)"| FIFO
-    ISR -->|"ove_work_schedule_delayed(work, ms)"| FIFO
+    THREAD -->|"ove_work_schedule(work)\nove_work_schedule_delayed(work, ms)"| PENDING
+    ISR -->|"ove_work_schedule_from_isr(work)"| PENDING
 
     WORKER -->|"handler(work)"| HANDLER["Handler\nFunction"]
 
@@ -245,7 +264,7 @@ graph LR
 stateDiagram-v2
     [*]       --> IDLE      : ove_work_bind() / ove_work_bind_static()
 
-    IDLE      --> PENDING   : ove_work_schedule()\nove_work_schedule_delayed()
+    IDLE      --> PENDING   : ove_work_schedule()\nove_work_schedule_from_isr()\nove_work_schedule_delayed()
 
     PENDING   --> IDLE      : ove_work_cancel()\n(if not yet executing)
     PENDING   --> EXECUTING : worker thread dequeues item
@@ -272,9 +291,9 @@ stateDiagram-v2
 | `ove_work_deinit` | `void (ove_work_t work)` | Same cleanup, but ignores NULL and traps on refusal. |
 | `ove_work_free_checked` | `int (ove_work_t work)` | Drain and free a heap-allocated work item. Requires `OVE_HEAP_WORKQUEUE`. |
 | `ove_work_free` | `void (ove_work_t work)` | Same heap cleanup, but ignores NULL and traps on refusal. |
-| `ove_work_schedule` | `int (ove_work_t work)` | Enqueue for immediate execution. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. On a full queue FreeRTOS returns `OVE_ERR_TIMEOUT`, NuttX waits for room and the host test backend returns `OVE_ERR_NO_MEMORY`. |
-| `ove_work_schedule_from_isr` | `int (ove_work_t work)` | Enqueue for immediate execution from an interrupt. Never waits: `OVE_ERR_BUSY` if already active or the queue is stopping, `OVE_ERR_QUEUE_FULL` if the queue has no room (Zephyr's cannot fill). |
-| `ove_work_schedule_delayed` | `int (ove_work_t work, uint32_t delay_ms)` | Enqueue for execution after `delay_ms`. Returns `OVE_ERR_BUSY` if already active. Thread context only on FreeRTOS and NuttX. Not guaranteed today: FreeRTOS drops the item if the queue is full when the delay expires; NuttX sleeps the delay on the worker after dequeue, holding up the items behind it. |
+| `ove_work_schedule` | `int (ove_work_t work)` | Submit immediately from a thread. Returns `OVE_ERR_BUSY` if active, `OVE_ERR_QUEUE_FULL` if full or `OVE_ERR_TIMEOUT` on native Zephyr refusal. |
+| `ove_work_schedule_from_isr` | `int (ove_work_t work)` | Submit immediately from an interrupt. Returns `OVE_ERR_BUSY` if active or refused by Zephyr, or `OVE_ERR_QUEUE_FULL` if full. |
+| `ove_work_schedule_delayed` | `int (ove_work_t work, uint32_t delay_ms)` | Submit from a thread with a minimum delay of `delay_ms`. Same errors as `ove_work_schedule`. |
 | `ove_work_cancel` | `int (ove_work_t work)` | Synchronously remove a pending item, or wait for a running handler. Returns `OVE_ERR_INVAL` if the handler already began or the item was idle. |
 | `ove_work_is_pending` | `bool (ove_work_t work)` | `true` while the item is queued or its delay runs (the PENDING state above), `false` once the handler starts — when a submit still returns `OVE_ERR_BUSY` — or for NULL. A snapshot; any context. |
 
@@ -313,10 +332,9 @@ Use a second item, timer, or an external submitter for recurring work.
 ### Example: Deferred I/O from an Interrupt
 
 The DMA interrupt schedules a save and a periodic timer schedules
-housekeeping. Both work items share `g_io_wq`. On NuttX, the timer callback
-uses `ove_work_schedule_from_isr` to avoid waiting for space in a full queue.
-On FreeRTOS, the timer service runs in thread context and
-`ove_work_schedule` already uses a zero wait.
+housekeeping. Both work items share `g_io_wq`. Timer callbacks run in thread
+context, including NuttX HPWORK, so they can use `ove_work_schedule`
+without waiting for queue space.
 
 ```c
 #include <ove/ove.h>
@@ -354,11 +372,7 @@ static void housekeeping_tick(ove_timer_t t, void *user_data)
 {
     (void)t;
     (void)user_data;
-#ifdef CONFIG_OVE_RTOS_NUTTX
-    int rc = ove_work_schedule_from_isr(g_housekeeping_work);
-#else
     int rc = ove_work_schedule(g_housekeeping_work);
-#endif
     if (rc != OVE_OK) {
         /* Skip this period if the item is busy or the queue is full. */
     }

@@ -6,9 +6,13 @@
 
 //! Work queue and deferred work items for oveRTOS.
 //!
-//! A [`Workqueue`] runs a dedicated thread that processes [`Work`] items in order.
-//! Work items can be submitted immediately or after a delay, and can be cancelled
-//! before they execute.
+//! Each queue runs one handler at a time. FreeRTOS and NuttX have 16
+//! pending slots per queue and the POSIX host has 64. Delayed items reserve
+//! a slot at submission. The worker takes the first ready item in submission
+//! order. Zephyr uses a native queue with no fixed slot limit and enqueues
+//! delayed work on expiry. Standard Zephyr builds use 64-bit timeouts.
+//! While work is pending, NuttX must sample the tick counter at intervals
+//! shorter than one full counter wrap.
 
 use core::marker::PhantomData;
 
@@ -273,12 +277,11 @@ impl<'q> Work<'q> {
 
     /// Submit this work item for immediate execution.
     ///
-    /// Call from thread context: it is not ISR-safe on FreeRTOS or NuttX (from
-    /// an interrupt use [`submit_from_isr`](Self::submit_from_isr)).  On a full
-    /// queue FreeRTOS fails at once and NuttX waits for room.
+    /// Call from a thread. Use [`submit_from_isr`](Self::submit_from_isr) in an interrupt.
     ///
     /// # Errors
-    /// Returns an error if the workqueue is shutting down or the item is already pending.
+    /// Pending or running items return [`Error::Busy`] before the capacity check.
+    /// A full queue returns [`Error::QueueFull`] without waiting for space.
     pub fn submit(&self) -> Result<()> {
         let rc = unsafe { bindings::ove_work_schedule(self.live_handle()?) };
         Error::from_code(rc)
@@ -286,12 +289,11 @@ impl<'q> Work<'q> {
 
     /// Submit this work item for immediate execution from an interrupt.
     ///
-    /// Never waits; the handler still runs on the workqueue's thread.
+    /// Nonblocking on RTOS targets. The POSIX host simulates this call with a mutex.
     ///
     /// # Errors
-    /// [`Error::Busy`] if the item is already pending or running or the
-    /// workqueue is stopping; [`Error::QueueFull`] if the queue has no room
-    /// (Zephyr's cannot fill).
+    /// [`Error::Busy`] if pending, running or refused by Zephyr.
+    /// [`Error::QueueFull`] if no pending slot is available.
     pub fn submit_from_isr(&self) -> Result<()> {
         let rc = unsafe { bindings::ove_work_schedule_from_isr(self.live_handle()?) };
         Error::from_code(rc)
@@ -299,13 +301,11 @@ impl<'q> Work<'q> {
 
     /// Submit this work item for execution after `delay_ms` milliseconds.
     ///
-    /// Call from thread context: it is not ISR-safe on FreeRTOS or NuttX.  Not
-    /// guaranteed today: FreeRTOS drops the item if the queue is full when the
-    /// delay expires, and NuttX sleeps the delay on the worker after dequeue,
-    /// holding up the items behind it.
+    /// Call from a thread. The delay starts at submission.
+    /// Keep custom Zephyr timeouts within the finite native range.
     ///
     /// # Errors
-    /// Returns an error if the workqueue is shutting down or the item is already pending.
+    /// Same as [`submit`](Self::submit), including [`Error::Busy`] and [`Error::QueueFull`].
     pub fn submit_delayed(&self, delay_ms: u32) -> Result<()> {
         let rc = unsafe { bindings::ove_work_schedule_delayed(self.live_handle()?, delay_ms) };
         Error::from_code(rc)
@@ -313,10 +313,10 @@ impl<'q> Work<'q> {
 
     /// Cancel this work item if it is pending or delayed.
     ///
-    /// Has no effect if the item is not currently queued.
+    /// Call from another thread that can wait for a running handler to finish.
     ///
     /// # Errors
-    /// Returns an error if the underlying RTOS call fails.
+    /// [`Error::Inval`] if no longer pending or [`Error::Busy`] if cancellation was refused.
     pub fn cancel(&mut self) -> Result<()> {
         let rc = unsafe { bindings::ove_work_cancel(self.live_handle()?) };
         Error::from_code(rc)

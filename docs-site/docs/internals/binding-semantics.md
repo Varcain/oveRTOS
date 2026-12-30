@@ -801,7 +801,7 @@ restart. See the [watchdog lifecycle](../api/io.md#watchdog-lifecycle).
 | Submit (thread context) | `work.submit()` | `work.submit()` | `work.submit()` |
 | Submit from an interrupt | `work.submit_from_isr()` | `work.submit_from_isr()` | `work.submitFromIsr()` |
 | Already pending or running | `Error::Busy` | `Error::Busy` | `error.Busy` |
-| No room (interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
+| No room (immediate, delayed or interrupt submit) | `Error::QueueFull` | `Error::QueueFull` | `error.QueueFull` |
 
 In C++, default-construct the owners, then check `start()` and `bind()`.
 Replace the old C-style callback with a `void()` function or captureless
@@ -904,8 +904,15 @@ submitting or cancelling through a released owner returns `error.BadHandle`.
 
 **Contract notes**
 
-- The interrupt submit never waits; the handler still runs on the queue's
-  thread. There is no interrupt-safe delayed submit or cancel.
+- Each worker runs one handler at a time. FreeRTOS and NuttX have 16 pending
+  slots per queue and the POSIX host has 64. Delayed work reserves a slot on
+  submission. Dispatch takes the first ready item in submission order.
+  Zephyr uses a native queue without a fixed slot limit and enqueues delayed
+  work at expiry. See the [timing limits](../api/timers.md#workqueue).
+- All submissions check for Busy before QueueFull and never wait for space.
+  Interrupt submission is nonblocking on RTOS targets. The POSIX host
+  simulates it with a mutex. Delayed submission and cancellation require a
+  thread. Cancellation and cleanup can wait for a running handler.
 - Serialize cancellation with submissions and cleanup. Stop submissions and
   release every bound or submitted item before its queue. Give the owner exclusive
   access during shutdown and use a different thread that can block.

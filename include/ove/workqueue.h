@@ -12,9 +12,12 @@
  * @ingroup ove_comm
  * @brief Deferred work execution on a dedicated RTOS thread.
  *
- * A work queue owns a single thread that executes submitted work items in
- * FIFO order. Work items may be submitted immediately or after a delay,
- * and pending items may be cancelled before execution begins.
+ * Each queue runs one handler at a time. FreeRTOS and NuttX have 16
+ * pending slots per queue and the POSIX host has 64. Each accepted item,
+ * including delayed work, holds one slot until dispatch or cancellation.
+ * The worker takes the first ready item in submission order, skipping
+ * future deadlines. Zephyr uses a native queue without a fixed slot limit
+ * and enqueues delayed work on expiry.
  *
  * Two allocation strategies are supported for the queue itself:
  * - @c _create() / @c _destroy() — heap-allocated, including thread stack.
@@ -220,37 +223,28 @@ void ove_workqueue_destroy(ove_workqueue_t wq);
  * Enqueues @p work on its bound queue. All scheduling functions return
  * OVE_ERR_INVALID_PARAM for NULL.
  *
- * Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a
- * task-level critical section here, or on NuttX, which may wait for room in
- * the queue (Zephyr's is ISR-safe); from an
- * interrupt, use ove_work_schedule_from_isr().
- *
- * On a full queue FreeRTOS fails at once, while NuttX waits, with no
- * timeout, for room.
+ * Submit from a thread. Use @ref ove_work_schedule_from_isr in an interrupt.
+ * No submission waits for queue space. All three forms check whether the
+ * item is active before checking capacity.
  *
  * @param[in] work  Work item handle to submit.
- * @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,
- *         delayed or running, @c OVE_ERR_TIMEOUT when the engine cannot
- *         enqueue it (FreeRTOS: the queue is full; Zephyr: the queue is
- *         draining or not started), @c OVE_ERR_NO_MEMORY for a full host
- *         test queue, or another negative error code.
+ * @return OVE_OK on success, @c OVE_ERR_BUSY if pending or running,
+ *         @c OVE_ERR_QUEUE_FULL if no pending slot is available or
+ *         @c OVE_ERR_TIMEOUT if Zephyr refuses the submission.
  */
 OVE_NODISCARD int ove_work_schedule(ove_work_t work);
 
 /**
  * @brief Submit a work item for immediate execution from an interrupt.
  *
- * Non-blocking ISR-safe variant of ove_work_schedule(): it never waits, and a
- * queue with no room fails at once.  The handler still runs on the work
- * queue's thread.  On FreeRTOS, call it only from interrupts at or below
- * @c configMAX_SYSCALL_INTERRUPT_PRIORITY, like every @c _from_isr call.
- * There is no interrupt-safe delayed submit or cancel.
+ * Nonblocking on RTOS targets. On FreeRTOS, call only from interrupts at
+ * or below @c configMAX_SYSCALL_INTERRUPT_PRIORITY. The POSIX host simulates
+ * this call with a mutex. There is no ISR API for delayed submit or cancel.
  *
  * @param[in] work  Work item handle to submit.
- * @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,
- *         delayed or running or the queue is stopping, @c OVE_ERR_QUEUE_FULL
- *         if the queue has no room (FreeRTOS, NuttX and the host test
- *         backend; Zephyr's queue cannot fill), or @c OVE_ERR_INVALID_PARAM.
+ * @return OVE_OK on success, @c OVE_ERR_BUSY if pending or running or if
+ *         Zephyr refuses the submission, @c OVE_ERR_QUEUE_FULL if no pending
+ *         slot is available or @c OVE_ERR_INVALID_PARAM for NULL.
  *
  * @see ove_work_schedule
  */
@@ -259,30 +253,18 @@ OVE_NODISCARD int ove_work_schedule_from_isr(ove_work_t work);
 /**
  * @brief Submit a work item for execution after a delay.
  *
- * Schedules @p work to run on its bound queue after at least @p delay_ms milliseconds
- * have elapsed. The item may be cancelled before the delay expires using
- * @ref ove_work_cancel.
+ * Submit from a thread. The delay starts at submission. Bounded queues
+ * reserve a slot immediately, so expiry needs no additional space.
+ * Use @ref ove_work_cancel to remove pending work before dispatch.
  *
- * Call from thread context.  It is not ISR-safe on FreeRTOS, which enters a
- * task-level critical section here, or on NuttX, which may wait for room in
- * the queue (Zephyr's is ISR-safe); from an
- * interrupt, wake a thread with a @c _from_isr call and submit from it.
- *
- * Not guaranteed today: on FreeRTOS, if the queue is full when the delay
- * expires, the item is dropped without running and without an error; on
- * NuttX the delay is slept on the queue's single worker once the item is
- * dequeued, so it starts then rather than at submission and holds up every
- * item behind it.  Like ove_work_schedule(), it waits with no timeout on a
- * full queue on NuttX, and on FreeRTOS it waits with no timeout for room in
- * the timer command queue once the scheduler runs (before that it can fail
- * with @c OVE_ERR_TIMEOUT).
+ * While work is pending, NuttX must sample the tick counter at intervals
+ * shorter than one full counter wrap. Standard Zephyr builds use 64-bit
+ * timeouts. With custom 32-bit timeouts, keep delays within the finite
+ * native range.
  *
  * @param[in] work      Work item handle to schedule.
- * @param[in] delay_ms  Minimum delay before execution in milliseconds.
- * @return OVE_OK on success, @c OVE_ERR_BUSY if the item is already queued,
- *         delayed or running, @c OVE_ERR_TIMEOUT on Zephyr when the queue is
- *         draining or not started (on FreeRTOS only before the scheduler
- *         runs), or another negative error code.
+ * @param[in] delay_ms  Minimum delay in milliseconds. Zero requests immediate execution.
+ * @return Same as @ref ove_work_schedule.
  */
 OVE_NODISCARD int ove_work_schedule_delayed(ove_work_t work, uint32_t delay_ms);
 

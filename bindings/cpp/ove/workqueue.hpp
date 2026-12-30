@@ -26,8 +26,13 @@ namespace ove
  * @class Workqueue
  * @brief RAII wrapper around an oveRTOS workqueue (dedicated worker thread).
  *
- * A workqueue owns a worker thread that executes `Work` items submitted to
- * it.  Items are processed serially in FIFO order.
+ * Each queue runs one handler at a time. FreeRTOS and NuttX have 16
+ * pending slots per queue and the POSIX host has 64. Delayed items reserve
+ * a slot at submission. The worker takes the first ready item in submission
+ * order. Zephyr uses a native queue with no fixed slot limit and enqueues
+ * delayed work on expiry. Standard Zephyr builds use 64-bit timeouts.
+ * While work is pending, NuttX must sample the tick counter at intervals
+ * shorter than one full counter wrap.
  *
  * @tparam StackSize Stack size in bytes for the worker thread. Use at least 512
  *                   bytes in zero-heap mode and size for the actual workload.
@@ -242,7 +247,8 @@ class Work
 
 	/**
 	 * @brief Submit for immediate execution from thread context.
-	 * On a full queue FreeRTOS fails at once and NuttX waits.
+	 * All submissions return Error::Busy for pending or running work
+	 * before checking space. A full queue returns Error::QueueFull at once.
 	 * @see ove_work_schedule
 	 */
 	[[nodiscard]] Result<> submit() noexcept
@@ -253,9 +259,10 @@ class Work
 	}
 
 	/**
-	 * @brief Submit from an interrupt without waiting.
-	 * @return Error::Busy if pending or running, Error::QueueFull if full,
-	 *         or Error::BadHandle if unbound.
+	 * @brief Submit from an interrupt. Nonblocking on RTOS targets.
+	 * The POSIX host simulates this call with a mutex.
+	 * @return Error::Busy if pending, running or refused by Zephyr,
+	 *         Error::QueueFull if full or Error::BadHandle if unbound.
 	 */
 	[[nodiscard]] Result<> submit_from_isr() noexcept
 	{
@@ -266,8 +273,8 @@ class Work
 
 	/**
 	 * @brief Submit from thread context with a delay in [0, UINT32_MAX] ms.
-	 * FreeRTOS drops the item if the queue is full when the delay expires.
-	 * NuttX sleeps on the worker after dequeue.
+	 * The delay starts at submission. Busy and QueueFull follow submit().
+	 * Keep custom Zephyr timeouts within the finite native range.
 	 * @see ove_work_schedule_delayed
 	 */
 	[[nodiscard]] Result<> submit_delayed(std::chrono::milliseconds delay) noexcept

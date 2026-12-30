@@ -4,9 +4,13 @@
 //
 // This file is part of oveRTOS.
 
-//! Workqueue — a dedicated thread that runs deferred `Work` items submitted
-//! from other threads.  `submit` is not ISR-safe on FreeRTOS or NuttX; from an
-//! interrupt use `submitFromIsr`.
+//! Each queue runs one handler at a time. FreeRTOS and NuttX have 16
+//! pending slots per queue and the POSIX host has 64. Delayed items reserve
+//! a slot at submission. The worker takes the first ready item in submission
+//! order. Zephyr uses a native queue with no fixed slot limit and enqueues
+//! delayed work on expiry. Standard Zephyr builds use 64-bit timeouts.
+//! While work is pending, NuttX must sample the tick counter at intervals
+//! shorter than one full counter wrap.
 //!
 //! Wraps `ove/workqueue.h`. Create one queue per priority class with
 //! `Workqueue.create(allocator, …)` or `Workqueue.init(&slot, …)`. Bind each
@@ -211,21 +215,22 @@ pub const Work = struct {
         if (self.allocator) |allocator| allocator.destroy(box);
     }
 
-    /// Enqueue from a thread. On a full queue FreeRTOS fails immediately
-    /// and NuttX waits for room.
+    /// Submit from a thread. All submissions return error.Busy for pending
+    /// or running items before checking space. A full queue returns
+    /// error.QueueFull without waiting for space.
     pub fn submit(self: *const Work) Error!void {
         try err.fromCode(c.ove_work_schedule(self.handle orelse return error.BadHandle));
     }
 
-    /// Never waits. Returns Busy while pending or running, or QueueFull
-    /// when the queue has no room. The handler runs on the worker.
+    /// Submit from an interrupt. Nonblocking on RTOS targets.
+    /// The POSIX host simulates this call with a mutex.
     pub fn submitFromIsr(self: *const Work) Error!void {
         try err.fromCode(c.ove_work_schedule_from_isr(self.handle orelse return error.BadHandle));
     }
 
-    /// Delay in whole milliseconds, saturated at the native maximum.
-    /// FreeRTOS drops the item if the queue is full at expiry. NuttX
-    /// sleeps on the worker, holding up later items.
+    /// Submit from a thread with a delay in whole milliseconds capped at
+    /// the u32 maximum. Busy and QueueFull follow submit().
+    /// Keep custom Zephyr timeouts within the finite native range.
     pub fn submitDelayedFor(self: *const Work, d: Duration) Error!void {
         const ms: u32 = if (d.ns / std.time.ns_per_ms > std.math.maxInt(u32))
             std.math.maxInt(u32)
