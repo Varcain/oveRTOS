@@ -80,7 +80,10 @@ pub const Session = struct {
         return .{ .allocator = allocator, .storage = storage, .handle = handle };
     }
 
-    /// Send at most one TLS record. Retry with any remaining bytes.
+    /// Send at most one TLS record. The payload can be smaller than
+    /// CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN (4096 bytes by default).
+    /// Use the returned count to send any remaining bytes.
+    /// Returns error.OutOfMemory if mbedTLS reports an allocation failure.
     pub fn send(self: *Session, data: []const u8) Error!usize {
         if (self.handle == null) return error.NetClosed;
         var sent: usize = 0;
@@ -89,6 +92,7 @@ pub const Session = struct {
     }
 
     /// Receive decrypted bytes. Peer shutdown returns error.NetClosed.
+    /// Returns error.OutOfMemory if mbedTLS reports an allocation failure.
     pub fn recv(self: *Session, buf: []u8) Error!usize {
         if (self.handle == null) return error.NetClosed;
         var received: usize = 0;

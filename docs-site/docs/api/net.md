@@ -379,7 +379,18 @@ The caller closes TCP separately after cleanup. See
 
 Sessions on different threads may run at the same time: mbedTLS's shared state (the PSA key store and random generator, and the zero-heap pool) is guarded by one oveRTOS mutex, held only inside mbedTLS and never while a session waits for the network. It is held for a whole RSA operation, though (verifying an RSA certificate chain, signing with an RSA client key), which makes every other session wait; on NuttX, which is built without `CONFIG_PRIORITY_INHERITANCE`, a high-priority session can then also wait for the threads that preempt a low-priority one. A single session must not be used from two threads at once.
 
-`ove_tls_send` sends at most one record, `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN` bytes (4 KB by default), per call, so `sent` can come back smaller than the length asked for; send the rest with further calls, as the HTTP and MQTT clients do. A client certificate (`cfg.client_cert`) also goes out in one record and must fit it. Incoming records are always up to 16 KB, since servers may send full-size ones.
+With a byte count, `ove_tls_send` sends at most one record per call.
+The usable payload can be smaller than `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN`
+(4096 bytes by default). Use `sent` to advance the buffer and send any
+remaining bytes, as the HTTP and MQTT clients do. Passing `NULL` for
+`sent` sends the entire buffer across as many records as needed. If the
+call fails, the peer may already have received a prefix.
+
+Both `ove_tls_send` and `ove_tls_recv` return `OVE_ERR_NO_MEMORY` when
+mbedTLS explicitly reports an allocation failure. This ends session I/O.
+
+A client certificate chain (`cfg.client_cert`) must fit one handshake
+record. Incoming records can be up to 16 KB.
 
 ## HTTP Client
 

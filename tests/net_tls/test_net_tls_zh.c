@@ -436,6 +436,8 @@ int main(int argc, char **argv)
 		cmocka_unit_test(test_concurrent_sessions_share_the_pool),
 		cmocka_unit_test(test_mqtt_real_tls_reconnect_and_cleanup),
 		cmocka_unit_test(test_tls_terminal_io),
+		cmocka_unit_test(test_tls_uncounted_send),
+		cmocka_unit_test(test_tls_io_no_memory),
 	};
 	return cmocka_run_group_tests_name("net_tls_zh", tests, NULL, NULL);
 }

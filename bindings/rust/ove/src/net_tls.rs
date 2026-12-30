@@ -203,12 +203,13 @@ impl<'a> Session<'a> {
 
     /// Send data over the encrypted session.
     ///
-    /// Returns the number of bytes actually sent: at most one TLS record,
-    /// `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN` bytes (4 KB by default), per
-    /// call, so call again with the rest until all of `data` is sent.
+    /// Sends at most one TLS record. The payload can be smaller than
+    /// `CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN` (4096 bytes by default).
+    /// Use the returned count to send any remaining bytes.
     ///
     /// # Errors
-    /// Returns an error if the send fails.
+    /// Returns `Error::NoMemory` if mbedTLS reports an allocation failure.
+    /// A fatal send error ends session I/O.
     pub fn send(&mut self, data: &[u8]) -> Result<usize> {
         let mut sent: usize = 0;
         let rc = unsafe {
@@ -228,8 +229,8 @@ impl<'a> Session<'a> {
     /// Returns the number of bytes received into `buf`.
     ///
     /// # Errors
-    /// Returns an error if the receive fails or the peer closed the
-    /// connection.
+    /// Returns `Error::NetClosed` on peer shutdown and `Error::NoMemory`
+    /// if mbedTLS reports an allocation failure.
     pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize> {
         let mut received: usize = 0;
         let rc = unsafe {

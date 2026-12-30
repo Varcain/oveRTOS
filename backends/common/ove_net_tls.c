@@ -482,13 +482,20 @@ int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size_t *sent)
 
 	if (!t->ssl_ctx)
 		return OVE_ERR_NET_CLOSED;
-	int ret = mbedtls_ssl_write(t->ssl_ctx, data, len);
-	if (ret < 0 || (ret == 0 && len != 0)) {
-		t->ssl_ctx = NULL;
-		return OVE_ERR_NOT_SUPPORTED;
-	}
-	if (sent)
-		*sent = (size_t)ret;
+	const unsigned char *next = data;
+	do {
+		int ret = mbedtls_ssl_write(t->ssl_ctx, next, len);
+		if (ret < 0 || (ret == 0 && len != 0)) {
+			t->ssl_ctx = NULL;
+			return tls_out_of_memory(ret) ? OVE_ERR_NO_MEMORY : OVE_ERR_NOT_SUPPORTED;
+		}
+		if (sent) {
+			*sent = (size_t)ret;
+			return OVE_OK;
+		}
+		next += (size_t)ret;
+		len -= (size_t)ret;
+	} while (len != 0);
 	return OVE_OK;
 }
 
@@ -499,7 +506,7 @@ static int tls_read_result(ove_tls_t tls, int ret, size_t *received)
 	if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
 		return OVE_ERR_NET_CLOSED;
 	if (ret < 0)
-		return OVE_ERR_NOT_SUPPORTED;
+		return tls_out_of_memory(ret) ? OVE_ERR_NO_MEMORY : OVE_ERR_NOT_SUPPORTED;
 	if (received)
 		*received = (size_t)ret;
 	return OVE_OK;

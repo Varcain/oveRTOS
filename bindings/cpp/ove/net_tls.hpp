@@ -118,14 +118,15 @@ class Session
 	/**
 	 * @brief Send encrypted bytes over the TLS session.
 	 *
-	 * Sends at most one TLS record, CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN
-	 * bytes (4 KB by default), per call; call again with the rest until
-	 * all @p len bytes are sent.
+	 * Sends at most one TLS record. The payload can be smaller than
+	 * CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN (4096 bytes by default).
+	 * Use the returned count to send any remaining bytes.
 	 *
 	 * @param[in] data Buffer to send.
 	 * @param[in] len  Buffer length in bytes.
 	 * @return On success, the number of bytes actually sent.  On
-	 *         failure, an `unexpected` @ref Error.
+	 *         failure, an `unexpected` @ref Error (`Error::NoMemory`
+	 *         for an explicit mbedTLS allocation failure).
 	 */
 	[[nodiscard]] Result<size_t> send(const void *data, size_t len) noexcept
 	{
@@ -143,7 +144,8 @@ class Session
 	 * @param[in]  len Buffer capacity in bytes.
 	 * @return On success, the number of bytes received.  On failure,
 	 *         an `unexpected` @ref Error (`Error::NetClosed` for a
-	 *         clean TLS shutdown).
+	 *         clean TLS shutdown, `Error::NoMemory` for an explicit
+	 *         mbedTLS allocation failure).
 	 */
 	[[nodiscard]] Result<size_t> recv(void *buf, size_t len) noexcept
 	{

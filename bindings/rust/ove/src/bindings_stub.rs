@@ -3704,7 +3704,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Send data over an encrypted TLS session.\n\n Sends at most one record, CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN bytes\n (4 KB by default), per call: when @p len is larger, @p sent is less\n than @p len and the caller sends the rest with further calls.\n A nonempty send that makes no progress fails. After a fatal TLS\n error, peer shutdown or ove_tls_close(), further sends and receives\n return @c OVE_ERR_NET_CLOSED.\n\n @param[in]  tls  TLS handle (after successful handshake).\n @param[in]  data Pointer to data to send.\n @param[in]  len  Number of bytes to send.\n @param[out] sent Number of bytes actually sent (may be NULL only when\n                  @p len fits one record).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Send data over an encrypted TLS session.\n\n With a non-NULL @p sent, sends at most one record. The payload can\n be smaller than CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN (4096 bytes by\n default). Use the returned count to send any remaining bytes.\n\n With NULL @p sent, success means the entire buffer was sent across\n as many records as needed. A failure may leave a prefix already sent.\n A nonempty send that makes no progress fails. After a fatal TLS\n error, peer shutdown or ove_tls_close(), further sends and receives\n return @c OVE_ERR_NET_CLOSED.\n\n @param[in]  tls  TLS handle (after successful handshake).\n @param[in]  data Pointer to data to send.\n @param[in]  len  Number of bytes to send.\n @param[out] sent Byte count on success, or NULL to send the entire buffer.\n @return OVE_OK on success, @c OVE_ERR_NO_MEMORY for an explicit mbedTLS\n         allocation failure, or another negative error code on failure."]
     pub fn ove_tls_send(
         tls: ove_tls_t,
         data: *const core::ffi::c_void,
@@ -3713,7 +3713,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Receive data from an encrypted TLS session.\n\n A connected session returns zero bytes immediately when @p len is\n zero. After a fatal TLS error, peer shutdown or ove_tls_close(),\n further sends and receives return @c OVE_ERR_NET_CLOSED.\n\n @param[in]  tls      TLS handle (after successful handshake).\n @param[out] buf      Buffer to receive into.\n @param[in]  len      Buffer size in bytes.\n @param[out] received Number of bytes received (may be NULL).\n @return OVE_OK on success, OVE_ERR_NET_CLOSED if peer closed."]
+    #[doc = " @brief Receive data from an encrypted TLS session.\n\n A connected session returns zero bytes immediately when @p len is\n zero. After a fatal TLS error, peer shutdown or ove_tls_close(),\n further sends and receives return @c OVE_ERR_NET_CLOSED.\n\n @param[in]  tls      TLS handle (after successful handshake).\n @param[out] buf      Buffer to receive into.\n @param[in]  len      Buffer size in bytes.\n @param[out] received Number of bytes received (may be NULL).\n @return OVE_OK on success, @c OVE_ERR_NET_CLOSED if the peer closed,\n         @c OVE_ERR_NO_MEMORY for an explicit mbedTLS allocation failure,\n         or another negative error code on failure."]
     pub fn ove_tls_recv(
         tls: ove_tls_t,
         buf: *mut core::ffi::c_void,

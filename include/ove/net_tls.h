@@ -132,9 +132,12 @@ OVE_NODISCARD int ove_tls_handshake(ove_tls_t tls, ove_socket_t sock, const ove_
 /**
  * @brief Send data over an encrypted TLS session.
  *
- * Sends at most one record, CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN bytes
- * (4 KB by default), per call: when @p len is larger, @p sent is less
- * than @p len and the caller sends the rest with further calls.
+ * With a non-NULL @p sent, sends at most one record. The payload can
+ * be smaller than CONFIG_OVE_NET_TLS_OUT_CONTENT_LEN (4096 bytes by
+ * default). Use the returned count to send any remaining bytes.
+ *
+ * With NULL @p sent, success means the entire buffer was sent across
+ * as many records as needed. A failure may leave a prefix already sent.
  * A nonempty send that makes no progress fails. After a fatal TLS
  * error, peer shutdown or ove_tls_close(), further sends and receives
  * return @c OVE_ERR_NET_CLOSED.
@@ -142,9 +145,9 @@ OVE_NODISCARD int ove_tls_handshake(ove_tls_t tls, ove_socket_t sock, const ove_
  * @param[in]  tls  TLS handle (after successful handshake).
  * @param[in]  data Pointer to data to send.
  * @param[in]  len  Number of bytes to send.
- * @param[out] sent Number of bytes actually sent (may be NULL only when
- *                  @p len fits one record).
- * @return OVE_OK on success, negative error code on failure.
+ * @param[out] sent Byte count on success, or NULL to send the entire buffer.
+ * @return OVE_OK on success, @c OVE_ERR_NO_MEMORY for an explicit mbedTLS
+ *         allocation failure, or another negative error code on failure.
  */
 OVE_NODISCARD int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size_t *sent);
 
@@ -159,7 +162,9 @@ OVE_NODISCARD int ove_tls_send(ove_tls_t tls, const void *data, size_t len, size
  * @param[out] buf      Buffer to receive into.
  * @param[in]  len      Buffer size in bytes.
  * @param[out] received Number of bytes received (may be NULL).
- * @return OVE_OK on success, OVE_ERR_NET_CLOSED if peer closed.
+ * @return OVE_OK on success, @c OVE_ERR_NET_CLOSED if the peer closed,
+ *         @c OVE_ERR_NO_MEMORY for an explicit mbedTLS allocation failure,
+ *         or another negative error code on failure.
  */
 OVE_NODISCARD int ove_tls_recv(ove_tls_t tls, void *buf, size_t len, size_t *received);
 

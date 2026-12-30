@@ -893,10 +893,11 @@ config OVE_NET_TLS_OUT_CONTENT_LEN
     depends on OVE_NET_TLS
     help
       mbedTLS's outgoing record buffer (MBEDTLS_SSL_OUT_CONTENT_LEN),
-      allocated per session.  ove_tls_send() sends at most this much per
-      call, and mbedTLS does not split handshake messages, so a client
-      certificate chain must fit it: 4096 holds a P-256 leaf and an
-      intermediate, not a long RSA chain.  Each byte above the default
+      allocated per session. The usable payload can be smaller. With a
+      byte count, ove_tls_send() sends at most one record per call. With
+      a NULL count it sends the entire buffer across records as needed.
+      A client certificate chain must fit one handshake record. 4096
+      holds a P-256 leaf and an intermediate. Each byte above the default
       adds a byte to every session's memory (see OVE_NET_TLS_HEAP_SIZE).
       Incoming records are always up to 16 KB, as servers may send them.
 
