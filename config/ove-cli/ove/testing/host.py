@@ -1782,11 +1782,11 @@ def test_zig_infer(ove_dir, output_dir):
     return result
 
 
-def _run_zig_bus(ove_dir, output_dir, result, bus, *, debug, zero_heap):
+def _run_zig_owner(ove_dir, output_dir, result, owner, *, debug, zero_heap):
     """Run the Zig owner against the production C front end and host HAL."""
-    suffix = "_debug" if debug else "_zh" if zero_heap else ""
-    native = os.path.join(output_dir, "tests", f"zig_{bus}_c{suffix}")
-    _cmake_build(os.path.join(ove_dir, "tests", "rust_" + bus), native,
+    suffix = ("_debug" if debug else "") + ("_zh" if zero_heap else "")
+    native = os.path.join(output_dir, "tests", f"zig_{owner}_c{suffix}")
+    _cmake_build(os.path.join(ove_dir, "tests", "rust_" + owner), native,
                  extra_args=["-DOVE_ZERO_HEAP=" + ("ON" if zero_heap else "OFF")])
     sizes = Path(native, "ove_storage_sizes.env").read_text()
     Path(native, "zig_storage_sizes.h").write_text("".join(
@@ -1794,25 +1794,24 @@ def _run_zig_bus(ove_dir, output_dir, result, bus, *, debug, zero_heap):
         for line in sizes.splitlines() if "=" in line))
     cmd = [_find_zig(ove_dir), "test", "-target", "native-native-gnu",
            "-ODebug" if debug else "-OReleaseSafe", "--dep", "ove",
-           "-Mroot=" + os.path.join(ove_dir, "tests", "zig", bus + ".zig"),
+           "-Mroot=" + os.path.join(ove_dir, "tests", "zig", owner + ".zig"),
            "-Move=" + os.path.join(ove_dir, "bindings", "zig", "ove", "src", "root.zig"),
            "-I" + native, "-I" + os.path.join(ove_dir, "include"),
            "-I" + os.path.join(ove_dir, "tests", "host", "posix", "include"),
-           "-L" + native, f"-love_{bus}_test", "-lpthread", "-lc"]
+           "-L" + native, f"-love_{owner}_test", "-lpthread", "-lc"]
     rc = _run_owned_test_process(cmd, env=None, timeout=120)
     if rc == 0:
         result.passed += 1
     else:
-        logger.error("Zig %s contracts failed with status %d", bus, rc)
+        logger.error("Zig %s contracts failed with status %d", owner, rc)
         result.failed += 1
-        result.failed_names.append(bus)
+        result.failed_names.append(owner)
 
 
 def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=False):
-    """Check storage and context diagnostics, timers and bus owners."""
-    _run_zig_bus(ove_dir, output_dir, result, "i2c", debug=debug, zero_heap=zero_heap)
-    _run_zig_bus(ove_dir, output_dir, result, "spi", debug=debug, zero_heap=zero_heap)
-    _run_zig_bus(ove_dir, output_dir, result, "uart", debug=debug, zero_heap=zero_heap)
+    """Check storage and context diagnostics, timers and resource owners."""
+    for owner in ("i2c", "spi", "uart", "tcp"):
+        _run_zig_owner(ove_dir, output_dir, result, owner, debug=debug, zero_heap=zero_heap)
     zig = _find_zig(ove_dir)
     gen_dir = os.path.join(output_dir, "tests",
                            "zig_zh_gen" if zero_heap else "zig_gen")

@@ -12,7 +12,6 @@ const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
 const net = @import("net.zig");
-const pin = @import("pin.zig");
 
 /// Supply certificates and keys as DER or PEM. Include the terminating
 /// NUL in each PEM slice's length. For mutual TLS, supply both a client
@@ -68,7 +67,6 @@ pub const Session = struct {
     /// its internal heap or configured pool.
     pub fn connect(allocator: std.mem.Allocator, stream: *net.TcpStream, config: Config) Error!Session {
         if (stream.handle == null) return error.NetClosed;
-        if (pin.zero_heap) stream.tracker.assertSame(stream, "ove.TcpStream");
         const cfg = try config.toNative();
 
         const storage = try allocator.create(c.ove_tls_storage_t);

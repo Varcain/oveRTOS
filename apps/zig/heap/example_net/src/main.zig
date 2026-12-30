@@ -140,7 +140,7 @@ fn testTcp() void {
     std.log.info("=== TCP Socket ===", .{});
 
     testCase("socket_open TCP");
-    var sock = net.TcpStream.create() catch |e| {
+    var sock = net.TcpStream.init(app_allocator) catch |e| {
         failCase("socket_open TCP", errCode(e));
         return;
     };

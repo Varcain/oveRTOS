@@ -6,8 +6,9 @@
 
 //! oveRTOS Zig Networking Example — zero-heap mode.
 //!
-//! Mirrors apps/zig/heap/example_net. The network interface, sockets
-//! and HTTP/MQTT clients use in-place `init`. The network thread uses
+//! Mirrors apps/zig/heap/example_net. TCP uses a caller-owned slot.
+//! The network interface, UDP socket and HTTP/MQTT clients use in-place
+//! initialization. The network thread uses
 //! `spawnIn` with file-scope storage. Protocol pools (lwIP heap,
 //! mbedTLS arena, MQTT rx/tx, HTTP response borrow buffer) live in BSS,
 //! sized at compile time.
@@ -130,8 +131,8 @@ fn testTcp() void {
     std.log.info("=== TCP Socket ===", .{});
 
     testCase("socket_open TCP");
-    var sock: net.TcpStream = undefined;
-    sock.init() catch |e| {
+    var storage: net.TcpStream.Storage = .{};
+    var sock = net.TcpStream.initIn(&storage) catch |e| {
         failCase("socket_open TCP", errCode(e));
         return;
     };

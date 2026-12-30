@@ -80,7 +80,7 @@
 //!
 //! Both allocation modes are supported transparently — the same API works
 //! in either configuration.  Most wrappers (sync, queue, eventgroup, timer,
-//! workqueue, stream, thread, TLS) follow an allocator-aware constructor pattern:
+//! workqueue, stream, thread, TCP, TLS) follow an allocator-aware constructor pattern:
 //!
 //! ```zig
 //! var mtx = try ove.Mutex.create(allocator);
@@ -90,7 +90,7 @@
 //! ```
 //!
 //! With these constructors, substrate storage lives in allocator-managed
-//! memory and the wrapper can move by value. Threads, queues, timers,
+//! memory and the wrapper can move by value. TCP streams, threads, queues, timers,
 //! workqueues and work items also accept typed caller-owned `Storage`
 //! slots in either heap mode. The wrapper can still move. Keep each
 //! slot exclusive and stationary through successful cleanup.
@@ -102,7 +102,7 @@
 //! `FixedBufferAllocator` over a `.bss` byte buffer.
 //!
 //! A handful of subsystems whose handle type is forced by the C layer
-//! (`NetIf`, `TcpStream`, `UdpSocket`, `Model`, `net_http.Client`,
+//! (`NetIf`, `UdpSocket`, `Model`, `net_http.Client`,
 //! `net_mqtt.Client`) still ship a per-mode shape:
 //! heap mode is value-returning (`create()`); zero-heap mode uses
 //! two-phase init (`var iface: NetIf = undefined; try iface.init()`).

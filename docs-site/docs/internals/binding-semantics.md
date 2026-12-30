@@ -1082,6 +1082,25 @@ layouts.
 
 ---
 
+## Zig TCP ownership
+
+Replace heap `TcpStream.create()` with `TcpStream.init(allocator)` and
+zero-heap in-place initialization with `TcpStream.initIn(&slot)`. Both
+return movable owners. On the POSIX test host, opening a TCP socket now
+requests `SO_REUSEADDR` in both modes.
+
+Accept returns a new owner. Pass an allocator to `accept` or a separate
+`TcpStream.Storage` initialized with `.{}` to `acceptIn`. Allocation failure
+(`error.OutOfMemory`) or a claimed slot (`error.Busy`) leaves pending
+connections queued. A timeout releases the reservation for retry.
+
+Keep the allocator alive or the slot stationary through `deinit()`.
+Transfer ownership by retiring the source after a move. Serialize moves
+and cleanup with all uses, including [TLS sessions](#tls-sessions).
+Repeated cleanup on the same variable is safe.
+
+---
+
 ## TLS sessions
 
 Supply a CA certificate and hostname. Each binding combines setup and the

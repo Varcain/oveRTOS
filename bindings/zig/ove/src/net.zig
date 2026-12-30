@@ -7,12 +7,10 @@
 //! Networking primitives for oveRTOS.
 //!
 //! Provides typed wrappers for BSD-like sockets (TCP and UDP), network
-//! interface management, DNS resolution, and socket addresses.  Resource
-//! types use a per-mode shape: heap mode is value-returning and movable;
-//! zero-heap mode embeds storage and uses two-phase init.  Cleanup is
-//! single-owner in both modes: `deinit` takes `*Self`, clears the handle,
-//! and is idempotent — a redundant `defer x.deinit()` after an explicit
-//! `deinit()` is a safe no-op.
+//! interface management, DNS resolution, and socket addresses. TCP streams
+//! use an allocator or caller-owned storage in either mode. NetIf and
+//! UdpSocket embed storage and require in-place init in zero-heap mode.
+//! Call deinit on the owning variable after use.
 //!
 //! FreeRTOS DNS uses the same exact finite tick conversion and
 //! portMAX_DELAY - 1 saturation for its completion wait. A zero argument
@@ -206,135 +204,107 @@ const ZeroHeapNetIf = struct {
 // TcpStream
 // ---------------------------------------------------------------------------
 
-/// TCP stream socket.
-pub const TcpStream = if (pin.zero_heap) ZeroHeapTcpStream else HeapTcpStream;
-
-const HeapTcpStream = struct {
+/// Movable single owner. Retire the source after a move and stop all
+/// users before moving or closing. Keep backing alive until deinit returns.
+pub const TcpStream = struct {
+    allocator: ?std.mem.Allocator,
+    slot: ?*Storage,
     handle: c.ove_socket_t,
 
-    pub fn create() Error!TcpStream {
-        var h: c.ove_socket_t = null;
-        try err.fromCode(c.ove_socket_create(&h, c.OVE_AF_INET, c.OVE_SOCK_STREAM));
-        return .{ .handle = h };
+    const enabled = @hasDecl(c, "CONFIG_OVE_NET");
+    const Incoming = struct { listener: c.ove_socket_t, timeout_ns: u64 };
+
+    /// Initialize with .{} and keep stationary until deinit returns.
+    pub const Storage = if (enabled) struct {
+        claimed: std.atomic.Value(bool) = .init(false),
+        native: c.ove_socket_storage_t = undefined,
+    } else struct {};
+
+    pub fn init(allocator: std.mem.Allocator) Error!TcpStream {
+        return allocate(allocator, null);
     }
 
-    /// Idempotent — see HeapNetIf.deinit.
-    pub fn deinit(self: *TcpStream) void {
-        if (self.handle == null) return;
-        c.ove_socket_destroy(self.handle);
-        self.handle = null;
+    pub fn initIn(slot: *Storage) Error!TcpStream {
+        return start(slot, null);
     }
 
-    pub fn connect(self: *TcpStream, addr: Address, timeout_ns: u64) Error!void {
-        try err.fromCode(c.ove_socket_connect(self.handle, &addr.inner, timeout_ns));
+    /// Reserve client storage before waiting for a connection.
+    pub fn accept(self: *TcpStream, allocator: std.mem.Allocator, timeout_ns: u64) Error!TcpStream {
+        return allocate(allocator, .{ .listener = self.handle, .timeout_ns = timeout_ns });
     }
 
-    pub fn send(self: *TcpStream, data: []const u8) Error!usize {
-        var sent: usize = 0;
-        try err.fromCode(c.ove_socket_send(self.handle, data.ptr, data.len, &sent));
-        return sent;
+    /// A busy slot leaves pending connections queued.
+    pub fn acceptIn(self: *TcpStream, slot: *Storage, timeout_ns: u64) Error!TcpStream {
+        return start(slot, .{ .listener = self.handle, .timeout_ns = timeout_ns });
     }
 
-    /// Send the entire buffer, looping over `send` until every byte is
-    /// written.  A single `send` may commit only part of `data`.
-    pub fn sendAll(self: *TcpStream, data: []const u8) Error!void {
-        var total: usize = 0;
-        while (total < data.len) {
-            total += try self.send(data[total..]);
+    fn allocate(allocator: std.mem.Allocator, incoming: ?Incoming) Error!TcpStream {
+        if (!enabled) return error.NotSupported;
+        const slot = try allocator.create(Storage);
+        errdefer allocator.destroy(slot);
+        slot.* = .{};
+        var stream = try start(slot, incoming);
+        stream.allocator = allocator;
+        return stream;
+    }
+
+    fn start(slot: *Storage, incoming: ?Incoming) Error!TcpStream {
+        if (!enabled) return error.NotSupported;
+        if (slot.claimed.cmpxchgStrong(false, true, .acquire, .monotonic) != null) return error.Busy;
+        errdefer slot.claimed.store(false, .release);
+
+        slot.native = std.mem.zeroes(c.ove_socket_storage_t);
+        var handle: c.ove_socket_t = null;
+        if (incoming) |request| {
+            try err.fromCode(c.ove_socket_accept(request.listener, &handle, &slot.native, request.timeout_ns));
+        } else {
+            try err.fromCode(c.ove_socket_open(&handle, &slot.native, c.OVE_AF_INET, c.OVE_SOCK_STREAM));
         }
-    }
-
-    pub fn recv(self: *TcpStream, buf: []u8, timeout_ns: u64) Error!usize {
-        var received: usize = 0;
-        try err.fromCode(c.ove_socket_recv(self.handle, buf.ptr, buf.len, &received, timeout_ns));
-        return received;
-    }
-
-    pub fn bind(self: *TcpStream, addr: Address) Error!void {
-        try err.fromCode(c.ove_socket_bind(self.handle, &addr.inner));
-    }
-
-    pub fn listen(self: *TcpStream, backlog: i32) Error!void {
-        try err.fromCode(c.ove_socket_listen(self.handle, backlog));
-    }
-
-    pub fn accept(self: *TcpStream, timeout_ns: u64) Error!TcpStream {
-        var h: c.ove_socket_t = null;
-        try err.fromCode(c.ove_socket_accept(self.handle, &h, null, timeout_ns));
-        return .{ .handle = h };
-    }
-};
-
-const ZeroHeapTcpStream = struct {
-    storage: c.ove_socket_storage_t,
-    handle: c.ove_socket_t,
-    tracker: pin.Tracker,
-
-    pub fn init(self: *TcpStream) Error!void {
-        self.storage = std.mem.zeroes(c.ove_socket_storage_t);
-        self.handle = null;
-        self.tracker = .{};
-        try err.fromCode(c.ove_socket_open(&self.handle, &self.storage, c.OVE_AF_INET, c.OVE_SOCK_STREAM));
-        self.tracker.record(self);
+        return .{ .allocator = null, .slot = slot, .handle = handle };
     }
 
     pub fn deinit(self: *TcpStream) void {
-        self.tracker.assertSame(self, "ove.TcpStream");
-        if (self.handle == null) return;
+        if (!enabled) return;
+        const slot = self.slot orelse return;
         c.ove_socket_close(self.handle);
         self.handle = null;
-        self.tracker.clear();
+        self.slot = null;
+        if (self.allocator) |allocator| allocator.destroy(slot) else slot.claimed.store(false, .release);
     }
 
     pub fn connect(self: *TcpStream, addr: Address, timeout_ns: u64) Error!void {
-        self.tracker.assertSame(self, "ove.TcpStream");
         try err.fromCode(c.ove_socket_connect(self.handle, &addr.inner, timeout_ns));
     }
 
     pub fn send(self: *TcpStream, data: []const u8) Error!usize {
-        self.tracker.assertSame(self, "ove.TcpStream");
         var sent: usize = 0;
         try err.fromCode(c.ove_socket_send(self.handle, data.ptr, data.len, &sent));
         return sent;
     }
 
     /// Send the entire buffer, looping over `send` until every byte is
-    /// written.  A single `send` may commit only part of `data`.
+    /// written. A send that makes no progress returns error.NetClosed.
     pub fn sendAll(self: *TcpStream, data: []const u8) Error!void {
-        self.tracker.assertSame(self, "ove.TcpStream");
         var total: usize = 0;
         while (total < data.len) {
-            total += try self.send(data[total..]);
+            const sent = try self.send(data[total..]);
+            if (sent == 0) return error.NetClosed;
+            total += sent;
         }
     }
 
     pub fn recv(self: *TcpStream, buf: []u8, timeout_ns: u64) Error!usize {
-        self.tracker.assertSame(self, "ove.TcpStream");
         var received: usize = 0;
         try err.fromCode(c.ove_socket_recv(self.handle, buf.ptr, buf.len, &received, timeout_ns));
         return received;
     }
 
     pub fn bind(self: *TcpStream, addr: Address) Error!void {
-        self.tracker.assertSame(self, "ove.TcpStream");
         try err.fromCode(c.ove_socket_bind(self.handle, &addr.inner));
     }
 
     pub fn listen(self: *TcpStream, backlog: i32) Error!void {
-        self.tracker.assertSame(self, "ove.TcpStream");
         try err.fromCode(c.ove_socket_listen(self.handle, backlog));
-    }
-
-    /// Accept an incoming connection into the caller-supplied `client`.
-    /// `client` must arrive `undefined`; on success it is fully initialised
-    /// and the caller becomes responsible for `client.deinit()`.
-    pub fn accept(self: *TcpStream, client: *TcpStream, timeout_ns: u64) Error!void {
-        self.tracker.assertSame(self, "ove.TcpStream");
-        client.storage = std.mem.zeroes(c.ove_socket_storage_t);
-        client.handle = null;
-        client.tracker = .{};
-        try err.fromCode(c.ove_socket_accept(self.handle, &client.handle, &client.storage, timeout_ns));
-        client.tracker.record(client);
     }
 };
 

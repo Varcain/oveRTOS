@@ -651,6 +651,27 @@ The language bindings provide networking wrappers with these type mappings:
 | HTTP client cleanup | `ove_http_client_deinit` / `ove_http_client_destroy` | Destructor | `Drop` | `defer client.deinit()` |
 | HTTP response cleanup | `ove_http_response_free` | Destructor | Heap buffers freed on drop | `defer resp.destroy()` |
 
+### Zig TCP streams
+
+Both heap modes support an explicit allocator or a caller-owned slot.
+After binding and listening, accept directly into fresh storage.
+
+```zig
+var listener = try ove.TcpStream.init(allocator);
+defer listener.deinit();
+try listener.bind(addr);
+try listener.listen(1);
+
+var slot: ove.TcpStream.Storage = .{};
+var client = try listener.acceptIn(&slot, timeout_ns);
+defer client.deinit();
+```
+
+Use `TcpStream.initIn(&slot)` for a caller-backed listener or outbound
+stream and `listener.accept(allocator, timeout_ns)` for an allocated client.
+Each accepted client remains open after listener cleanup. See
+[Zig TCP ownership](../internals/binding-semantics.md#zig-tcp-ownership).
+
 ### HTTP Response Lifetime
 
 In zero-heap builds, moving a C++ response or copying a Zig slice leaves

@@ -7,7 +7,7 @@
 //! Internal helpers for embedded-storage RTOS wrappers.
 //!
 //! A handful of subsystems whose handle types are forced by the C layer
-//! (`NetIf`, `TcpStream`/`UdpSocket`, `Model`, `net_http.Client`,
+//! (`NetIf`, `UdpSocket`, `Model`, `net_http.Client`,
 //! `net_mqtt.Client`) embed kernel-object
 //! storage as a struct field under `CONFIG_OVE_ZERO_HEAP=y`.  In heap
 //! mode those wrappers carry a bare handle; the storage field is absent.
