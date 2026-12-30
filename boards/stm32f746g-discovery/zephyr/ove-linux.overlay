@@ -36,6 +36,10 @@
 	interrupts = <37 3>;
 };
 
+&usart6 {
+	interrupts = <71 3>;
+};
+
 &exti {
 	interrupts = <6 3>, <7 3>, <8 3>, <9 3>, <10 3>, <23 3>, <40 3>;
 };

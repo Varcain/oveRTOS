@@ -1,0 +1,6 @@
+/ {
+    chosen { zephyr,console = &usart3; };
+    usart1: no-callback { compatible = "test,uart"; };
+    usart2: data-port { compatible = "test,uart"; };
+    usart3: console-port { compatible = "test,uart"; };
+};

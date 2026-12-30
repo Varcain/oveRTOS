@@ -8,7 +8,9 @@ Multi-instance UART driver with configurable baud rate and framing, interrupt-dr
 
 Each instance has one owner. The common layer accepts indices 0–999 on NuttX and POSIX and 0–31 elsewhere. The backend determines which ports exist. A competing open returns `OVE_ERR_BUSY` until cleanup finishes. Both open functions leave the output handle unchanged on failure.
 
-Use `OVE_UART_DATA` to select the board data port. On STM32F746G-Discovery with FreeRTOS this selects USART6 on the Arduino header (PC6 TX, PC7 RX). Instance 0 is reserved for the USART1 console and returns `OVE_ERR_BUSY`. Other indices are invalid on this board with FreeRTOS. Simulators retain their native mapping for index 1.
+Use `OVE_UART_DATA` to select the board data port. On STM32F746G-Discovery with FreeRTOS or Zephyr this selects USART6 on the Arduino header (PC6 TX, PC7 RX). Instance 0 is reserved for the USART1 console and returns `OVE_ERR_BUSY`. These backends reject other indices on this board. Simulators retain their native mapping for index 1.
+
+Zephyr reserves the device selected by `zephyr,console` on all boards. Its byte-oriented RX path rejects nine data bits with `OVE_ERR_NOT_SUPPORTED`. Open and close from thread context on single-core targets.
 
 Give each static owner separate storage and a separate RX buffer of at least `cfg.rx_buf_size` bytes through deinit. A reader can run alongside a writer. Writes and flushes share a TX mutex with an unlimited lock wait, even for timed writes.
 

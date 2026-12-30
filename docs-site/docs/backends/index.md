@@ -82,7 +82,7 @@ What each `ove_*` peripheral wrapper resolves to per backend. These are useful w
 | Backend | Implementation |
 |---|---|
 | FreeRTOS/STM32 | `HAL_UART_Init()`, RXNE interrupt, `HAL_UART_Transmit()` |
-| Zephyr | `uart_configure()`, IRQ callback via `uart_irq_rx_ready()` |
+| Zephyr | `uart_configure()`, IRQ-driven byte RX and polled TX. F746 uses USART6 for `OVE_UART_DATA` and reserves USART1 for the console. |
 | NuttX | `/dev/ttyS*`, termios, RX polling thread |
 
 ### SPI (`ove/spi.h`)
