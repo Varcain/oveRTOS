@@ -996,6 +996,30 @@ fn testThreadSetPriority() !void {
     ove.thread.sleepMs(50);
 }
 
+const EmptyPriorityProbe = struct {
+    empty: Thread(4096),
+    ready: std.atomic.Value(usize) = .init(0),
+};
+
+fn emptyPriorityWorker(stop: ove.StopToken, probe: *EmptyPriorityProbe) void {
+    probe.empty.setPriority(.high);
+    probe.ready.store(1, .release);
+    while (!stop.isStopped()) ove.thread.sleepMs(1);
+}
+
+fn testThreadEmptySetPriority() !void {
+    var probe = EmptyPriorityProbe{ .empty = try Thread(4096).spawn(test_allocator, .{}, threadEntry, .{}) };
+    probe.empty.deinit();
+    var t = try Thread(4096).spawn(test_allocator, .{ .name = "emptyprio", .priority = .normal }, emptyPriorityWorker, .{&probe});
+    defer t.deinit();
+    try expectEqual(usize, 1, waitNonZero(&probe.ready, 1000));
+    var buf: [16]ove.thread.ThreadInfo = undefined;
+    for (try ove.thread.threadList(&buf)) |*info| {
+        if (std.mem.eql(u8, info.name(), "emptyprio")) return expect(info.prio() == .normal);
+    }
+    return error.TestUnexpectedResult;
+}
+
 fn testPriorityScale() !void {
     const P = ove.Priority;
     const mid = P.normal.above(1);
@@ -2471,6 +2495,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .name = "yield_no_crash", .func = testThreadYieldNoCrash },
         .{ .name = "get_self", .func = testThreadGetSelf },
         .{ .name = "set_priority", .func = testThreadSetPriority },
+        .{ .name = "empty_set_priority", .func = testThreadEmptySetPriority },
         .{ .name = "priority_scale", .func = testPriorityScale },
         .{ .name = "between_anchors", .func = testThreadBetweenAnchors },
         .{ .name = "get_state_running", .func = testThreadGetStateRunning },

@@ -20,6 +20,7 @@
 #endif
 #ifdef CONFIG_OVE_RTOS_NUTTX
 #include <pthread.h>
+#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -929,6 +930,32 @@ static void test_thread_list_priority(void **state)
 	assert_int_equal(after_set, moved);
 }
 
+static void entry_set_self_priority(void *arg)
+{
+	ove_thread_set_priority(NULL, OVE_PRIO_HIGH);
+	ove_thread_set_priority(NULL, (ove_prio_t)(OVE_PRIO_MAX + 1));
+	entry_spin_flagged(arg);
+}
+
+static void test_set_self_priority(void **state)
+{
+	(void)state;
+	size_t count = 0;
+	if (ove_thread_list(s_list_info, LIST_INFO_MAX, &count) == OVE_ERR_NOT_SUPPORTED)
+		skip();
+	atomic_store(&g_flag, 0);
+	atomic_store(&g_keep_running, 1);
+	ove_thread_t h = NULL;
+	OVE_TEST_ASSERT_OK(ove_test_thread_run(&h, &s_th_storage, "tselfp", entry_set_self_priority,
+					       NULL, s_th_stack, 4096));
+	bool ran = wait_for_atomic(&g_flag, 1, 1000);
+	int priority = listed_priority("tselfp");
+	atomic_store(&g_keep_running, 0);
+	OVE_TEST_ASSERT_OK(ove_test_thread_destroy(h));
+	assert_true(ran);
+	assert_int_equal(priority, OVE_PRIO_HIGH);
+}
+
 /* 21. A buffer too small for every thread is filled and reported as
  * truncated; one large enough is not.  Two spinners keep at least two threads
  * listed even where only oveRTOS-created threads are (the host backend); the
@@ -1278,6 +1305,9 @@ struct native_identity_probe {
 	pid_t owner_pid;
 	pid_t worker_pid;
 	pid_t worker_tid;
+	struct sched_param owner_initial;
+	struct sched_param owner_current;
+	struct sched_param worker_current;
 	int worker_stop;
 	int owner_state_during_sleep;
 	int worker_key_was_empty;
@@ -1293,6 +1323,12 @@ static void *native_identity_worker(void *arg)
 	struct native_identity_probe *p = arg;
 	p->worker_pid = getpid();
 	p->worker_tid = gettid();
+	if (sched_getparam(p->owner_pid, &p->owner_initial) < 0)
+		p->error = errno;
+	ove_thread_set_priority(NULL, OVE_PRIO_HIGH);
+	if (sched_getparam(0, &p->worker_current) < 0 ||
+	    sched_getparam(p->owner_pid, &p->owner_current) < 0)
+		p->error = errno;
 	p->worker_before = ove_thread_get_self();
 	p->worker_stop = ove_thread_should_stop(p->worker_before);
 	p->worker_key_was_empty = pthread_getspecific(p->key) == NULL;
@@ -1382,6 +1418,8 @@ static void test_native_pthread_has_no_ove_identity(void **state)
 		assert_true(owner_matches);
 		assert_int_equal(p.owner_pid, p.worker_pid);
 		assert_int_not_equal(p.worker_pid, p.worker_tid);
+		assert_int_equal(p.owner_current.sched_priority, p.owner_initial.sched_priority);
+		assert_true(p.worker_current.sched_priority > p.owner_initial.sched_priority);
 		assert_null(p.worker_before);
 		assert_null(p.worker_after);
 		assert_false(p.worker_stop);
@@ -1498,6 +1536,7 @@ int test_thread_run(void)
 		cmocka_unit_test(test_create_priority_out_of_range),
 		cmocka_unit_test_teardown(test_priority_between_anchors, teardown_stop_spin),
 		cmocka_unit_test_teardown(test_thread_list_priority, teardown_stop_spin),
+		cmocka_unit_test(test_set_self_priority),
 		cmocka_unit_test_teardown(test_thread_list_truncates, teardown_stop_spin),
 		cmocka_unit_test_teardown(test_thread_list_names_are_copies, teardown_stop_spin),
 #ifndef CONFIG_OVE_ZERO_HEAP

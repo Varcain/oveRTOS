@@ -593,7 +593,9 @@ pub fn Thread(comptime stack_size: usize) type {
             }
         }
 
+        /// Change the thread's priority. An empty owner does nothing.
         pub fn setPriority(self: Self, priority: Priority) void {
+            if (self.handle == null) return;
             c.ove_thread_set_priority(self.handle, @intFromEnum(priority));
         }
 

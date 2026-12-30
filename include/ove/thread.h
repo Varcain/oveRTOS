@@ -274,7 +274,11 @@ ove_thread_t ove_thread_get_self(void);
 /**
  * @brief Change the scheduling priority of a thread.
  *
- * @param[in] handle  Thread to modify.
+ * Call from a running task. The POSIX host records the requested priority
+ * for ove_thread_list() and leaves OS scheduling unchanged. On that host,
+ * NULL has no effect when the caller was created outside oveRTOS.
+ *
+ * @param[in] handle  Thread to modify, or NULL for the calling thread.
  * @param[in] prio    New priority, at most @ref OVE_PRIO_MAX; a larger value
  *                    leaves the priority unchanged.
  */

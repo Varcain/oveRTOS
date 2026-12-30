@@ -55,7 +55,9 @@ stateDiagram-v2
 
 Priorities form a scale from 0 to `OVE_PRIO_MAX` (31); the constants above are named anchors on it, and every value in between is a valid priority as well. `OVE_PRIO_ABOVE(p, n)` and `OVE_PRIO_BELOW(p, n)` step `n` levels from a priority, clamped to the scale, for example `OVE_PRIO_ABOVE(OVE_PRIO_NORMAL, 1)` for a thread that must preempt `OVE_PRIO_NORMAL` work but stay below `OVE_PRIO_ABOVE_NORMAL`. Thread and workqueue creation reject a priority above `OVE_PRIO_MAX` with `OVE_ERR_INVALID_PARAM`; `ove_thread_set_priority()` ignores one.
 
-Each backend maps the 32 values to 32 distinct native priorities, so the order between any two values holds on every RTOS. Higher values mean higher scheduling priority on all backends.
+Each RTOS maps the 32 values to 32 distinct native priorities. Higher values mean higher scheduling priority.
+
+From a running task, pass `NULL` to `ove_thread_set_priority()` to change the calling thread's priority. This includes native NuttX pthreads sharing a task group. The POSIX host records the requested priority for `ove_thread_list()` and leaves OS scheduling unchanged. On the host, `NULL` has no effect for callers created outside oveRTOS.
 
 The bindings use the same scale: C++ has `ove::prio_above(p, n)` / `ove::prio_below(p, n)`, Rust `Priority::Normal.above(n)` (with `level()` and `Priority::from_level()`), and Zig `ove.Priority.normal.above(n)` (with `level()` and `fromLevel()`).
 
@@ -222,7 +224,7 @@ int start_worker(void)
 | `ove_thread_create_with_cleanup` | `int (ove_thread_t *handle, const char *name, ove_thread_fn entry, void *arg, ove_prio_t priority, size_t stack_size, void (*discard)(void *))` | Same as `ove_thread_create` with optional [cleanup before entry](#cleanup-before-entry). |
 | `ove_thread_destroy` | `int (ove_thread_t handle)` | Join and free a heap thread or delete it before FreeRTOS scheduler startup and invoke any registered cleanup. Heap mode only. Returns `OVE_ERR_WOULD_BLOCK` from an ISR. |
 | `ove_thread_get_self` | `ove_thread_t (void)` | Return the handle of the currently executing thread: valid from the first statement of an oveRTOS thread's entry, NULL on a thread oveRTOS did not create. Task context only; NULL from an ISR. |
-| `ove_thread_set_priority` | `void (ove_thread_t handle, ove_prio_t prio)` | Change the scheduling priority of a thread at runtime. |
+| `ove_thread_set_priority` | `void (ove_thread_t handle, ove_prio_t prio)` | Call from a running task. Pass a thread handle or `NULL` for the caller. |
 | `ove_thread_sleep_ms` | `void (uint32_t ms)` | Block the calling thread for at least `ms` milliseconds. Passing `0` yields for one scheduler tick. Returns immediately from an ISR. |
 | `ove_thread_yield` | `void (void)` | Voluntarily relinquish the CPU to another ready thread of equal or higher priority. |
 | `ove_thread_start_scheduler` | `void (void)` | Start the RTOS scheduler. Usually called indirectly via `ove_run()`. Does not return on most platforms. |

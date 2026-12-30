@@ -1070,7 +1070,7 @@ unsafe extern "C" {
     pub fn ove_thread_get_self() -> ove_thread_t;
 }
 unsafe extern "C" {
-    #[doc = " @brief Change the scheduling priority of a thread.\n\n @param[in] handle  Thread to modify.\n @param[in] prio    New priority, at most @ref OVE_PRIO_MAX; a larger value\n                    leaves the priority unchanged."]
+    #[doc = " @brief Change the scheduling priority of a thread.\n\n Call from a running task. The POSIX host records the requested priority\n for ove_thread_list() and leaves OS scheduling unchanged. On that host,\n NULL has no effect when the caller was created outside oveRTOS.\n\n @param[in] handle  Thread to modify, or NULL for the calling thread.\n @param[in] prio    New priority, at most @ref OVE_PRIO_MAX; a larger value\n                    leaves the priority unchanged."]
     pub fn ove_thread_set_priority(handle: ove_thread_t, prio: ove_prio_t);
 }
 unsafe extern "C" {

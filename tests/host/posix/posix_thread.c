@@ -451,9 +451,9 @@ void ove_thread_set_priority(ove_thread_t handle, ove_prio_t prio)
 	 * than SCHED_OTHER, so the OS-level priority stays as-is. We
 	 * still record the requested value so ove_thread_list reports
 	 * it and backend-neutral code sees a round-trip. */
-	struct ove_thread *t = handle;
+	struct ove_thread *t = handle ? handle : tls_current;
 	if (t && (unsigned)prio <= OVE_PRIO_MAX)
-		t->priority = (uint8_t)prio;
+		__atomic_store_n(&t->priority, (uint8_t)prio, __ATOMIC_RELAXED);
 }
 
 void ove_thread_sleep_ms(uint32_t ms)
@@ -786,8 +786,8 @@ int ove_thread_list(struct ove_thread_info *out, size_t max_count, size_t *actua
 		out[count].trace_id = (uintptr_t)t;
 		out[count].generation = t->generation;
 		snapshot_state(t, &out[count]);
-		out[count].priority = t->priority;
-		out[count].native_priority = t->priority; /* the host records the ove priority */
+		out[count].priority = __atomic_load_n(&t->priority, __ATOMIC_RELAXED);
+		out[count].native_priority = out[count].priority;
 		int final_stack = out[count].state == OVE_THREAD_STATE_TERMINATED &&
 				  t->stack_headroom_valid && t->stack_size >= t->stack_headroom;
 		out[count].stack_used = final_stack ? t->stack_size - t->stack_headroom : 0;

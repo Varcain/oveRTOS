@@ -398,7 +398,8 @@ void ove_thread_set_priority(ove_thread_t handle, ove_prio_t prio)
 		return;
 	param.sched_priority = ove_nuttx_map_priority(prio);
 
-	pid_t pid = (handle != NULL) ? __atomic_load_n(&handle->pid, __ATOMIC_RELAXED) : getpid();
+	/* PID zero selects the caller even when a pthread shares its group's PID. */
+	pid_t pid = (handle != NULL) ? __atomic_load_n(&handle->pid, __ATOMIC_RELAXED) : 0;
 	sched_setparam(pid, &param);
 }
 
