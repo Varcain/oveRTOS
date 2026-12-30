@@ -37,10 +37,11 @@ typedef enum { BUFFER_FIRST_HALF = 0, BUFFER_SECOND_HALF = 1 } buffer_phase_t;
  * The board overrides this to configure the audio codec (e.g. WM8994)
  * via I2C register writes after the I2S bus is configured.
  */
-__attribute__((weak)) void ove_board_audio_codec_init(uint32_t sample_rate, int input_device)
+__attribute__((weak)) int ove_board_audio_codec_init(uint32_t sample_rate, int input_device)
 {
 	(void)sample_rate;
 	(void)input_device;
+	return OVE_OK;
 }
 
 /* ========================================================================= */
@@ -447,7 +448,11 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		}
 
 		/* Board-specific codec init (WM8994 etc.) */
-		ove_board_audio_codec_init(cfg->fmt.sample_rate, cfg->i2s.input_device);
+		ret = ove_board_audio_codec_init(cfg->fmt.sample_rate, cfg->i2s.input_device);
+		if (ret != OVE_OK) {
+			i2s_sink_destroy(ctx);
+			return ret;
+		}
 
 		/* Register ISR callbacks with sink context as user_data */
 		ove_i2s_set_tx_callback(ctx->i2s, audio_tx_complete_callback, ctx);
@@ -455,12 +460,8 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 
 		int idx = ove_audio_graph_add_node_n(g, &i2s_sink_ops, ctx, name, name_len,
 						     OVE_AUDIO_NODE_SINK);
-		if (idx < 0) {
-			ove_i2s_deinit(ctx->i2s);
-			ctx->i2s = NULL;
-			ctx->graph = NULL;
-			ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);
-		}
+		if (idx < 0)
+			i2s_sink_destroy(ctx);
 		return idx;
 	}
 #endif

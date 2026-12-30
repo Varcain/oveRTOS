@@ -226,6 +226,12 @@ from registration through deinit. Stopping retains ownership for restart.
 Deinitializing the graph releases the device (on Zephyr, reuse keeps the
 initial hardware sample rate).
 
+On FreeRTOS, I2S sink registration returns any error reported by the board's
+codec setup. You can retry on the same graph without registering an existing
+source again. On STM32F746G-Discovery, an unexpected WM8994 ID returns
+`OVE_ERR_NOT_FOUND`. A reported reset or initialization failure returns
+`OVE_ERR_IO`.
+
 ## Custom Nodes
 
 Implement the `ove_audio_node_ops` vtable to create custom processing nodes:

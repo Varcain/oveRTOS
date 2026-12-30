@@ -25,6 +25,8 @@ static int failures;
 static int stub_i2s_open_rc = OVE_OK;
 static int stub_i2s_open_calls;
 static int stub_i2s_close_calls;
+extern int stub_codec_rc;
+extern int stub_codec_calls;
 
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 {
@@ -36,7 +38,8 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 
 void ove_hal_i2s_close(ove_i2s_t i2s)
 {
-	(void)i2s;
+	if (stub_codec_rc != OVE_OK)
+		CHECK(i2s->tx_cb == NULL && i2s->rx_cb == NULL);
 	stub_i2s_close_calls++;
 }
 
@@ -158,6 +161,21 @@ static struct ove_audio_graph *driver_sink_graph(void)
 
 #include "admission_common.h"
 
+static void check_codec_failure(struct ove_audio_graph *g, int error)
+{
+	unsigned int nodes = g->node_count;
+	int calls = stub_codec_calls;
+	int closes = stub_i2s_close_calls;
+
+	stub_codec_rc = error;
+	CHECK(ove_audio_device_sink(g, &base_cfg, "sink") == error);
+	stub_codec_rc = OVE_OK;
+	CHECK(stub_codec_calls == calls + 1);
+	CHECK(stub_i2s_close_calls == closes + 1);
+	CHECK(g->node_count == nodes);
+	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
+}
+
 static void test_freertos_setup_failures(void)
 {
 	struct ove_audio_graph a;
@@ -182,15 +200,21 @@ static void test_freertos_setup_failures(void)
 	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
 	CHECK(ove_audio_graph_init(&b, 128) == OVE_OK);
 	stub_i2s_open_rc = OVE_ERR_IO;
+	int calls_before = stub_codec_calls;
+	int closes_before = stub_i2s_close_calls;
 	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == OVE_ERR_IO);
+	CHECK(stub_codec_calls == calls_before && stub_i2s_close_calls == closes_before);
 	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
 	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
 
-	/* Retry after setup failure succeeds. */
 	stub_i2s_open_rc = OVE_OK;
+	check_codec_failure(&a, OVE_ERR_BUSY);
+	CHECK(ove_audio_owner == NULL && ove_audio_directions == 0);
+
+	/* Retry after setup failure succeeds. */
 	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == 0);
 	CHECK(g_sink_ctx.i2s != NULL);
-	int closes_before = stub_i2s_close_calls;
+	closes_before = stub_i2s_close_calls;
 	ove_audio_graph_deinit(&a);
 	CHECK(stub_i2s_close_calls == closes_before + 1);
 	CHECK(g_sink_ctx.i2s == NULL);
@@ -199,15 +223,24 @@ static void test_freertos_setup_failures(void)
 	CHECK(ove_audio_graph_init(&a, 128) == OVE_OK);
 	CHECK(ove_audio_device_source(&a, &base_cfg, "src") == 0);
 	stub_i2s_open_rc = OVE_ERR_IO;
+	calls_before = stub_codec_calls;
+	closes_before = stub_i2s_close_calls;
 	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == OVE_ERR_IO);
+	CHECK(stub_codec_calls == calls_before && stub_i2s_close_calls == closes_before);
 	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
 	CHECK(ove_audio_owner == &a);
 	CHECK(ove_audio_directions == (1u << (unsigned int)OVE_AUDIO_NODE_SOURCE));
 	CHECK(i2s_source_process(&g_source_ctx, NULL, &out_buf) == OVE_ERR_NOT_SUPPORTED);
 	CHECK(ove_audio_device_sink(&b, &base_cfg, "other") == OVE_ERR_BUSY);
 
-	/* Retrying sink after clearing failure succeeds. */
 	stub_i2s_open_rc = OVE_OK;
+	check_codec_failure(&a, OVE_ERR_IO);
+	CHECK(ove_audio_owner == &a);
+	CHECK(ove_audio_directions == (1u << (unsigned int)OVE_AUDIO_NODE_SOURCE));
+	CHECK(i2s_source_process(&g_source_ctx, NULL, &out_buf) == OVE_ERR_NOT_SUPPORTED);
+	CHECK(ove_audio_device_sink(&b, &base_cfg, "other") == OVE_ERR_BUSY);
+
+	/* Retrying sink after clearing failure succeeds. */
 	CHECK(ove_audio_device_sink(&a, &base_cfg, "sink") == 1);
 	CHECK(g_sink_ctx.i2s != NULL);
 	ove_audio_graph_deinit(&a);

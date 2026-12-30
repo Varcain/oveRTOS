@@ -11,7 +11,7 @@ function(ove_add_native_audio_test backend suffix)
         ${POSIX_CORE_DIR}/posix_irq.c
     )
     if(backend STREQUAL "freertos")
-        list(APPEND sources ${OVE_SRC}/ove_i2s.c)
+        list(APPEND sources ${OVE_SRC}/ove_i2s.c test_freertos_codec.c)
     endif()
 
     add_executable(${target} ${sources})

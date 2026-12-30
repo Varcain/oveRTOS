@@ -333,18 +333,21 @@ void AUDIO_IN_SAIx_DMAx_IRQHandler(void)
  * Board-specific codec init for STM32F746G-Discovery (WM8994).
  * Overrides the weak default in freertos_audio.c.
  */
-void ove_board_audio_codec_init(uint32_t sample_rate, int input_device)
+int ove_board_audio_codec_init(uint32_t sample_rate, int input_device)
 {
 	uint32_t codec_id = wm8994_drv.ReadID(AUDIO_I2C_ADDRESS);
 	if (codec_id != WM8994_ID)
-		return;
+		return OVE_ERR_NOT_FOUND;
 
-	wm8994_drv.Reset(AUDIO_I2C_ADDRESS);
+	if (wm8994_drv.Reset(AUDIO_I2C_ADDRESS) != 0)
+		return OVE_ERR_IO;
 
 	uint16_t input_dev = input_device ? INPUT_DEVICE_DIGITAL_MICROPHONE_2
 					  : INPUT_DEVICE_INPUT_LINE_1;
 
-	wm8994_drv.Init(AUDIO_I2C_ADDRESS, input_dev | OUTPUT_DEVICE_HEADPHONE, 70, sample_rate);
+	if (wm8994_drv.Init(AUDIO_I2C_ADDRESS, input_dev | OUTPUT_DEVICE_HEADPHONE, 70,
+			    sample_rate) != 0)
+		return OVE_ERR_IO;
 
 	/* Override BSP defaults — must match reference order exactly */
 
@@ -382,6 +385,7 @@ void ove_board_audio_codec_init(uint32_t sample_rate, int input_device)
 
 	/* Enable oversampling for better SNR */
 	AUDIO_IO_Write(AUDIO_I2C_ADDRESS, 0x620, 0x0002);
+	return OVE_OK;
 }
 
 #endif /* CONFIG_OVE_I2S */
