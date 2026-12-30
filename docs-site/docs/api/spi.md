@@ -156,11 +156,37 @@ See [controller lifetimes and retry](../internals/binding-semantics.md#spi-and-i
 
 ## Zig synchronous transfers
 
-With both slices present, `ove.spi.transfer` transfers `tx.len` bytes. If
+Replace `ove.spi` calls with methods on one `ove.Spi` per controller.
+Choose each device with an optional `ChipSelect` value. Pass `null` for
+external CS management. The timeout is a per-segment `?ove.Duration`,
+with `null` requesting an indefinite wait.
+
+```zig
+var slot: ove.Spi.Storage = .{};
+const config: ove.Spi.Config = .{ .instance = 1, .clock_hz = 1_000_000 };
+var bus = try ove.Spi.initIn(&slot, config);
+defer bus.deinit();
+const cs: ove.Spi.ChipSelect = .{ .gpio_port = 0, .gpio_pin = 4 };
+var id = [_]u8{0xff} ** 3;
+const seq = [_]ove.Spi.Segment{
+    try ove.Spi.segment("\x9f", null),
+    try ove.Spi.segment(null, &id),
+};
+try bus.transferSeq(cs, &seq, .millis(10));
+```
+
+For allocator-backed storage, use `try ove.Spi.init(allocator, config)`.
+See [controller lifetimes](../internals/binding-semantics.md#spi-and-i2c).
+Build descriptors only with `segment`. Keep them unchanged, keep their
+buffers alive and keep RX separate from descriptor memory through the call.
+
+With both slices present, `bus.transfer` transfers `tx.len` bytes. If
 `rx.len < tx.len`, it returns `error.InvalidParam` before calling C. A longer
 RX slice receives data only in its first `tx.len` bytes. Pass `null` for TX
 or RX to transfer the full length of the other slice. An empty slice still
-counts as present. Zero-length transfers follow the native API rules.
+counts as present. Single transfers reject zero bytes. A sequence requires
+at least one descriptor and skips zero-byte segments within the CS assertion.
+In 16-bit mode, use even byte counts and two-byte-aligned buffers.
 
 ## Rust synchronous ownership and transfers
 

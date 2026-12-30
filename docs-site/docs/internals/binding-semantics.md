@@ -946,7 +946,7 @@ Only heap owners can move. Borrow `handle()` for C interop without closing it.
 Keep zero-heap owners stationary and alive until all raw async callbacks and
 active calls finish.
 
-Zig `ove.I2c` borrows transfer slices only for the call. Never copy a live
+Zig `ove.I2c` and `ove.Spi` borrow slices for synchronous calls. Never copy a live
 owner. Keep its allocator alive or its initialized `Storage` stationary
 through `deinit()`. A second claim on the same slot or controller returns
 `error.Busy`. Failed initialization releases any claim it acquired.

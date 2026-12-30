@@ -1780,6 +1780,7 @@ def _run_zig_bus(ove_dir, output_dir, result, bus, *, debug, zero_heap):
 def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=False):
     """Check storage and context diagnostics, timers and bus owners."""
     _run_zig_bus(ove_dir, output_dir, result, "i2c", debug=debug, zero_heap=zero_heap)
+    _run_zig_bus(ove_dir, output_dir, result, "spi", debug=debug, zero_heap=zero_heap)
     zig = _find_zig(ove_dir)
     gen_dir = os.path.join(output_dir, "tests",
                            "zig_zh_gen" if zero_heap else "zig_gen")
