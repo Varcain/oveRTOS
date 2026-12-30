@@ -285,9 +285,8 @@ static bool start_i2s_streams(void)
 	return true;
 }
 
-/* Stop one direction, wait for the block in flight to finish, then free
- * what is queued.  DROP before the stream is READY would lose the block the
- * DMA still owns; a stream already READY or in ERROR is only dropped. */
+/* Give the current block time to finish gracefully. On F746, DROP checks
+ * that DMA has stopped before releasing any remaining blocks. */
 static void stop_stream(const struct device *dev, enum i2s_dir dir, unsigned int wait_ms)
 {
 	if (i2s_trigger(dev, dir, I2S_TRIGGER_STOP) == 0)

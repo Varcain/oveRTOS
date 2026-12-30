@@ -1,0 +1,335 @@
+drivers/i2s: retain STM32 SAI blocks until DMA stops
+
+Detach completed blocks before handing them to the application or
+releasing them. Publish the running state before the first transfer
+and keep failed starts in error until DROP or PREPARE confirms the
+F746 DMA stream and SAI block have stopped. A transmit timeout can
+occur after DMA has started.
+
+diff --git a/drivers/i2s/i2s_stm32_sai.c b/drivers/i2s/i2s_stm32_sai.c
+--- a/drivers/i2s/i2s_stm32_sai.c
++++ b/drivers/i2s/i2s_stm32_sai.c
+@@ -88,4 +88,5 @@
+
+-	bool master;
+-	bool last_block;
++	bool master;
++	bool last_block;
++	bool triggering;
+
+@@ -140,8 +141,11 @@
+
+-	ret = k_msgq_put(&stream->queue, &item, K_NO_WAIT);
+-	if (ret < 0) {
+-		stream->state = I2S_STATE_ERROR;
+-		__HAL_SAI_DISABLE(hsai);
+-		goto exit;
+-	}
++	/* A waiting reader can take the completed block immediately. */
++	stream->mem_block = NULL;
++	ret = k_msgq_put(&stream->queue, &item, K_NO_WAIT);
++	if (ret < 0) {
++		k_mem_slab_free(stream->i2s_cfg.mem_slab, item.buffer);
++		stream->state = I2S_STATE_ERROR;
++		__HAL_SAI_DISABLE(hsai);
++		goto exit;
++	}
+
+@@ -163,6 +167,7 @@
+
+-	if (HAL_SAI_Receive_DMA(hsai, stream->mem_block,
+-				stream->mem_block_len / stream->dma_src_size) != HAL_OK) {
+-		LOG_ERR("HAL_SAI_Receive_DMA: <FAILED>");
+-	}
++	if (HAL_SAI_Receive_DMA(hsai, stream->mem_block,
++				stream->mem_block_len / stream->dma_src_size) != HAL_OK) {
++		stream->state = I2S_STATE_ERROR;
++		LOG_ERR("HAL_SAI_Receive_DMA: <FAILED>");
++	}
+
+@@ -180,36 +185,21 @@
+
+-	if (stream->state == I2S_STATE_ERROR) {
+-		LOG_ERR("TX bad status: %d, Stopping...", stream->state);
+-		__HAL_SAI_DISABLE(hsai);
+-		goto exit;
+-	}
+-
+-	if (stream->mem_block == NULL) {
+-		if (stream->state != I2S_STATE_READY) {
+-			stream->state = I2S_STATE_ERROR;
+-			LOG_ERR("TX mem_block NULL");
+-			__HAL_SAI_DISABLE(hsai);
+-			goto exit;
+-		} else {
+-			return;
+-		}
+-	}
+-
+-	if (stream->last_block) {
+-		LOG_DBG("TX Stopped ...");
+-		stream->state = I2S_STATE_READY;
+-		stream->mem_block = NULL;
+-		__HAL_SAI_DISABLE(hsai);
+-		goto exit;
+-	}
+-
+-	/* Exit callback, no more data in the queue */
+-	/* Reset I2S state */
+-	if (k_msgq_num_used_get(&stream->queue) == 0) {
+-		LOG_DBG("Exit TX callback, no more data in the queue");
+-		stream->state = I2S_STATE_READY;
+-		stream->mem_block = NULL;
+-		__HAL_SAI_DISABLE(hsai);
+-		goto exit;
+-	}
++	if (stream->state == I2S_STATE_ERROR) {
++		return;
++	}
++
++	if (mem_block_tmp == NULL) {
++		if (stream->state != I2S_STATE_READY) {
++			stream->state = I2S_STATE_ERROR;
++			LOG_ERR("TX mem_block NULL");
++			__HAL_SAI_DISABLE(hsai);
++		}
++		return;
++	}
++
++	stream->mem_block = NULL;
++	if (stream->last_block || k_msgq_num_used_get(&stream->queue) == 0) {
++		stream->state = I2S_STATE_READY;
++		__HAL_SAI_DISABLE(hsai);
++		goto exit;
++	}
+
+@@ -227,6 +217,7 @@
+
+-	if (HAL_SAI_Transmit_DMA(hsai, stream->mem_block,
+-				 stream->mem_block_len / stream->dma_src_size) != HAL_OK) {
+-		LOG_ERR("HAL_SAI_Transmit_DMA: <FAILED>");
+-	}
++	if (HAL_SAI_Transmit_DMA(hsai, stream->mem_block,
++				 stream->mem_block_len / stream->dma_src_size) != HAL_OK) {
++		stream->state = I2S_STATE_ERROR;
++		LOG_ERR("HAL_SAI_Transmit_DMA: <FAILED>");
++	}
+
+@@ -524,3 +515,13 @@
+
+-	memcpy(&stream->i2s_cfg, i2s_cfg, sizeof(struct i2s_config));
++	/* Keep the original slab until every driver-owned block is returned. */
++	if (stream->state != I2S_STATE_NOT_READY && stream->state != I2S_STATE_READY) {
++		LOG_ERR("Invalid state: %d", (int)stream->state);
++		return -EINVAL;
++	}
++
++	if (stream->triggering || k_msgq_num_used_get(&stream->queue) != 0) {
++		return -EBUSY;
++	}
++
++	memcpy(&stream->i2s_cfg, i2s_cfg, sizeof(struct i2s_config));
+
+@@ -559,17 +560,12 @@
+
+-		if (stream->master == false) {
+-			hsai->Init.AudioMode = SAI_MODESLAVE_TX;
+-			if (cfg->synchronous) {
+-				hsai->Init.Synchro = SAI_SYNCHRONOUS;
+-			}
+-		}
+-	} else {
+-		LOG_ERR("Either RX or TX direction must be selected");
+-		return -EINVAL;
+-	}
+-
+-	if (stream->state != I2S_STATE_NOT_READY && stream->state != I2S_STATE_READY) {
+-		LOG_ERR("Invalid state: %d", (int)stream->state);
+-		return -EINVAL;
+-	}
++		if (stream->master == false) {
++			hsai->Init.AudioMode = SAI_MODESLAVE_TX;
++			if (cfg->synchronous) {
++				hsai->Init.Synchro = SAI_SYNCHRONOUS;
++			}
++		}
++	} else {
++		LOG_ERR("Either RX or TX direction must be selected");
++		return -EINVAL;
++	}
+
+@@ -815,6 +811,7 @@
+
+-	if (stream->mem_block != NULL) {
+-		stream->mem_block = NULL;
+-		stream->mem_block_len = 0;
+-	}
++	if (stream->mem_block != NULL) {
++		k_mem_slab_free(stream->i2s_cfg.mem_slab, stream->mem_block);
++		stream->mem_block = NULL;
++		stream->mem_block_len = 0;
++	}
+
+@@ -839,30 +836,39 @@
+
+-	switch (cmd) {
+-	case I2S_TRIGGER_START:
+-		LOG_DBG("I2S_TRIGGER_START");
+-
+-		if (stream->state != I2S_STATE_READY) {
+-			LOG_ERR("START trigger: invalid state %d", stream->state);
+-			return -EIO;
+-		}
+-
+-		ret = stream->stream_start(dev, dir);
+-		if (ret < 0) {
+-			LOG_ERR("START trigger failed %d", ret);
+-			return ret;
+-		}
+-
+-		stream->state = I2S_STATE_RUNNING;
+-		stream->last_block = false;
+-
+-		break;
+-	case I2S_TRIGGER_STOP:
+-		key = irq_lock();
+-		LOG_DBG("I2S_TRIGGER_STOP");
+-
+-		if (stream->state != I2S_STATE_RUNNING) {
+-			LOG_ERR("STOP - Invalid state: %d", (int)stream->state);
+-			irq_unlock(key);
+-			return -EIO;
+-		}
++	/* Serialize triggers, but leave interrupts enabled for HAL waits. */
++	key = irq_lock();
++	if (stream->triggering) {
++		irq_unlock(key);
++		return -EBUSY;
++	}
++	stream->triggering = true;
++	ret = 0;
++
++	switch (cmd) {
++	case I2S_TRIGGER_START:
++		if (stream->state != I2S_STATE_READY) {
++			ret = -EIO;
++			break;
++		}
++
++		/* A completion can interrupt the initial HAL call. */
++		stream->state = I2S_STATE_RUNNING;
++		stream->last_block = false;
++		irq_unlock(key);
++		ret = stream->stream_start(dev, dir);
++		key = irq_lock();
++		if (ret == -ENOMEM) {
++			stream->state = I2S_STATE_READY;
++		} else if (ret < 0 || stream->state == I2S_STATE_ERROR) {
++			stream->state = I2S_STATE_ERROR;
++			ret = -EIO;
++		}
++		break;
++	case I2S_TRIGGER_STOP:
++		LOG_DBG("I2S_TRIGGER_STOP");
++
++		if (stream->state != I2S_STATE_RUNNING) {
++			LOG_ERR("STOP - Invalid state: %d", (int)stream->state);
++			ret = -EIO;
++			break;
++		}
+
+@@ -871,13 +877,11 @@
+
+-		irq_unlock(key);
+-		break;
+-	case I2S_TRIGGER_DRAIN:
+-		key = irq_lock();
+-		LOG_DBG("I2S_TRIGGER_DRAIN");
+-
+-		if (stream->state != I2S_STATE_RUNNING) {
+-			LOG_ERR("DRAIN - Invalid state: %d", (int)stream->state);
+-			irq_unlock(key);
+-			return -EIO;
+-		}
++		break;
++	case I2S_TRIGGER_DRAIN:
++		LOG_DBG("I2S_TRIGGER_DRAIN");
++
++		if (stream->state != I2S_STATE_RUNNING) {
++			LOG_ERR("DRAIN - Invalid state: %d", (int)stream->state);
++			ret = -EIO;
++			break;
++		}
+
+@@ -885,38 +889,35 @@
+
+-		irq_unlock(key);
+-		break;
+-	case I2S_TRIGGER_DROP:
+-		key = irq_lock();
+-		LOG_DBG("I2S_TRIGGER_DROP");
+-
+-		if (stream->state == I2S_STATE_NOT_READY) {
+-			LOG_ERR("DROP - invalid state: %d", (int)stream->state);
+-			irq_unlock(key);
+-			return -EIO;
+-		}
+-
+-		stream->queue_drop(dev);
+-		stream->state = I2S_STATE_READY;
+-
+-		irq_unlock(key);
+-		break;
+-	case I2S_TRIGGER_PREPARE:
+-		key = irq_lock();
+-		LOG_DBG("I2S_TRIGGER_PREPARE");
+-
+-		if (stream->state != I2S_STATE_ERROR) {
+-			LOG_ERR("PREPARE - invalid state: %d", (int)stream->state);
+-			irq_unlock(key);
+-			return -EIO;
+-		}
+-		stream->queue_drop(dev);
+-		stream->state = I2S_STATE_READY;
+-
+-		irq_unlock(key);
+-		break;
+-	default:
+-		LOG_ERR("Unsupported trigger command");
+-		return -EINVAL;
+-	}
+-	return 0;
++		break;
++	case I2S_TRIGGER_DROP:
++	case I2S_TRIGGER_PREPARE:
++		if (stream->state == I2S_STATE_NOT_READY ||
++		    (cmd == I2S_TRIGGER_PREPARE && stream->state != I2S_STATE_ERROR)) {
++			ret = -EIO;
++			break;
++		}
++
++		/* Late completions must leave ownership with the recovery path.
++		 * DMAStop can mark SAI ready even when DMA abort timed out.
++		 */
++		stream->state = I2S_STATE_ERROR;
++		irq_unlock(key);
++		if (HAL_SAI_DMAStop(&dev_data->hsai) != HAL_OK ||
++		    dev_data->hdma.State != HAL_DMA_STATE_READY ||
++		    (dev_data->hdma.Instance->CR & DMA_SxCR_EN) ||
++		    (dev_data->hsai.Instance->CR1 & (SAI_xCR1_DMAEN | SAI_xCR1_SAIEN))) {
++			ret = -EIO;
++		} else {
++			stream->queue_drop(dev);
++		}
++		key = irq_lock();
++		if (ret == 0) {
++			stream->state = I2S_STATE_READY;
++		}
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	stream->triggering = false;
++	irq_unlock(key);
++	return ret;
+ }
