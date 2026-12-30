@@ -38,6 +38,39 @@ static void test_cpp_queue_create_destroy(void **state)
 	assert_true(q.valid());
 }
 
+static void test_cpp_queue_deferred_init(void **state)
+{
+	(void)state;
+	ove::Queue<int, 2> q(ove::defer_init);
+	const auto bad = std::unexpected(ove::Error::BadHandle);
+	const auto deadline = std::chrono::steady_clock::time_point{};
+	int out = 17;
+	assert_false(q.valid());
+	assert_true(q.empty());
+	assert_false(q.full());
+	assert_int_equal(q.capacity(), 0);
+	assert_int_equal(q.size_from_isr(), 0);
+	assert_true(q.send(42) == bad);
+	assert_true(q.receive() == bad);
+	assert_true(q.receive(out) == bad);
+	assert_false(q.try_send(42));
+	assert_false(q.try_receive(out));
+	assert_true(q.try_receive() == bad);
+	assert_true(q.try_send_for(42, std::chrono::milliseconds{1}) == bad);
+	assert_true(q.try_receive_for(out, std::chrono::milliseconds{1}) == bad);
+	assert_true(q.try_send_until(42, deadline) == bad);
+	assert_true(q.try_receive_until(out, deadline) == bad);
+	assert_true(q.send_from_isr(42) == bad);
+	assert_true(q.receive_from_isr(out) == bad);
+	assert_int_equal(out, 17);
+
+	assert_ok(q.init());
+	assert_true(q.valid());
+	assert_ok(q.send(42));
+	assert_true(q.init() == std::unexpected(ove::Error::Busy));
+	assert_true(q.try_receive() == 42);
+}
+
 static void test_cpp_queue_send_receive_single(void **state)
 {
 	(void)state;
@@ -206,6 +239,9 @@ static void test_cpp_queue_move_construct(void **state)
 	assert_false(status.has_value());
 	assert_true(status.error() == ove::Error::BadHandle);
 	assert_int_equal(out, 17);
+	assert_ok(a.init());
+	assert_true(a.valid());
+	assert_true(a.handle() != b.handle());
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
@@ -291,15 +327,16 @@ static void test_cpp_queue_blocking_output(void **state)
 	(void)state;
 	struct Message {
 		int value;
-		Message() = default;
+		explicit Message(int v) : value(v)
+		{
+		}
 		Message(const Message &) = delete;
 	};
 	static_assert(std::is_trivially_copyable_v<Message>);
 	ove::Queue<Message, 2> q;
-	Message in{};
-	in.value = 42;
+	Message in{42};
 	assert_true(q.send(in).has_value());
-	Message out{};
+	Message out{0};
 	assert_true(q.receive(out).has_value());
 	assert_int_equal(out.value, 42);
 }
@@ -390,6 +427,7 @@ int test_cpp_queue_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_cpp_queue_create_destroy),
+		cmocka_unit_test(test_cpp_queue_deferred_init),
 		cmocka_unit_test(test_cpp_queue_send_receive_single),
 		cmocka_unit_test(test_cpp_queue_fifo_order),
 		cmocka_unit_test(test_cpp_queue_send_full_times_out),

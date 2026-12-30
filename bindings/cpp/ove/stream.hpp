@@ -34,6 +34,7 @@
 #include <ove/error.hpp>
 
 #include <cstddef>
+#include <cstdlib>
 #include <span>
 
 namespace ove
@@ -47,7 +48,10 @@ namespace ove
  * capacity and a watermark `trigger` level.  Receivers block until at least
  * `trigger` bytes are available; senders block if the buffer is full.
  *
- * In zero-heap mode the buffer is stored inline in the wrapper.
+ * In zero-heap mode the buffer is stored inline in the wrapper. Serialize
+ * initialization, moves and destruction with all access, including interrupts.
+ * Without a handle, transfers and reset report Error::BadHandle or false
+ * and leave outputs untouched. Both availability queries return zero.
  *
  * @tparam BufSize Compile-time buffer capacity in bytes (must be > 0).
  *
@@ -55,6 +59,8 @@ namespace ove
  */
 template <size_t BufSize = 0> class Stream
 {
+	static_assert(BufSize < SIZE_MAX, "Stream buffer size plus spare byte overflows size_t");
+
       public:
 	/**
 	 * @brief Constructs and initialises the stream with the given receive trigger.
@@ -64,18 +70,43 @@ template <size_t BufSize = 0> class Stream
 	 * @param[in] trigger Minimum number of bytes that must be available before
 	 *                    a blocked receiver is woken.
 	 *
-	 * Asserts at startup if initialisation fails.
+	 * On failure calls OVE_STATIC_INIT_ASSERT and aborts if it returns.
 	 */
 	explicit Stream(size_t trigger)
 		requires(BufSize > 0)
 	{
+		if (auto status = init(trigger); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
+	}
+
+	/** @brief Leave the stream empty until init() succeeds. */
+	explicit Stream(defer_init_t) noexcept
+		requires(BufSize > 0)
+	{
+	}
+
+	/**
+	 * @brief Initialize an empty owner in place.
+	 * @param[in] trigger Receive threshold in bytes, with zero treated as one.
+	 * @return Success, Error::Busy for a live stream, or a native startup
+	 *         error. Failed startup leaves the owner ready for retry.
+	 */
+	[[nodiscard]] Result<void> init(size_t trigger) noexcept
+		requires(BufSize > 0)
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
+		ove_stream_t stream = nullptr;
 #ifdef CONFIG_OVE_ZERO_HEAP
-		static_assert(BufSize > 0, "BufSize must be > 0 in zero-heap mode");
-		int err = ove_stream_init(&handle_, &storage_, buffer_, BufSize, trigger);
+		const int rc = ove_stream_init(&stream, &storage_, buffer_, BufSize, trigger);
 #else
-		int err = ove_stream_create(&handle_, BufSize, trigger);
+		const int rc = ove_stream_create(&stream, BufSize, trigger);
 #endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (rc == OVE_OK)
+			handle_ = stream;
+		return from_rc(rc);
 	}
 
 	/**
@@ -143,16 +174,14 @@ template <size_t BufSize = 0> class Stream
 
 	/**
 	 * @brief Non-blocking send.
-	 * @param[out] bytes_sent Number of bytes actually written: fewer than
-	 *                        @p len, or 0, when the stream had too little
-	 *                        room.
-	 * @return `true` when the call completed, also when a full stream took
-	 *         nothing (check @p bytes_sent); `false` only for an invalid
-	 *         argument.
+	 * @param[out] bytes_sent Number of bytes written, possibly short or zero.
+	 *                        Inspect only on success.
+	 * @return `true` on success or `false` on failure. An empty handle
+	 *         returns `false` and leaves outputs untouched.
 	 */
 	[[nodiscard]] bool try_send(const void *data, size_t len, size_t &bytes_sent)
 	{
-		return ove_stream_send(handle_, data, len, 0, &bytes_sent) == OVE_OK;
+		return handle_ && ove_stream_send(handle_, data, len, 0, &bytes_sent) == OVE_OK;
 	}
 
 	/**
@@ -162,18 +191,18 @@ template <size_t BufSize = 0> class Stream
 	 * @param[in]  len        Number of bytes to send.
 	 * @param[in]  rel        Relative timeout (any
 	 *                        `std::chrono::duration` unit).
-	 * @param[out] bytes_sent Number of bytes actually written: fewer
-	 *                        than @p len, or 0, when the timeout
-	 *                        passed first — always inspect this.
-	 * @return Empty `Result<void>` on success, also when the timeout left
-	 *         the data partly or wholly unsent; `unexpected` @ref Error
-	 *         only for an invalid argument.
+	 * @param[out] bytes_sent Number of bytes written, possibly short or zero.
+	 *                        Inspect only on success.
+	 * @return Success or the native transfer error. An empty handle
+	 *         returns Error::BadHandle and leaves outputs untouched.
 	 */
 	template <class Rep, class Period>
 	[[nodiscard]] Result<void> try_send_for(const void *data, size_t len,
 						const std::chrono::duration<Rep, Period> &rel,
 						size_t &bytes_sent) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(
 			ove_stream_send(handle_, data, len, to_timeout_ns(rel), &bytes_sent));
 	}
@@ -183,7 +212,7 @@ template <size_t BufSize = 0> class Stream
 	 *
 	 * Same clock-templating rationale as @ref Mutex::try_lock_until.
 	 *
-	 * @return As @ref try_send_for.
+	 * @return Same result and output rules as @ref try_send_for.
 	 */
 	template <class Clock, class Duration>
 	[[nodiscard]] Result<void>
@@ -191,6 +220,8 @@ template <size_t BufSize = 0> class Stream
 		       const std::chrono::time_point<Clock, Duration> &deadline,
 		       size_t &bytes_sent) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		const auto rel = deadline - Clock::now();
 		return from_rc(
 			ove_stream_send(handle_, data, len, to_timeout_ns(rel), &bytes_sent));
@@ -214,13 +245,15 @@ template <size_t BufSize = 0> class Stream
 
 	/**
 	 * @brief Non-blocking receive.
-	 * @return `true` when the call completed, also when fewer bytes than the
-	 *         trigger level were there and none were read (check
-	 *         @p bytes_received); `false` only for an invalid argument.
+	 * @param[out] bytes_received Number of bytes read, possibly short or zero.
+	 *                            Inspect only on success.
+	 * @return `true` on success or `false` on failure. An empty handle
+	 *         returns `false` and leaves outputs untouched.
 	 */
 	[[nodiscard]] bool try_receive(void *buf, size_t len, size_t &bytes_received)
 	{
-		return ove_stream_receive(handle_, buf, len, 0, &bytes_received) == OVE_OK;
+		return handle_ &&
+		       ove_stream_receive(handle_, buf, len, 0, &bytes_received) == OVE_OK;
 	}
 
 	/**
@@ -229,18 +262,18 @@ template <size_t BufSize = 0> class Stream
 	 * @param[out] buf            Destination buffer.
 	 * @param[in]  len            Maximum bytes to read.
 	 * @param[in]  rel            Relative timeout.
-	 * @param[out] bytes_received Number of bytes actually read; 0 when
-	 *                            the timeout passed before the trigger
-	 *                            level was reached.
-	 * @return Empty `Result<void>` on success, also when the timeout
-	 *         passed with nothing read; `unexpected` @ref Error only for
-	 *         an invalid argument.
+	 * @param[out] bytes_received Number of bytes read, possibly short or zero.
+	 *                            Inspect only on success.
+	 * @return Success or the native transfer error. An empty handle
+	 *         returns Error::BadHandle and leaves outputs untouched.
 	 */
 	template <class Rep, class Period>
 	[[nodiscard]] Result<void> try_receive_for(void *buf, size_t len,
 						   const std::chrono::duration<Rep, Period> &rel,
 						   size_t &bytes_received) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(
 			ove_stream_receive(handle_, buf, len, to_timeout_ns(rel), &bytes_received));
 	}
@@ -248,7 +281,7 @@ template <size_t BufSize = 0> class Stream
 	/**
 	 * @brief Deadline-based receive templated over the clock.
 	 *
-	 * @return As @ref try_receive_for.
+	 * @return Same result and output rules as @ref try_receive_for.
 	 */
 	template <class Clock, class Duration>
 	[[nodiscard]] Result<void>
@@ -256,6 +289,8 @@ template <size_t BufSize = 0> class Stream
 			  const std::chrono::time_point<Clock, Duration> &deadline,
 			  size_t &bytes_received) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		const auto rel = deadline - Clock::now();
 		return from_rc(
 			ove_stream_receive(handle_, buf, len, to_timeout_ns(rel), &bytes_received));
@@ -266,16 +301,16 @@ template <size_t BufSize = 0> class Stream
 	 *
 	 * Never blocks; see @ref ove_stream_send_from_isr.
 	 *
-	 * @param[out] bytes_sent Number of bytes actually written: fewer than
-	 *                        @p len, or 0, when the stream had too little
-	 *                        room, which is not an error.
-	 * @return Empty `Result<void>` on success, also for a partial or
-	 *         empty write; `unexpected` @ref Error for an invalid
-	 *         argument.
+	 * @param[out] bytes_sent Number of bytes written, possibly short or zero.
+	 *                        Inspect only on success.
+	 * @return Success or the native transfer error. An empty handle
+	 *         returns Error::BadHandle and leaves outputs untouched.
 	 */
 	[[nodiscard]] Result<void> send_from_isr(const void *data, size_t len,
 						 size_t &bytes_sent) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_stream_send_from_isr(handle_, data, len, &bytes_sent));
 	}
 
@@ -284,16 +319,16 @@ template <size_t BufSize = 0> class Stream
 	 *
 	 * Never blocks; see @ref ove_stream_receive_from_isr.
 	 *
-	 * @param[out] bytes_received Number of bytes actually read: what was
-	 *                            there, up to @p len, possibly 0, which
-	 *                            is not an error.
-	 * @return Empty `Result<void>` on success, also when fewer bytes or
-	 *         none were available; `unexpected` @ref Error for an
-	 *         invalid argument.
+	 * @param[out] bytes_received Number of bytes read, possibly short or zero.
+	 *                            Inspect only on success.
+	 * @return Success or the native transfer error. An empty handle
+	 *         returns Error::BadHandle and leaves outputs untouched.
 	 */
 	[[nodiscard]] Result<void> receive_from_isr(void *buf, size_t len,
 						    size_t &bytes_received) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_stream_receive_from_isr(handle_, buf, len, &bytes_received));
 	}
 
@@ -304,6 +339,8 @@ template <size_t BufSize = 0> class Stream
 	 */
 	[[nodiscard]] Result<void> reset() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_stream_reset(handle_));
 	}
 
@@ -315,7 +352,7 @@ template <size_t BufSize = 0> class Stream
 	 */
 	size_t bytes_available() const
 	{
-		return ove_stream_bytes_available(handle_);
+		return handle_ ? ove_stream_bytes_available(handle_) : 0;
 	}
 
 	/**
@@ -326,7 +363,7 @@ template <size_t BufSize = 0> class Stream
 	 */
 	size_t space_available() const
 	{
-		return ove_stream_space_available(handle_);
+		return handle_ ? ove_stream_space_available(handle_) : 0;
 	}
 
 	/**

@@ -9,6 +9,41 @@ static void test_cpp_stream_create_destroy(void **state)
 	assert_true(s.valid());
 }
 
+static void test_cpp_stream_deferred_init(void **state)
+{
+	(void)state;
+	ove::Stream<8> s(ove::defer_init);
+	const auto bad = std::unexpected(ove::Error::BadHandle);
+	const auto deadline = std::chrono::steady_clock::time_point{};
+	std::byte data[] = {std::byte{42}};
+	size_t count = 17;
+	assert_false(s.valid());
+	assert_int_equal(s.bytes_available(), 0);
+	assert_int_equal(s.space_available(), 0);
+	assert_true(s.reset() == bad);
+	assert_true(s.send(data) == bad);
+	assert_true(s.receive(data) == bad);
+	assert_false(s.try_send(data, 1, count));
+	assert_false(s.try_receive(data, 1, count));
+	assert_true(s.try_send_for(data, 1, std::chrono::milliseconds{1}, count) == bad);
+	assert_true(s.try_receive_for(data, 1, std::chrono::milliseconds{1}, count) == bad);
+	assert_true(s.try_send_until(data, 1, deadline, count) == bad);
+	assert_true(s.try_receive_until(data, 1, deadline, count) == bad);
+	assert_true(s.send_from_isr(data, 1, count) == bad);
+	assert_true(s.receive_from_isr(data, 1, count) == bad);
+	assert_int_equal(count, 17);
+	assert_true(data[0] == std::byte{42});
+
+	assert_ok(s.init(1));
+	assert_true(s.valid());
+	assert_true(s.send(data) == size_t{1});
+	assert_true(s.init(2) == std::unexpected(ove::Error::Busy));
+	data[0] = std::byte{0};
+	assert_true(s.try_receive(data, 1, count));
+	assert_int_equal(count, 1);
+	assert_true(data[0] == std::byte{42});
+}
+
 static void test_cpp_stream_send_receive(void **state)
 {
 	(void)state;
@@ -142,6 +177,9 @@ static void test_cpp_stream_move_construct(void **state)
 	auto received = a.receive({});
 	assert_false(received.has_value());
 	assert_true(received.error() == ove::Error::BadHandle);
+	assert_ok(a.init(1));
+	assert_true(a.valid());
+	assert_true(a.handle() != b.handle());
 }
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
@@ -231,6 +269,7 @@ int test_cpp_stream_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_cpp_stream_create_destroy),
+		cmocka_unit_test(test_cpp_stream_deferred_init),
 		cmocka_unit_test(test_cpp_stream_send_receive),
 		cmocka_unit_test(test_cpp_stream_blocking_counts),
 		cmocka_unit_test(test_cpp_stream_bytes_available),

@@ -31,6 +31,8 @@
 #include <ove/types.hpp>
 #include <ove/error.hpp>
 
+#include <climits>
+#include <cstdlib>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -48,13 +50,12 @@ namespace ove
  * copied into the queue on `send()` and out of it on `receive()`, so `T`
  * must be trivially copyable (or at least safe to copy via `memcpy`).
  *
- * In zero-heap mode `MaxItems` must be greater than zero; the backing buffer
- * is allocated inside the wrapper.  On heap-enabled builds `MaxItems` is
- * also required at compile time (it is passed to the kernel at construction).
+ * In zero-heap mode the backing buffer stores bytes inside the wrapper
+ * without constructing any items. Serialize initialization, moves and
+ * destruction with all access, including interrupts.
  * Native dimensions must fit the provider; NuttX capacity is bounded by
- * SEM_VALUE_MAX. Initialization publishes a handle only after every native
- * stage succeeds; earlier stages are released on failure before the constructor
- * applies its initialization assertion.
+ * SEM_VALUE_MAX. Without a handle, transfers report Error::BadHandle or
+ * false and leave outputs untouched. Size and capacity read as zero.
  *
  * @tparam T        Type of message items; should be trivially copyable.
  * @tparam MaxItems Compile-time capacity of the queue (must be > 0).
@@ -65,6 +66,8 @@ namespace ove
  */
 template <typename T, size_t MaxItems = 0> class Queue
 {
+	static_assert(MaxItems <= UINT_MAX, "Queue capacity must fit unsigned int");
+	static_assert(MaxItems <= SIZE_MAX / sizeof(T), "Queue buffer size overflows size_t");
 	static_assert(std::is_trivially_copyable_v<T>,
 		      "ove::Queue<T, N> requires T to be trivially copyable. "
 		      "The substrate memcpy()s items of sizeof(T) bytes — non-trivial "
@@ -78,18 +81,42 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 * @brief Constructs and initialises the queue.
 	 *
 	 * Only participates in overload resolution when `MaxItems > 0`.
-	 * Asserts at startup if initialisation fails.
+	 * On failure calls OVE_STATIC_INIT_ASSERT and aborts if it returns.
 	 */
 	Queue()
 		requires(MaxItems > 0)
 	{
+		if (auto status = init(); !status) {
+			OVE_STATIC_INIT_ASSERT(status.has_value());
+			std::abort();
+		}
+	}
+
+	/** @brief Leave the queue empty until init() succeeds. */
+	explicit Queue(defer_init_t) noexcept
+		requires(MaxItems > 0)
+	{
+	}
+
+	/**
+	 * @brief Initialize an empty owner in place.
+	 * @return Success, Error::Busy for a live queue, or a native startup
+	 *         error. Failed startup leaves the owner ready for retry.
+	 */
+	[[nodiscard]] Result<void> init() noexcept
+		requires(MaxItems > 0)
+	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
+		ove_queue_t queue = nullptr;
 #ifdef CONFIG_OVE_ZERO_HEAP
-		static_assert(MaxItems > 0, "MaxItems must be > 0 in zero-heap mode");
-		int err = ove_queue_init(&handle_, &storage_, buffer_, sizeof(T), MaxItems);
+		const int rc = ove_queue_init(&queue, &storage_, buffer_, sizeof(T), MaxItems);
 #else
-		int err = ove_queue_create(&handle_, sizeof(T), MaxItems);
+		const int rc = ove_queue_create(&queue, sizeof(T), MaxItems);
 #endif
-		OVE_STATIC_INIT_ASSERT(err == OVE_OK);
+		if (rc == OVE_OK)
+			handle_ = queue;
+		return from_rc(rc);
 	}
 
 	/**
@@ -158,7 +185,7 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	[[nodiscard]] bool try_send(const T &item)
 	{
-		return ove_queue_send(handle_, &item, 0) == OVE_OK;
+		return handle_ && ove_queue_send(handle_, &item, 0) == OVE_OK;
 	}
 
 	/**
@@ -175,6 +202,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	[[nodiscard]] Result<void>
 	try_send_for(const T &item, const std::chrono::duration<Rep, Period> &rel) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_queue_send(handle_, &item, to_timeout_ns(rel)));
 	}
 
@@ -190,6 +219,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	try_send_until(const T &item,
 		       const std::chrono::time_point<Clock, Duration> &deadline) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		const auto rel = deadline - Clock::now();
 		return from_rc(ove_queue_send(handle_, &item, to_timeout_ns(rel)));
 	}
@@ -219,6 +250,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 		requires(std::is_nothrow_default_constructible_v<T> &&
 			 std::is_nothrow_move_constructible_v<T>)
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		T out;
 		if (auto status = receive(out); !status)
 			return std::unexpected(status.error());
@@ -235,7 +268,7 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	[[nodiscard]] bool try_receive(T &out)
 	{
-		return ove_queue_receive(handle_, &out, 0) == OVE_OK;
+		return handle_ && ove_queue_receive(handle_, &out, 0) == OVE_OK;
 	}
 
 	/**
@@ -253,6 +286,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	[[nodiscard]] Result<T> try_receive() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		T out;
 		if (const Result<void> r = from_rc(ove_queue_receive(handle_, &out, 0)); !r)
 			return std::unexpected(r.error());
@@ -274,6 +309,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	[[nodiscard]] Result<void>
 	try_receive_for(T &out, const std::chrono::duration<Rep, Period> &rel) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_queue_receive(handle_, &out, to_timeout_ns(rel)));
 	}
 
@@ -286,6 +323,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	[[nodiscard]] Result<void>
 	try_receive_until(T &out, const std::chrono::time_point<Clock, Duration> &deadline) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		const auto rel = deadline - Clock::now();
 		return from_rc(ove_queue_receive(handle_, &out, to_timeout_ns(rel)));
 	}
@@ -300,6 +339,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	[[nodiscard]] Result<void> send_from_isr(const T &item) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_queue_send_from_isr(handle_, &item));
 	}
 
@@ -313,6 +354,8 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	[[nodiscard]] Result<void> receive_from_isr(T &out) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::BadHandle);
 		return from_rc(ove_queue_receive_from_isr(handle_, &out));
 	}
 
@@ -325,7 +368,7 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	size_t size() const
 	{
-		return ove_queue_count(handle_);
+		return handle_ ? ove_queue_count(handle_) : 0;
 	}
 
 	/**
@@ -334,7 +377,7 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	size_t size_from_isr() const
 	{
-		return ove_queue_count_from_isr(handle_);
+		return handle_ ? ove_queue_count_from_isr(handle_) : 0;
 	}
 
 	/**
@@ -343,7 +386,7 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 */
 	size_t capacity() const
 	{
-		return ove_queue_capacity(handle_);
+		return handle_ ? ove_queue_capacity(handle_) : 0;
 	}
 
 	/**
@@ -392,7 +435,7 @@ template <typename T, size_t MaxItems = 0> class Queue
 	 * end of the C++ class.  C99 allows FAMs anywhere in a struct, but
 	 * C++ rejects another member after one — see
 	 * backends/freertos/include/ove_storage_freertos.h FAM commentary. */
-	T buffer_[MaxItems > 0 ? MaxItems : 1];
+	alignas(T) std::byte buffer_[MaxItems > 0 ? sizeof(T) * MaxItems : 1];
 	ove_queue_storage_t storage_ = {};
 #endif
 };

@@ -40,6 +40,12 @@
 namespace ove
 {
 
+/** Construct an empty owner for checked initialization in place. */
+struct defer_init_t {
+	explicit constexpr defer_init_t() = default;
+};
+inline constexpr defer_init_t defer_init{};
+
 /* ------------------------------------------------------------------ */
 /*  C++20 Concepts                                                    */
 /* ------------------------------------------------------------------ */

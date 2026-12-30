@@ -322,9 +322,11 @@ directly.
 - Native initialization validates nonzero dimensions, size overflow and provider
   limits before entering the kernel. A partial failure retires earlier resources
   and publishes no handle, so the same quiescent backing can be retried. Rust
-  and Zig propagate the error; C++ applies its constructor assertion after
-  native cleanup. C callers keep storage and the item buffer exclusive through
-  teardown.
+  and Zig propagate the error. C++ offers checked startup with
+  `ove::Queue<int, 8> queue(ove::defer_init);` followed by `queue.init()`.
+  Zero-heap queues store aligned bytes, so payloads without a default
+  constructor work with `receive(out)` in both modes. C callers keep storage
+  and the item buffer exclusive through teardown.
 - Queue-only configurations provide `ove_is_in_isr` and `ove_sync_context`
   without SYNC, TIME or ASYNC.
 
@@ -354,6 +356,31 @@ directly.
 ---
 
 ## Stream
+
+### C++ queue and stream startup
+
+Direct construction of a queue or stream calls `OVE_STATIC_INIT_ASSERT` on
+native startup failure and aborts if the hook returns, even with `NDEBUG`.
+For recoverable failure in either heap mode, construct with `ove::defer_init`
+and check the `Result<void>` from `queue.init()` or `stream.init(trigger)`.
+
+```cpp
+ove::Stream<256> stream(ove::defer_init);
+if (auto status = stream.init(1); !status)
+    return status;
+```
+
+Failed startup leaves the owner ready for retry. A live owner returns
+`Error::Busy` from `init` and keeps its buffered data. Exclude all other
+access, including ISR calls, during initialization, moves and destruction.
+Only heap owners can move. A moved-from owner can be initialized again.
+
+Before successful startup or after a move, `valid()` is false. Transfers
+and stream reset report `Error::BadHandle` (boolean polls return false)
+and leave outputs untouched. Size, capacity and availability read as zero.
+An uninitialized queue reports `empty()` true and `full()` false.
+
+### Stream transfers and storage
 
 In zero-heap Rust, `Stream::create` now returns `Error::Busy` when the same
 `StreamStorage` is still in use. Each `stream!` expansion unwraps this result,
