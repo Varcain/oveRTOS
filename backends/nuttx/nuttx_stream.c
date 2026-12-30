@@ -62,7 +62,7 @@ static void wait_hint(sem_t *sem, uint64_t timeout_ns, clock_t deadline)
 int ove_stream_init(ove_stream_t *stream, ove_stream_storage_t *storage, void *buffer, size_t size,
 		    size_t trigger)
 {
-	if (stream == NULL || storage == NULL || buffer == NULL || size == 0) {
+	if (stream == NULL || storage == NULL || buffer == NULL || size == 0 || trigger > size) {
 		return OVE_ERR_INVALID_PARAM;
 	}
 

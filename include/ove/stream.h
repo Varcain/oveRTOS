@@ -54,8 +54,10 @@ extern "C" {
  * @param[in]  buffer   Pointer to the backing byte buffer.
  * @param[in]  size     Size of @p buffer in bytes.
  * @param[in]  trigger  Minimum bytes available before a blocked receiver wakes.
- *                      A value of 0 is treated as 1 by every backend.
- * @return OVE_OK on success, negative error code on failure.
+ *                      Zero means one byte. Must not exceed @p size.
+ * @return OVE_OK on success, OVE_ERR_INVALID_PARAM if the trigger exceeds
+ *         capacity, or another negative error on failure. On failure the
+ *         output handle is unchanged.
  * @note Requires @c CONFIG_OVE_STREAM.
  */
 OVE_NODISCARD int ove_stream_init(ove_stream_t *stream, ove_stream_storage_t *storage, void *buffer,
@@ -73,6 +75,7 @@ OVE_NODISCARD int ove_stream_init(ove_stream_t *stream, ove_stream_storage_t *st
  */
 void ove_stream_deinit(ove_stream_t stream);
 
+#ifdef OVE_HEAP_STREAM
 /**
  * @brief Allocate and initialise a heap-backed stream.
  *
@@ -83,11 +86,12 @@ void ove_stream_deinit(ove_stream_t stream);
  * @param[out] stream   Receives the created stream handle.
  * @param[in]  size     Capacity of the stream buffer in bytes.
  * @param[in]  trigger  Minimum bytes available before a blocked receiver wakes.
- *                      A value of 0 is treated as 1 by every backend.
- * @return OVE_OK on success, negative error code on failure.
+ *                      Zero means one byte. Must not exceed @p size.
+ * @return OVE_OK on success, OVE_ERR_INVALID_PARAM if the trigger exceeds
+ *         capacity, or another negative error on failure. On failure the
+ *         output handle is unchanged.
  * @note Requires @c CONFIG_OVE_STREAM and @c OVE_HEAP_STREAM.
  */
-#ifdef OVE_HEAP_STREAM
 OVE_NODISCARD int ove_stream_create(ove_stream_t *stream, size_t size, size_t trigger);
 
 /**

@@ -209,6 +209,15 @@ target_include_directories(contracts_posix_timer PRIVATE "${timer_dir}" "${OVE_R
 target_link_libraries(contracts_posix_timer PRIVATE pthread)
 instrument(contracts_posix_timer)
 set(cases_contracts_posix_timer controls self isr critical lock signal unlock join mutex cond)
+add_executable(contracts_posix_stream posix_stream.c)
+target_compile_definitions(contracts_posix_stream PRIVATE _GNU_SOURCE CONFIG_OVE_STREAM=1
+    CONFIG_OVE_ASYNC=1 OVE_STREAM_BACKEND_SOURCE="${OVE_ROOT}/tests/host/posix/posix_stream.c"
+    OVE_COMMON_STREAM_SOURCE="${OVE_ROOT}/src/ove_stream.c")
+target_include_directories(contracts_posix_stream PRIVATE "${CMAKE_BINARY_DIR}" "${OVE_ROOT}/include"
+    "${OVE_ROOT}/tests/host/posix/include" "${OVE_ROOT}/backends/common")
+target_link_libraries(contracts_posix_stream PRIVATE pthread)
+instrument(contracts_posix_stream)
+set(cases_contracts_posix_stream mutex data space)
 add_executable(contracts_posix_workqueue posix_workqueue.c "${OVE_POSIX_IRQ_SOURCE}")
 target_compile_definitions(contracts_posix_workqueue PRIVATE _GNU_SOURCE NDEBUG=1 CONFIG_OVE_WORKQUEUE=1
     CONFIG_OVE_ASYNC=1

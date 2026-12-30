@@ -17,7 +17,7 @@ int ove_stream_create(ove_stream_t *stream, size_t size, size_t trigger)
 	int rc = ove_check_param(stream);
 	if (rc)
 		return rc;
-	if (!size || size > SIZE_MAX - sizeof(ove_stream_storage_t))
+	if (!size || trigger > size || size > SIZE_MAX - sizeof(ove_stream_storage_t))
 		return OVE_ERR_INVALID_PARAM;
 
 	ove_stream_storage_t *storage = OVE_BACKEND_MALLOC(sizeof(*storage) + size);

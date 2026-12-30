@@ -7,6 +7,7 @@
  */
 
 #include "ove/ove.h"
+#include "ove_backend_common.h"
 #include <pthread.h>
 #include <string.h>
 #include <time.h>
@@ -25,15 +26,26 @@ static void ns_to_abstime(uint64_t timeout_ns, struct timespec *ts)
 int ove_stream_init(ove_stream_t *stream, ove_stream_storage_t *storage, void *buffer, size_t size,
 		    size_t trigger)
 {
-	if (!stream || !storage || !buffer || size == 0)
+	if (!stream || !storage || !buffer || size == 0 || trigger > size)
 		return OVE_ERR_INVALID_PARAM;
 	struct ove_stream *s = (struct ove_stream *)storage;
 	memset(s, 0, sizeof(*s));
 	ove_ring_setup(&s->ring, buffer, size);
 	s->trigger = trigger > 0 ? trigger : 1;
-	pthread_mutex_init(&s->lock, NULL);
-	pthread_cond_init(&s->data_avail, NULL);
-	pthread_cond_init(&s->space_avail, NULL);
+	int rc = pthread_mutex_init(&s->lock, NULL);
+	if (rc)
+		return ove_errno_to_ove(rc);
+	rc = pthread_cond_init(&s->data_avail, NULL);
+	if (rc) {
+		pthread_mutex_destroy(&s->lock);
+		return ove_errno_to_ove(rc);
+	}
+	rc = pthread_cond_init(&s->space_avail, NULL);
+	if (rc) {
+		pthread_cond_destroy(&s->data_avail);
+		pthread_mutex_destroy(&s->lock);
+		return ove_errno_to_ove(rc);
+	}
 	*stream = s;
 	return OVE_OK;
 }

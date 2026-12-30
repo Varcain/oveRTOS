@@ -256,6 +256,10 @@ void CLIP_DETECT_IRQHandler(void)
 
 A Stream is a ring buffer that transfers an unframed byte sequence from a producer to a consumer. A configurable **trigger** lets the consumer sleep until a minimum number of bytes are available, reducing task wake-up overhead for bursty producers.
 
+A trigger of zero means one byte. A trigger equal to capacity waits for a full buffer.
+If the trigger exceeds capacity, `ove_stream_init` and `ove_stream_create` return
+`OVE_ERR_INVALID_PARAM`. Both leave the output handle unchanged on failure.
+
 ```mermaid
 graph LR
     subgraph Producer

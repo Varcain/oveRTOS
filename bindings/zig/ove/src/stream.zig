@@ -74,7 +74,8 @@ pub fn Stream(comptime size: usize) type {
         /// Allocate the stream's ring buffer + substrate-storage from
         /// `allocator` and `ove_stream_init` against it.  `trigger` is
         /// the minimum bytes a receiver waits for before unblocking
-        /// (0 or 1 = wake on any byte).
+        /// (0 or 1 = wake on any byte). A trigger greater than `size`
+        /// causes initialization to fail with `error.InvalidParam`.
         pub fn create(allocator: std.mem.Allocator, trigger: usize) Error!Self {
             const backing = try allocator.create(Backing);
             errdefer allocator.destroy(backing);

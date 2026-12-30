@@ -57,6 +57,40 @@ static void test_stream_create_destroy(void **state)
 	ove_test_stream_destroy(s);
 }
 
+static void test_stream_init_trigger_bounds(void **state)
+{
+	(void)state;
+	ove_stream_t sentinel = (ove_stream_t)&s_strm_storage;
+	ove_stream_t s = sentinel;
+	int rc = ove_stream_init(&s, &s_strm_storage_tiny, s_strm_buf_tiny, 8, 9);
+	if (rc == OVE_OK)
+		ove_stream_deinit(s);
+	assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+	assert_true(s == sentinel);
+	OVE_TEST_ASSERT_OK(ove_stream_init(&s, &s_strm_storage_tiny, s_strm_buf_tiny, 8, 8));
+	ove_stream_deinit(s);
+	OVE_TEST_ASSERT_OK(ove_stream_init(&s, &s_strm_storage_tiny, s_strm_buf_tiny, 8, 0));
+	ove_stream_deinit(s);
+}
+
+#ifdef OVE_HEAP_STREAM
+static void test_stream_create_trigger_bounds(void **state)
+{
+	(void)state;
+	ove_stream_t sentinel = (ove_stream_t)&s_strm_storage;
+	ove_stream_t s = sentinel;
+	int rc = ove_stream_create(&s, 8, 9);
+	if (rc == OVE_OK)
+		ove_stream_destroy(s);
+	assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+	assert_true(s == sentinel);
+	OVE_TEST_ASSERT_OK(ove_stream_create(&s, 8, 8));
+	ove_stream_destroy(s);
+	OVE_TEST_ASSERT_OK(ove_stream_create(&s, 8, 0));
+	ove_stream_destroy(s);
+}
+#endif
+
 static void test_stream_send_receive(void **state)
 {
 	(void)state;
@@ -836,6 +870,10 @@ int test_stream_run(void)
 		cmocka_unit_test(test_stream_core_reuse),
 #endif
 		cmocka_unit_test(test_stream_create_destroy),
+		cmocka_unit_test(test_stream_init_trigger_bounds),
+#ifdef OVE_HEAP_STREAM
+		cmocka_unit_test(test_stream_create_trigger_bounds),
+#endif
 		cmocka_unit_test(test_stream_send_receive),
 		cmocka_unit_test(test_stream_fill_drain),
 		cmocka_unit_test(test_stream_bytes_available),

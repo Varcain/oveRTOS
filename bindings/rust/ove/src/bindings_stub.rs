@@ -2991,7 +2991,7 @@ unsafe extern "C" {
     pub fn ove_work_is_pending(work: ove_work_t) -> bool;
 }
 unsafe extern "C" {
-    #[doc = " @brief Initialise a stream using caller-provided static storage.\n\n Constructs a stream object in @p storage and associates the raw byte\n buffer @p buffer of @p size bytes with it. The stream will not unblock\n a waiting receiver until at least @p trigger bytes are present.\n\n @param[out] stream   Receives the initialised stream handle.\n @param[in]  storage  Pointer to statically-allocated stream storage.\n @param[in]  buffer   Pointer to the backing byte buffer.\n @param[in]  size     Size of @p buffer in bytes.\n @param[in]  trigger  Minimum bytes available before a blocked receiver wakes.\n                      A value of 0 is treated as 1 by every backend.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_STREAM."]
+    #[doc = " @brief Initialise a stream using caller-provided static storage.\n\n Constructs a stream object in @p storage and associates the raw byte\n buffer @p buffer of @p size bytes with it. The stream will not unblock\n a waiting receiver until at least @p trigger bytes are present.\n\n @param[out] stream   Receives the initialised stream handle.\n @param[in]  storage  Pointer to statically-allocated stream storage.\n @param[in]  buffer   Pointer to the backing byte buffer.\n @param[in]  size     Size of @p buffer in bytes.\n @param[in]  trigger  Minimum bytes available before a blocked receiver wakes.\n                      Zero means one byte. Must not exceed @p size.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM if the trigger exceeds\n         capacity, or another negative error on failure. On failure the\n         output handle is unchanged.\n @note Requires @c CONFIG_OVE_STREAM."]
     pub fn ove_stream_init(
         stream: *mut ove_stream_t,
         storage: *mut ove_stream_storage_t,
@@ -3005,6 +3005,7 @@ unsafe extern "C" {
     pub fn ove_stream_deinit(stream: ove_stream_t);
 }
 unsafe extern "C" {
+    #[doc = " @brief Allocate and initialise a heap-backed stream.\n\n Allocates both the stream control structure and the internal byte buffer\n from the heap. The stream will not wake a blocked receiver until at least\n @p trigger bytes are available.\n\n @param[out] stream   Receives the created stream handle.\n @param[in]  size     Capacity of the stream buffer in bytes.\n @param[in]  trigger  Minimum bytes available before a blocked receiver wakes.\n                      Zero means one byte. Must not exceed @p size.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM if the trigger exceeds\n         capacity, or another negative error on failure. On failure the\n         output handle is unchanged.\n @note Requires @c CONFIG_OVE_STREAM and @c OVE_HEAP_STREAM."]
     pub fn ove_stream_create(
         stream: *mut ove_stream_t,
         size: usize,

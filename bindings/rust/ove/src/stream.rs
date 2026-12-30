@@ -96,6 +96,8 @@ impl Drop for Claim {
 ///
 /// Wraps `ove_stream_t` for passing variable-length byte data between
 /// threads or between ISR and thread contexts. `N` is the buffer size in bytes.
+/// Constructors treat a zero trigger as one byte and return [`Error::InvalidParam`]
+/// if the trigger exceeds `N`.
 pub struct Stream<const N: usize> {
     handle: bindings::ove_stream_t,
     #[cfg(zero_heap)]

@@ -68,7 +68,8 @@ template <size_t BufSize = 0> class Stream
 	 * Only participates in overload resolution when `BufSize > 0`.
 	 *
 	 * @param[in] trigger Minimum number of bytes that must be available before
-	 *                    a blocked receiver is woken.
+	 *                    a blocked receiver is woken. Zero means one byte.
+	 *                    The trigger must not exceed `BufSize`.
 	 *
 	 * On failure calls OVE_STATIC_INIT_ASSERT and aborts if it returns.
 	 */
@@ -90,8 +91,9 @@ template <size_t BufSize = 0> class Stream
 	/**
 	 * @brief Initialize an empty owner in place.
 	 * @param[in] trigger Receive threshold in bytes, with zero treated as one.
-	 * @return Success, Error::Busy for a live stream, or a native startup
-	 *         error. Failed startup leaves the owner ready for retry.
+	 * @return Success, Error::Busy for a live stream, Error::InvalidParam if
+	 *         the trigger exceeds `BufSize`, or a native startup error.
+	 *         Failed startup leaves the owner ready for retry.
 	 */
 	[[nodiscard]] Result<void> init(size_t trigger) noexcept
 		requires(BufSize > 0)
