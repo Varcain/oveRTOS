@@ -171,6 +171,7 @@ template <class T> using NetStorage = T;
 #else
 /** Release placement-constructed backing after native teardown. */
 struct NetStorageDeleter {
+	/** Destroy the backing object and free its storage. */
 	template <class T> void operator()(T *ptr) const noexcept
 	{
 		std::destroy_at(ptr);

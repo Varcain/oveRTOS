@@ -25,17 +25,16 @@
  * @namespace ove
  * @brief Top-level namespace for all oveRTOS C++ abstractions.
  *
- * The `ove` namespace provides C++20 RAII wrappers around the oveRTOS C API.
+ * The `ove` namespace provides C++23 RAII wrappers around the oveRTOS C API.
  * All sync primitives, threads, queues, timers, and peripheral helpers live
  * here.  Nested namespaces (`ove::console`, `ove::time`, `ove::gpio`, etc.)
  * group thin inline wrappers around optional subsystem APIs that are enabled
  * by their corresponding `CONFIG_OVE_*` Kconfig options.
  *
- * @note All classes in this namespace are non-copyable.  Move semantics are
- *       available unless `CONFIG_OVE_ZERO_HEAP` is set, in which case the
- *       underlying kernel object lives in a member storage buffer and the
- *       address of that buffer must remain stable for the lifetime of the
- *       wrapper.
+ * @note Copy and move support varies by type. Resource owners that accept
+ *       `ove::defer_init` are non-copyable and support move construction
+ *       only in heap builds. With `CONFIG_OVE_ZERO_HEAP`, these owners
+ *       must stay at a stable address because they embed native storage.
  */
 namespace ove
 {
