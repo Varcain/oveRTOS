@@ -48,16 +48,18 @@ and skips remounting the already writable root overlay.
 
 ## Qt music player on STM32F746G-Discovery
 
-The FreeRTOS Full profile offers the Qt player as an opt-in. Keep the
-default hard-float guest ABI, QSPI rootfs and framebuffer enabled. In
-`ove menuconfig`, select **Include the Qt music player in linux_interop**
-under **oveRTOS Modules** and save `CONFIG_OVE_LINUX_QTMUSIC=y`.
+The FreeRTOS Full profile includes the Qt player by default with the
+hard-float guest ABI, QSPI rootfs and framebuffer enabled. For a fresh
+workspace, run
 
 ```sh
 ove defconfig-fragments stm32f746g-discovery.freertos.linux_interop
-ove menuconfig
 ove all
 ```
+
+If a saved configuration has Qt disabled, run `ove menuconfig`, select
+**Include the Qt music player in linux_interop** under **oveRTOS Modules**
+and save `CONFIG_OVE_LINUX_QTMUSIC=y` before running `ove all`.
 
 The first build compiles Qt 5 in the separate
 `overtos_fdpic_hardfloat-linux_interop` Buildroot profile. Connect ST-LINK
@@ -76,9 +78,9 @@ The demo animates the controls and spectrum without audio output.
 
 The launcher requests the only 2 MiB slot. Four 512 KiB slots remain for
 init, the shell and other processes, so background jobs and pipelines
-can exhaust the available slots. To restore the standard layout, disable
-Qt, rebuild and flash both images using the `overtos_fdpic_hardfloat`
-rootfs.
+can exhaust the available slots. To restore the standard layout and
+`overtos_fdpic_hardfloat` rootfs, disable `CONFIG_OVE_LINUX_QTMUSIC` in
+`ove menuconfig`, rebuild and flash both images.
 
 ## TCP loopback with iperf3
 
@@ -529,12 +531,12 @@ rootfs file itself, not a symlink to it, and the profile's `staging/` directory
 holds an unstripped copy of each library under the same name. Library text
 starts at file offset 0, so `arm-buildroot-uclinuxfdpiceabi-addr2line -Cfe
 output/buildroot/<profile>/staging/lib/libuClibc-1.0.58.so 0x3a1c4` (host
-toolchain in the same tree's `host/bin`; `<profile>` is for example
-`overtos_fdpic_hardfloat`, the F746 default) names the function, and the source
-line when the guest was built with debug info. Most programs are not installed
-to `staging/` (a few packages, such as curl, lua, and sqlite3, put unstripped
-copies in `staging/usr/bin`); disassemble any other program's offset from its
-stripped `target/` copy with the toolchain's `objdump -d`.
+toolchain in the same tree's `host/bin`) names the function and, with debug
+info, the source line. For F746 FreeRTOS with the default Qt player, use
+`overtos_fdpic_hardfloat-linux_interop` for `<profile>`. A few packages,
+such as curl, lua and sqlite3, put unstripped copies in `staging/usr/bin`.
+Disassemble any other program's offset from its stripped `target/` copy
+with the toolchain's `objdump -d`.
 
 Two more lines report memory refusals that the guest only sees as `ENOMEM`. The
 first allocation that does not fit a program's pool prints `alloc-fail` (once
@@ -546,6 +548,11 @@ and the class pool size:
 [lxp] alloc-fail pid=11 comm=dd len=1048576 pool=524288 used=78944
 [lxp] no-slot pid=14 comm=sh pool=2097152
 ```
+
+For this scope experiment on STM32 FreeRTOS, disable `CONFIG_OVE_LINUX_QTMUSIC`
+in `ove menuconfig`, rebuild and flash both the firmware and QSPI rootfs
+to restore the standard slot layout. The four ordinary slots in the Qt
+layout cannot fit the background jobs and `cat` alongside init and the shell.
 
 Ignore the first cycle while arming the scope. Then save an idle baseline before
 starting the load. At the guest prompt, use a bounded set of background jobs so
@@ -806,8 +813,9 @@ ove build
 All three engines have an independent Linux guest ABI choice under
 `ove menuconfig`: `Linux guest floating-point calling convention`. The
 soft-float guest uses the pinned Buildroot fork's `overtos_fdpic` base. The
-Cortex-M7 hard-float guest uses its `overtos_fdpic_hardfloat` profile and
-enables full `s0-s31`/`FPSCR` preservation across parked syscalls. `ove build`
+Cortex-M7 hard-float guest uses the `overtos_fdpic_hardfloat` base
+(`overtos_fdpic_hardfloat-linux_interop` with Qt) and enables full
+`s0-s31`/`FPSCR` preservation across parked syscalls. `ove build`
 builds the profile on first use, and `make buildroot` rebuilds it. This does
 not change the host firmware choice under `ARM floating-point calling
 convention`, so hard and softfp host images can use the same hard-float guest

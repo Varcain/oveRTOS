@@ -102,8 +102,10 @@ class GuestSlotsTest(unittest.TestCase):
             engine = syms["OVE_RTOS_" + rtos]
             engine.set_value(2)
             self.assertEqual(syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].str_value, "y")
+            self.assertEqual(qt.str_value, "y" if rtos == "FREERTOS" else "n")
+            qt.set_value(0 if rtos == "FREERTOS" else 2)
             self.assertEqual(qt.str_value, "n")
-            qt.set_value(2)
+            qt.unset_value()
             self.assertEqual(qt.str_value, "y" if rtos == "FREERTOS" else "n")
             self.assertFalse(syms["OVE_LINUX_GUEST_SLOTS"].visibility)
             engine.set_value(0)

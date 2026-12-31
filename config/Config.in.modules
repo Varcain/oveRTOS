@@ -231,7 +231,7 @@ config OVE_LINUX_QTMUSIC
     depends on (OVE_BOARD_QEMU_MPS2_AN500 && !OVE_LINUX_QEMU_PSRAM_256M && OVE_LINUX_GUEST_FLOAT_ABI_SOFT) || \
                (OVE_BOARD_STM32F746G_DISCO && OVE_RTOS_FREERTOS && OVE_LINUX_GUEST_FLOAT_ABI_HARD && \
                 OVE_LINUX_ROOTFS_QSPI && OVE_LINUX_DEV_FB)
-    default y if OVE_BOARD_QEMU_MPS2_AN500
+    default y
     help
       Build Qt 5 and qtmusic for the 24 MiB AN500 or STM32F746G-DISCO.
       On STM32 the player uses one 2 MiB slot, leaving four 512 KiB

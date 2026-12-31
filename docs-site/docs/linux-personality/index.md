@@ -52,12 +52,15 @@ flowchart LR
 ```bash
 # QEMU (an500 = FreeRTOS/NuttX/Zephyr, an521 = Zephyr)
 ove defconfig-fragments qemu.freertos.linux_interop
-ove download && ove build
+ove all
 ove run                       # boots uClinux → `overtos login:` → root → /root #
 
 # real hardware (STM32F746G-DISCOVERY via ST-Link)
-ove defconfig-fragments stm32f746.freertos.linux_interop
-ove download && ove build && ove flash
+ove defconfig-fragments stm32f746g-discovery.freertos.linux_interop
+ove all
+boards/stm32f746g-discovery/freertos/flash-qspi.sh \
+    output/stm32f746g-discovery/freertos/linux_interop/build/rootfs.cpio
+ove flash
 #   console: /dev/ttyACM0 @ 115200
 ```
 
@@ -121,14 +124,20 @@ committed HEAD (see Configure).
 
 ### C++ guest programs
 
-Both guest profiles build a C++ compiler, and every rootfs ships
-`libstdc++.so.6` (1.7 MB; 1.3 MB on the hard-float profile). The profile
-is `overtos_fdpic` (soft-float, the MPS2 boards) or
-`overtos_fdpic_hardfloat` (the STM32F746, or the hard-float guest ABI),
-followed by the board and app names when they add Buildroot lines, as in
+Both guest ABIs have a C++ compiler, and every rootfs ships
+`libstdc++.so.6`. The base profile is `overtos_fdpic` for soft-float or
+`overtos_fdpic_hardfloat` for hard-float. Board and app names follow
+the base name when they add Buildroot lines, as in
 `overtos_fdpic-linux_qt` (see
 [Configure](../getting-started/configure.md#how-fragment-composition-works)).
-Its compiler is in the Buildroot output:
+
+On STM32F746 FreeRTOS, `linux_interop` includes `qtmusic` by default with
+hard-float guests, a QSPI rootfs and a framebuffer. Use
+`overtos_fdpic_hardfloat-linux_interop` for `<profile>` with Qt. To opt out
+or enable Qt in an older saved configuration, toggle **Include the Qt music
+player in linux_interop** in `ove menuconfig`, rebuild and flash both images.
+
+The compiler is in the Buildroot output at
 `output/buildroot/<profile>/host/bin/arm-buildroot-uclinuxfdpiceabi-g++`
 (`output/buildroot-dev/` in dev mode; a customised workspace has its own
 output under `<workspace>/build/`).
@@ -138,7 +147,8 @@ arm-buildroot-uclinuxfdpiceabi-g++ -mfdpic -O2 -pthread hello.cc -o hello
 ```
 
 Exceptions, `std::thread` and static constructors work as on Linux. The
-hard-float profile has no wide-character support, so the wide streams
+hard-float Qt profile enables wide-character support. The standard
+`overtos_fdpic_hardfloat` profile omits it, so the wide streams
 (`std::wcout`, `std::wstringstream`) and `std::to_wstring` are missing
 there.
 
