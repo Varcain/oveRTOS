@@ -520,6 +520,7 @@ config OVE_FT5336_I2C_INSTANCE
 config OVE_SYNC
     bool "Synchronization primitives (mutex, sem, event, condvar)"
     default n
+    select OVE_TIME
 
 config OVE_AUDIO
     bool "Audio subsystem"
@@ -559,6 +560,9 @@ config OVE_LOG
 config OVE_TIME
     bool "Time and delay functions"
     default n
+    help
+      Synchronization, queues, event groups, streams and networking
+      select this module to measure the time left in finite waits.
 
 config OVE_BOARD
     bool "Board descriptor and init"
@@ -588,6 +592,7 @@ config OVE_LVGL
 config OVE_QUEUE
     bool "Message queues"
     default n
+    select OVE_TIME
 
 config OVE_TIMER
     bool "Software timers"
@@ -597,6 +602,7 @@ config OVE_TIMER
 config OVE_EVENTGROUP
     bool "Event groups"
     default n
+    select OVE_TIME
     # ove_eventgroup_clear_bits_from_isr() defers through the timer service.
     select FREERTOS_USE_TIMERS if OVE_RTOS_FREERTOS
 
@@ -683,6 +689,7 @@ config OVE_WORKQUEUE
 config OVE_STREAM
     bool "Stream I/O"
     default n
+    select OVE_TIME
 
 config OVE_ASYNC
     bool "Async runtime substrate (Embassy)"
@@ -695,8 +702,8 @@ config OVE_ASYNC
       the executor through the existing ove_event_signal_from_isr.
 
       Critical sections require CONFIG_OVE_ASYNC. Interrupt-context
-      detection is also available with CONFIG_OVE_SYNC alone, without
-      the async runtime or its timer/time dependencies.
+      detection is also available with CONFIG_OVE_SYNC, without
+      the async runtime or software timers.
 
       Rust apps then opt in via the `async` cargo feature on the
       `ove` crate.
@@ -790,6 +797,7 @@ menu "Networking"
 config OVE_NET
     bool "Socket API (TCP/UDP) and DNS"
     default n
+    select OVE_TIME
     help
       BSD-like socket API with DNS resolution. Each backend uses
       its native TCP/IP stack (lwIP on FreeRTOS, Zephyr net,

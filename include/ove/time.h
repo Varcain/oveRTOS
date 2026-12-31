@@ -132,11 +132,12 @@ static inline void ove_time_delay_us(uint32_t us)
 /**
  * @brief Get the current monotonic time in nanoseconds (value-return form).
  *
- * Convenience wrapper over @ref ove_time_get_ns with a friendlier
- * signature. Failure paths return 0; on every backend supported today
- * the underlying call cannot fail in practice.
+ * Kconfig selects @c CONFIG_OVE_TIME for synchronization, queues, event
+ * groups, streams and networking. Use @ref ove_time_get_ns to distinguish
+ * a disabled clock from a valid zero timestamp.
  *
- * @return Monotonic timestamp in nanoseconds since an arbitrary epoch.
+ * @return Monotonic timestamp in nanoseconds since an arbitrary epoch,
+ *         or zero when @c CONFIG_OVE_TIME is disabled.
  */
 static inline uint64_t ove_time_now_steady_ns(void)
 {
@@ -154,6 +155,8 @@ static inline uint64_t ove_time_now_steady_ns(void)
  * returns 0 (the caller should not block).  The @c OVE_WAIT_FOREVER sentinel
  * is preserved verbatim so @c _until shims can pass it straight through
  * without altering the indefinite-block semantics.
+ * Finite deadlines require @c CONFIG_OVE_TIME. With the clock disabled,
+ * the helper reads zero and returns the deadline unchanged.
  *
  * @param[in] deadline_ns Absolute deadline in nanoseconds from the same
  *                        epoch as @ref ove_time_now_steady_ns.

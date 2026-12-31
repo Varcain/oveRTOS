@@ -30,7 +30,11 @@ Under `RTOS Selection > RTOS backend`, choose one of:
 
 ### Enabling and Disabling Modules
 
-Under `oveRTOS Modules`, each subsystem can be toggled independently. Two modules are always enabled (thread management and application lifecycle). The remaining modules are optional:
+Under `oveRTOS Modules`, thread management and application lifecycle are always enabled.
+Optional modules can enable other modules they need. For example, enabling
+`OVE_SYNC`, `OVE_QUEUE`, `OVE_EVENTGROUP`, `OVE_STREAM` or `OVE_NET` selects
+`OVE_TIME` even if a configuration fragment requests `CONFIG_OVE_TIME=n`.
+These modules use the monotonic clock to track the time left in finite waits.
 
 | Module | Config symbol | Kconfig default |
 |---|---|---|
@@ -53,6 +57,7 @@ Under `oveRTOS Modules`, each subsystem can be toggled independently. Two module
 | Watchdog timer | `OVE_WATCHDOG` | disabled |
 | Work queues | `OVE_WORKQUEUE` | disabled |
 | Stream I/O | `OVE_STREAM` | disabled |
+| Networking | `OVE_NET` | disabled |
 | Power management | `OVE_PM` | disabled |
 
 Defconfig files enable commonly used modules for each board/RTOS combination. When starting from scratch with `make menuconfig`, all optional modules default to disabled.

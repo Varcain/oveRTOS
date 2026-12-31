@@ -148,10 +148,9 @@ cannot preserve its write address phase. Inherent `write_read` keeps its native
 empty-prefix plain-read convenience. Pure empty writes/probes preserve native
 address/ACK behavior. Trait addresses are validated even for an empty list.
 
-I2C's relative durations work without `CONFIG_OVE_TIME`. SYNC APIs using a clock
-or absolute deadline require TIME; relative single-call waits remain available.
-Logging with CONSOLE disabled produces no output. These feature boundaries do
-not enable either optional module or change the native transfer timeout rules.
+I2C selects `OVE_SYNC`, which enables `OVE_TIME` for absolute deadlines.
+I2C transfers still use relative durations and the native transfer timeout rules.
+Logging with CONSOLE disabled produces no output.
 
 ### Asynchronous completion and lifetime
 
