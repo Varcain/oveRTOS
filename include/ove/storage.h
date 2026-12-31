@@ -822,7 +822,7 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
  *
  * Emits a storage object, two 4-byte-aligned DMA byte arrays
  * (@p tx_dma_bytes and @p rx_dma_bytes), and a handle.  The constructor
- * calls @ref ove_i2s_init with all of them.
+ * checks the capacity of each enabled buffer before calling @ref ove_i2s_init.
  *
  * For a unidirectional configuration, pass @c 1 for the unused buffer's
  * size — @ref ove_i2s_init does not touch a buffer whose direction is
@@ -834,14 +834,25 @@ OVE_OPAQUE_(ove_i2s_storage_t, OVE_SIZEOF_OVE_I2S_STORAGE, OVE_ALIGNOF_OVE_I2S_S
  * @param rx_dma_bytes  RX DMA buffer size in bytes (compile-time constant).
  * @param cfg_ptr       Pointer to a @c struct ove_i2s_cfg.
  */
-#define OVE_I2S_DEFINE_STATIC(name, tx_dma_bytes, rx_dma_bytes, cfg_ptr)                       \
-	static ove_i2s_storage_t _##name##_storage;                                            \
-	static uint8_t __attribute__((aligned(4))) _##name##_tx_buf[(tx_dma_bytes)];           \
-	static uint8_t __attribute__((aligned(4))) _##name##_rx_buf[(rx_dma_bytes)];           \
-	static ove_i2s_t name;                                                                 \
-	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                                    \
-	int _err = ove_i2s_init(&name, &_##name##_storage, _##name##_tx_buf, _##name##_rx_buf, \
-				(cfg_ptr));                                                    \
+#define OVE_I2S_DEFINE_STATIC(name, tx_dma_bytes, rx_dma_bytes, cfg_ptr)                           \
+	static ove_i2s_storage_t _##name##_storage;                                                \
+	static uint8_t __attribute__((aligned(4))) _##name##_tx_buf[(tx_dma_bytes)];               \
+	static uint8_t __attribute__((aligned(4))) _##name##_rx_buf[(rx_dma_bytes)];               \
+	static ove_i2s_t name;                                                                     \
+	static int _##name##_init(const struct ove_i2s_cfg *_##name##_cfg)                         \
+	{                                                                                          \
+		size_t _##name##_bytes = ove_i2s_dma_bytes_(_##name##_cfg);                        \
+		if (!_##name##_bytes ||                                                            \
+		    ((_##name##_cfg->direction & OVE_I2S_DIR_TX) &&                                \
+		     _##name##_bytes > sizeof(_##name##_tx_buf)) ||                                \
+		    ((_##name##_cfg->direction & OVE_I2S_DIR_RX) &&                                \
+		     _##name##_bytes > sizeof(_##name##_rx_buf)))                                  \
+			return OVE_ERR_INVALID_PARAM;                                              \
+		return ove_i2s_init(&name, &_##name##_storage, _##name##_tx_buf, _##name##_rx_buf, \
+				    _##name##_cfg);                                                \
+	}                                                                                          \
+	OVE_DEFINE_STATIC_CTOR_BEGIN_(name)                                                        \
+	int _err = _##name##_init((cfg_ptr));                                                      \
 	OVE_DEFINE_STATIC_CTOR_END_(name)
 #endif /* CONFIG_OVE_I2S */
 

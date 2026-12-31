@@ -78,15 +78,32 @@ struct ove_i2s_cfg {
 
 #ifdef CONFIG_OVE_I2S
 
+/** @cond INTERNAL */
+/* Shared by the static constructor, caller storage and heap allocation. */
+static inline size_t ove_i2s_dma_bytes_(const struct ove_i2s_cfg *cfg)
+{
+	if (!cfg || (cfg->bit_depth != 16 && cfg->bit_depth != 24 && cfg->bit_depth != 32))
+		return 0;
+	size_t width = cfg->bit_depth / 8;
+	if (cfg->dma_buf_samples > SIZE_MAX / width)
+		return 0;
+	return cfg->dma_buf_samples * width;
+}
+/** @endcond */
+
 /* ── Lifecycle ───────────────────────────────────────────────────── */
 
 /**
  * @brief Initialise I2S with caller-provided static storage and DMA buffers.
  *
+ * Each enabled direction requires at least
+ * @c dma_buf_samples * (@c bit_depth / 8) bytes in DMA-accessible,
+ * cache-coherent memory. The caller must check capacity. A disabled
+ * direction ignores its buffer and its buffer accessor returns NULL.
+ *
  * @param[out] i2s        Receives the initialised handle.
  * @param[in]  storage    Statically-allocated I2S storage.
  * @param[in]  tx_dma_buf TX DMA buffer (may be NULL if direction is RX-only).
- *                        Must be in DMA-accessible, cache-coherent memory.
  * @param[in]  rx_dma_buf RX DMA buffer (may be NULL if direction is TX-only).
  * @param[in]  cfg        I2S configuration descriptor.
  * @return OVE_OK on success, negative error code on failure.

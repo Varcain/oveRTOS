@@ -23,7 +23,7 @@ int ove_i2s_init(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf, v
 {
 	if (i2s == NULL || storage == NULL || cfg == NULL)
 		return OVE_ERR_INVALID_PARAM;
-	if (cfg->sample_rate == 0 || cfg->dma_buf_samples == 0)
+	if (cfg->sample_rate == 0 || ove_i2s_dma_bytes_(cfg) == 0)
 		return OVE_ERR_INVALID_PARAM;
 	if ((cfg->direction & OVE_I2S_DIR_TX) && tx_dma_buf == NULL)
 		return OVE_ERR_INVALID_PARAM;
@@ -38,8 +38,8 @@ int ove_i2s_init(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf, v
 	storage->channels = cfg->channels;
 	storage->direction = (uint8_t)cfg->direction;
 	storage->dma_buf_samples = cfg->dma_buf_samples;
-	storage->tx_dma_buf = tx_dma_buf;
-	storage->rx_dma_buf = rx_dma_buf;
+	storage->tx_dma_buf = (cfg->direction & OVE_I2S_DIR_TX) ? tx_dma_buf : NULL;
+	storage->rx_dma_buf = (cfg->direction & OVE_I2S_DIR_RX) ? rx_dma_buf : NULL;
 	storage->half_buf_bytes = (cfg->dma_buf_samples / 2) * (cfg->bit_depth / 8);
 
 	*i2s = storage;
@@ -68,7 +68,9 @@ int ove_i2s_create(ove_i2s_t *i2s, const struct ove_i2s_cfg *cfg)
 	if (i2s == NULL || cfg == NULL)
 		return OVE_ERR_INVALID_PARAM;
 
-	buf_bytes = cfg->dma_buf_samples * (cfg->bit_depth / 8);
+	buf_bytes = ove_i2s_dma_bytes_(cfg);
+	if (buf_bytes == 0)
+		return OVE_ERR_INVALID_PARAM;
 
 	storage = OVE_BACKEND_MALLOC(sizeof(*storage));
 	if (storage == NULL)

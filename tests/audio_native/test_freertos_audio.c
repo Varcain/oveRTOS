@@ -8,6 +8,9 @@
 
 #include <stdio.h>
 
+static int rejected_constructors;
+#define OVE_STATIC_INIT_ASSERT(cond) ((void)(rejected_constructors += !(cond)))
+
 #include "ove/audio.h"
 #include "ove/hal/hal_i2s.h"
 #include "FreeRTOS.h"
@@ -28,9 +31,42 @@ static int stub_i2s_close_calls;
 extern int stub_codec_rc;
 extern int stub_codec_calls;
 
+static const struct ove_i2s_cfg tx_cfg = {
+	.sample_rate = 48000,
+	.bit_depth = 16,
+	.channels = 2,
+	.direction = OVE_I2S_DIR_TX,
+	.dma_buf_samples = 8,
+};
+static const struct ove_i2s_cfg rx_cfg = {
+	.sample_rate = 48000,
+	.bit_depth = 24,
+	.channels = 2,
+	.direction = OVE_I2S_DIR_RX,
+	.dma_buf_samples = 8,
+};
+static const struct ove_i2s_cfg duplex_cfg = {
+	.sample_rate = 48000,
+	.bit_depth = 32,
+	.channels = 2,
+	.direction = OVE_I2S_DIR_TXRX,
+	.dma_buf_samples = 8,
+};
+OVE_I2S_DEFINE_STATIC(tx_only, 16, 1, &tx_cfg);
+OVE_I2S_DEFINE_STATIC(rx_only, 1, 24, &rx_cfg);
+OVE_I2S_DEFINE_STATIC(duplex, 32, 32, &duplex_cfg);
+OVE_I2S_DEFINE_STATIC(short_tx, 31, 32, &duplex_cfg);
+OVE_I2S_DEFINE_STATIC(short_rx, 32, 31, &duplex_cfg);
+
+static void check_dma(ove_i2s_t i2s)
+{
+	CHECK((i2s->tx_dma_buf != NULL) == !!(i2s->direction & OVE_I2S_DIR_TX));
+	CHECK((i2s->rx_dma_buf != NULL) == !!(i2s->direction & OVE_I2S_DIR_RX));
+}
+
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 {
-	(void)i2s;
+	check_dma(i2s);
 	(void)cfg;
 	stub_i2s_open_calls++;
 	return stub_i2s_open_rc;
@@ -45,8 +81,48 @@ void ove_hal_i2s_close(ove_i2s_t i2s)
 
 int ove_hal_i2s_start(ove_i2s_t i2s)
 {
-	(void)i2s;
+	check_dma(i2s);
 	return OVE_ERR_NOT_SUPPORTED;
+}
+
+static void test_i2s_buffers(void)
+{
+	CHECK(rejected_constructors == 2 && stub_i2s_open_calls == 3);
+	CHECK(short_tx == NULL && short_rx == NULL);
+	CHECK(ove_i2s_start(tx_only) == OVE_ERR_NOT_SUPPORTED);
+	CHECK(ove_i2s_start(rx_only) == OVE_ERR_NOT_SUPPORTED);
+	CHECK(ove_i2s_start(duplex) == OVE_ERR_NOT_SUPPORTED);
+	CHECK(ove_i2s_half_buf_size(tx_only) == 8);
+	CHECK(ove_i2s_half_buf_size(rx_only) == 12);
+	CHECK(ove_i2s_half_buf_size(duplex) == 16);
+
+	ove_i2s_storage_t storage;
+	ove_i2s_t bus = NULL;
+	uint32_t tx[4], rx[6];
+	CHECK(ove_i2s_init(&bus, &storage, tx, rx, &tx_cfg) == OVE_OK);
+	CHECK(ove_i2s_tx_buf(bus) == tx && ove_i2s_rx_buf(bus) == NULL);
+	CHECK(ove_i2s_start(bus) == OVE_ERR_NOT_SUPPORTED);
+	ove_i2s_deinit(bus);
+	CHECK(ove_i2s_init(&bus, &storage, tx, rx, &rx_cfg) == OVE_OK);
+	CHECK(ove_i2s_rx_buf(bus) == rx && ove_i2s_tx_buf(bus) == NULL);
+	CHECK(ove_i2s_start(bus) == OVE_ERR_NOT_SUPPORTED);
+	ove_i2s_deinit(bus);
+
+	int opens = stub_i2s_open_calls;
+	struct ove_i2s_cfg bad = tx_cfg;
+	bad.bit_depth = 12;
+	CHECK(ove_i2s_init(&bus, &storage, tx, NULL, &bad) == OVE_ERR_INVALID_PARAM);
+	bad.bit_depth = 32;
+	bad.dma_buf_samples = SIZE_MAX / 4 + 3;
+	CHECK(ove_i2s_init(&bus, &storage, tx, NULL, &bad) == OVE_ERR_INVALID_PARAM);
+#ifdef OVE_HEAP_I2S
+	int rc = ove_i2s_create(&bus, &bad);
+	CHECK(rc == OVE_ERR_INVALID_PARAM);
+	if (rc == OVE_OK)
+		ove_i2s_destroy(bus);
+#endif
+	CHECK(stub_i2s_open_calls == opens);
+	stub_i2s_open_calls = 0;
 }
 
 int ove_hal_i2s_stop(ove_i2s_t i2s)
@@ -278,6 +354,7 @@ static void check_worker(unsigned int priority, unsigned int bytes, unsigned int
 
 int main(void)
 {
+	test_i2s_buffers();
 	test_invalid_worker();
 #ifdef CONFIG_OVE_ZERO_HEAP
 	check_invalid_worker(0, sizeof(g_sink_ctx.task_stack) + 1);

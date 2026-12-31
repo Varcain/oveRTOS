@@ -28,6 +28,16 @@ struct ove_i2s_cfg {
 
 `ove_i2s_dir_t` values: `OVE_I2S_DIR_TX`, `OVE_I2S_DIR_RX`, `OVE_I2S_DIR_TXRX`.
 
+Each enabled direction needs at least `dma_buf_samples * (bit_depth / 8)`
+bytes of DMA-accessible, cache-coherent memory. The sample count includes
+both halves. With `ove_i2s_init()`, check each buffer's capacity yourself.
+Pass `NULL` for a disabled direction. Its buffer accessor returns `NULL`
+even if you supplied a pointer.
+
+`OVE_I2S_DEFINE_STATIC` checks each enabled buffer before opening the bus.
+Use one byte for the unused array. For example, an RX-only configuration
+with 1024 samples at 16 bits uses `OVE_I2S_DEFINE_STATIC(mic, 1, 2048, &cfg)`.
+
 ## API
 
 | Function | Description |

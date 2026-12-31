@@ -4779,7 +4779,7 @@ const _: () = {
         [core::mem::offset_of!(ove_i2s_cfg, dma_buf_samples) - 16usize];
 };
 unsafe extern "C" {
-    #[doc = " @brief Initialise I2S with caller-provided static storage and DMA buffers.\n\n @param[out] i2s        Receives the initialised handle.\n @param[in]  storage    Statically-allocated I2S storage.\n @param[in]  tx_dma_buf TX DMA buffer (may be NULL if direction is RX-only).\n                        Must be in DMA-accessible, cache-coherent memory.\n @param[in]  rx_dma_buf RX DMA buffer (may be NULL if direction is TX-only).\n @param[in]  cfg        I2S configuration descriptor.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Initialise I2S with caller-provided static storage and DMA buffers.\n\n Each enabled direction requires at least\n @c dma_buf_samples * (@c bit_depth / 8) bytes in DMA-accessible,\n cache-coherent memory. The caller must check capacity. A disabled\n direction ignores its buffer and its buffer accessor returns NULL.\n\n @param[out] i2s        Receives the initialised handle.\n @param[in]  storage    Statically-allocated I2S storage.\n @param[in]  tx_dma_buf TX DMA buffer (may be NULL if direction is RX-only).\n @param[in]  rx_dma_buf RX DMA buffer (may be NULL if direction is TX-only).\n @param[in]  cfg        I2S configuration descriptor.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_i2s_init(
         i2s: *mut ove_i2s_t,
         storage: *mut ove_i2s_storage_t,
