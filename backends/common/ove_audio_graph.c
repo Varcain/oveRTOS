@@ -421,15 +421,19 @@ int ove_audio_graph_stop(struct ove_audio_graph *g)
 	/* The nodes stop with no cycle running; a device sink's stop then
 	 * joins its thread, so none starts once stopping is cleared. */
 	graph_quiesce(g);
+	int result = OVE_OK;
 	for (int i = (int)g->exec_count - 1; i >= 0; i--) {
 		struct ove_audio_node *node = &g->nodes[g->exec_order[i]];
-		if (node->ops->stop)
-			node->ops->stop(node->ctx);
+		if (node->ops->stop) {
+			int ret = node->ops->stop(node->ctx);
+			if (result == OVE_OK)
+				result = ret;
+		}
 	}
 
 	__atomic_store_n(&g->state, OVE_AUDIO_GRAPH_READY, __ATOMIC_RELEASE);
 	__atomic_store_n(&g->stopping, 0, __ATOMIC_SEQ_CST);
-	return OVE_OK;
+	return result;
 }
 
 /* ── Diagnostics ────────────────────────────────────────────────── */

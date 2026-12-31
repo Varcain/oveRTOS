@@ -74,6 +74,10 @@ static unsigned int g_input_device; /* the source's ove_audio_device_cfg.i2s.inp
 static K_SEM_DEFINE(i2s_ready_sem, 0, 1);
 static K_SEM_DEFINE(audio_parked_sem, 0, 1);
 static atomic_t audio_running;
+/* The streams and slab outlive a sink. Only the owner changes this mask,
+ * while READY cycles can still reach the device nodes after a failed stop. */
+enum { DROP_RX = 1, DROP_TX = 2, DROP_BOTH = 4 };
+static atomic_t pending_drop;
 
 /* ── I2S Source Node ────────────────────────────────────────────── */
 
@@ -99,6 +103,9 @@ static int zephyr_source_process(void *ctx, const struct ove_audio_buf *in,
 {
 	(void)in;
 	struct zephyr_i2s_source_ctx *sc = (struct zephyr_i2s_source_ctx *)ctx;
+
+	if (atomic_get(&pending_drop))
+		return OVE_ERR_IO;
 
 	unsigned int bytes =
 		out->frames * out->fmt->channels * ove_audio_sample_size(out->fmt->sample_fmt);
@@ -186,6 +193,9 @@ static int zephyr_sink_process(void *ctx, const struct ove_audio_buf *in, struct
 {
 	(void)ctx;
 	(void)out;
+
+	if (atomic_get(&pending_drop))
+		return OVE_ERR_IO;
 
 	/* Allocate a TX slab block and write to I2S */
 	void *tx_block;
@@ -285,26 +295,39 @@ static bool start_i2s_streams(void)
 	return true;
 }
 
-/* Give the current block time to finish gracefully. On F746, DROP checks
- * that DMA has stopped before releasing any remaining blocks. */
-static void stop_stream(const struct device *dev, enum i2s_dir dir, unsigned int wait_ms)
+/* Graceful STOP is optional. Only DROP confirms that DMA has stopped.
+ * Retry a failed DROP directly, without requesting another graceful stop. */
+static int stop_stream(const struct device *dev, enum i2s_dir dir, unsigned int wait_ms)
 {
-	if (i2s_trigger(dev, dir, I2S_TRIGGER_STOP) == 0)
-		k_msleep(wait_ms);
-	(void)i2s_trigger(dev, dir, I2S_TRIGGER_DROP);
+	if (wait_ms) {
+		int ret = i2s_trigger(dev, dir, I2S_TRIGGER_STOP);
+		if (dir == I2S_DIR_BOTH && ret == -ENOSYS)
+			return ret;
+		if (!ret)
+			k_msleep(wait_ms);
+	}
+	return i2s_trigger(dev, dir, I2S_TRIGGER_DROP);
 }
 
 /* RX first: on the SAI it runs off the TX clock and finishes its block
  * only while TX still plays, so TX stops second. */
-static void stop_i2s_streams(unsigned int wait_ms)
+static int drop_streams(int mask, unsigned int wait_ms)
 {
-	if (dev_rx == dev_tx && i2s_trigger(dev_rx, I2S_DIR_BOTH, I2S_TRIGGER_STOP) != -ENOSYS) {
-		k_msleep(wait_ms);
-		(void)i2s_trigger(dev_rx, I2S_DIR_BOTH, I2S_TRIGGER_DROP);
-		return;
+	if (mask == DROP_BOTH) {
+		int ret = stop_stream(dev_rx, I2S_DIR_BOTH, wait_ms);
+		if (ret != -ENOSYS) {
+			atomic_set(&pending_drop, ret ? DROP_BOTH : 0);
+			return ret ? OVE_ERR_IO : OVE_OK;
+		}
+		mask = DROP_RX | DROP_TX;
 	}
-	stop_stream(dev_rx, I2S_DIR_RX, wait_ms);
-	stop_stream(dev_tx, I2S_DIR_TX, wait_ms);
+	int failed = 0;
+	if ((mask & DROP_RX) && stop_stream(dev_rx, I2S_DIR_RX, wait_ms))
+		failed |= DROP_RX;
+	if ((mask & DROP_TX) && stop_stream(dev_tx, I2S_DIR_TX, wait_ms))
+		failed |= DROP_TX;
+	atomic_set(&pending_drop, failed);
+	return failed ? OVE_ERR_IO : OVE_OK;
 }
 
 #if HAVE_STM32_SAI
@@ -397,9 +420,17 @@ static unsigned int block_wait_ms(void)
 	return 2u * (OVE_AUDIO_I2S_BUFFER_SAMPLES * 1000u / rate) + 10u;
 }
 
+static int stop_i2s_streams(void)
+{
+	return drop_streams(dev_rx == dev_tx ? DROP_BOTH : (DROP_RX | DROP_TX), block_wait_ms());
+}
+
 static int zephyr_sink_start(void *ctx)
 {
 	struct zephyr_i2s_sink_ctx *sc = (struct zephyr_i2s_sink_ctx *)ctx;
+
+	if (drop_streams(atomic_get(&pending_drop), 0) != OVE_OK)
+		return OVE_ERR_IO;
 
 	/* Keep the codec powered through ordinary stops to avoid settling again. */
 	bool cold = !sc->hw_ready;
@@ -414,7 +445,8 @@ static int zephyr_sink_start(void *ctx)
 		if (cold && !filled)
 			SAI_TX_BLOCK->CR1 &= ~SAI_xCR1_SAIEN;
 #endif
-		stop_i2s_streams(block_wait_ms());
+		if (stop_i2s_streams() != OVE_OK)
+			return OVE_ERR_IO;
 		return OVE_ERR_NOT_SUPPORTED;
 	}
 
@@ -430,12 +462,11 @@ static int zephyr_sink_stop(void *ctx)
 {
 	(void)ctx;
 	if (!atomic_cas(&audio_running, 1, 0))
-		return OVE_OK;
+		return drop_streams(atomic_get(&pending_drop), 0);
 	k_wakeup(zephyr_audio_thread);
 	k_sem_take(&audio_parked_sem, K_FOREVER);
 
-	stop_i2s_streams(block_wait_ms());
-	return OVE_OK;
+	return stop_i2s_streams();
 }
 
 static void zephyr_sink_destroy(void *ctx)

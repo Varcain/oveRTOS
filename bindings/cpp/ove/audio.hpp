@@ -178,7 +178,9 @@ class Graph
 		return from_rc(ove_audio_graph_build(&g_));
 	}
 
-	/// Start audio processing.
+	/// Start audio processing. Rollback preserves the start error.
+	/// Zephyr I2S sinks retry pending cleanup before setup or prefill,
+	/// even on a new graph. A failed DROP returns Error::Io.
 	[[nodiscard]] Result<void> start() noexcept
 	{
 		if (!initialized_)
@@ -186,7 +188,10 @@ class Graph
 		return from_rc(ove_audio_graph_start(&g_));
 	}
 
-	/// Stop audio processing.
+	/// Run all stop callbacks in reverse topological order and return the
+	/// first error. The graph becomes READY even on a callback error.
+	/// A failed Zephyr I2S DROP returns Error::Io. Device nodes skip I/O
+	/// and report process errors until cleanup succeeds.
 	[[nodiscard]] Result<void> stop() noexcept
 	{
 		if (!initialized_)

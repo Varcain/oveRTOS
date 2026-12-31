@@ -206,7 +206,9 @@ pub unsafe fn graph_build(graph: *mut bindings::ove_audio_graph) -> Result<()> {
 /// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
 ///
 /// # Errors
-/// Returns an error if graph is not in READY state.
+/// Fails outside READY or if a node fails to start. Rollback preserves
+/// the start error. Zephyr I2S sinks retry pending cleanup before setup
+/// or prefill, even on a new graph. A failed DROP returns `Error::Io`.
 pub unsafe fn graph_start(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_start(graph) };
     Error::from_code(rc)
@@ -218,7 +220,10 @@ pub unsafe fn graph_start(graph: *mut bindings::ove_audio_graph) -> Result<()> {
 /// Uphold the [raw graph safety rules](crate::audio#raw-graph-safety).
 ///
 /// # Errors
-/// Returns an error if graph is not in RUNNING state.
+/// Fails outside RUNNING. Otherwise runs all stop callbacks in reverse
+/// topological order, restores READY and returns the first error. A failed
+/// Zephyr I2S DROP returns `Error::Io`. Device nodes skip I/O and report
+/// process errors until cleanup succeeds.
 pub unsafe fn graph_stop(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_stop(graph) };
     Error::from_code(rc)
@@ -551,7 +556,8 @@ impl Graph {
         Error::from_code(unsafe { bindings::ove_audio_graph_build(self.inner.get()) })
     }
 
-    /// Start the graph (sink-driven mode).
+    /// Start the graph (sink-driven mode). See [`graph_start`] for rollback
+    /// and Zephyr I2S cleanup retries.
     pub fn start(self: Pin<&mut Self>) -> Result<()> {
         Error::from_code(unsafe { bindings::ove_audio_graph_start(self.inner.get()) })
     }
@@ -559,6 +565,8 @@ impl Graph {
     /// Stop the graph.
     ///
     /// Waits for a processing cycle that is running (see [`Graph`]).
+    /// Restores READY after all callbacks and reports the first stop
+    /// error in reverse topological order (see [`graph_stop`]).
     pub fn stop(self: Pin<&mut Self>) -> Result<()> {
         Error::from_code(unsafe { bindings::ove_audio_graph_stop(self.inner.get()) })
     }

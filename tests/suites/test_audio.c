@@ -79,6 +79,7 @@ static int stop_call_order[8];
 static int start_call_count;
 static int stop_call_count;
 static int fail_on_start_idx = -1;
+static int stop_result[3];
 
 static int mock_start(void *ctx)
 {
@@ -93,7 +94,7 @@ static int mock_stop(void *ctx)
 {
 	int idx = ctx ? *(int *)ctx : 0;
 	stop_call_order[stop_call_count++] = idx;
-	return OVE_OK;
+	return stop_result[idx];
 }
 
 static const struct ove_audio_node_ops mock_startable_source_ops = {
@@ -123,6 +124,7 @@ static void reset_start_stop_counters(void)
 	start_call_count = 0;
 	stop_call_count = 0;
 	fail_on_start_idx = -1;
+	memset(stop_result, 0, sizeof(stop_result));
 	memset(start_call_order, 0, sizeof(start_call_order));
 	memset(stop_call_order, 0, sizeof(stop_call_order));
 }
@@ -1078,6 +1080,34 @@ static void test_graph_start_stop(void **state)
 	ove_audio_graph_deinit(&g);
 }
 
+static void test_graph_stop_errors(void **state)
+{
+	(void)state;
+	int ids[3], ctxs[3];
+	assert_int_equal(build_startable_graph(&g, ids, ctxs), OVE_OK);
+	fail_on_start_idx = 2;
+	stop_result[1] = OVE_ERR_IO;
+	stop_result[0] = OVE_ERR_BUSY;
+	assert_int_equal(ove_audio_graph_start(&g), OVE_ERR_ML_FAILED);
+	assert_int_equal(stop_call_count, 2);
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_READY);
+
+	fail_on_start_idx = -1;
+	stop_call_count = 0;
+	assert_int_equal(ove_audio_graph_start(&g), OVE_OK);
+	assert_int_equal(ove_audio_graph_stop(&g), OVE_ERR_IO);
+	assert_int_equal(stop_call_count, 3);
+	for (int i = 0; i < 3; i++)
+		assert_int_equal(stop_call_order[i], 2 - i);
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_READY);
+	assert_int_equal(g.stopping, 0);
+
+	reset_start_stop_counters();
+	assert_int_equal(ove_audio_graph_start(&g), OVE_OK);
+	assert_int_equal(ove_audio_graph_stop(&g), OVE_OK);
+	ove_audio_graph_deinit(&g);
+}
+
 static void test_graph_start_from_idle_fails(void **state)
 {
 	(void)state;
@@ -1836,11 +1866,7 @@ static int audio_setup(void **state)
 {
 	(void)state;
 	memset(&g, 0, sizeof(g));
-	start_call_count = 0;
-	stop_call_count = 0;
-	fail_on_start_idx = -1;
-	memset(start_call_order, 0, sizeof(start_call_order));
-	memset(stop_call_order, 0, sizeof(stop_call_order));
+	reset_start_stop_counters();
 #ifdef OVE_HEAP_AUDIO
 	atomic_store(&tap_call_count, 0);
 #endif
@@ -1881,6 +1907,7 @@ int test_audio_run(void)
 #endif
 		/* State machine tests */
 		cmocka_unit_test_setup(test_graph_start_stop, audio_setup),
+		cmocka_unit_test_setup(test_graph_stop_errors, audio_setup),
 		cmocka_unit_test_setup(test_graph_start_from_idle_fails, audio_setup),
 		cmocka_unit_test_setup(test_graph_stop_from_idle_fails, audio_setup),
 		cmocka_unit_test_setup(test_graph_start_failure_rollback, audio_setup),

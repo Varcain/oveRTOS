@@ -97,6 +97,9 @@ pub const Graph = struct {
         try err.fromCode(c.ove_audio_graph_build(&self.raw));
     }
 
+    /// Rollback preserves the start error. Zephyr I2S sinks retry pending
+    /// cleanup before setup or prefill, even on a new graph. A failed DROP
+    /// returns error.Io.
     pub fn start(self: *Graph) Error!void {
         self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_start(&self.raw));
@@ -105,6 +108,9 @@ pub const Graph = struct {
     /// `stop` and `deinit` wait for a processing cycle that is running and,
     /// with a device sink, stop the thread that drives the graph; never call
     /// them from a node or tap callback (see `ove_audio_graph_stop`).
+    /// Stop runs all callbacks in reverse topological order, restores READY
+    /// and returns the first error. A failed Zephyr I2S DROP returns error.Io.
+    /// Device nodes skip I/O and report process errors until cleanup succeeds.
     pub fn stop(self: *Graph) Error!void {
         self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_stop(&self.raw));

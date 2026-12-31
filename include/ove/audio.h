@@ -352,7 +352,11 @@ OVE_NODISCARD int ove_audio_graph_build(struct ove_audio_graph *g);
  *
  * Calls each node's @c start callback in topological order and
  * transitions the graph to @c OVE_AUDIO_GRAPH_RUNNING.  The graph must
- * be in the @c OVE_AUDIO_GRAPH_READY state.
+ * be in the @c OVE_AUDIO_GRAPH_READY state. If a node fails to start,
+ * rollback stops earlier nodes and preserves the original start error.
+ * A Zephyr I2S sink retries any pending DROP before setup or prefill,
+ * even on a replacement graph. A failed DROP during retry or startup
+ * cleanup returns @c OVE_ERR_IO.
  *
  * @param[in] g  Built graph instance.
  * @return 0 on success, negative error code on failure.
@@ -368,14 +372,16 @@ OVE_NODISCARD int ove_audio_graph_start(struct ove_audio_graph *g);
  * Refuses new cycles and waits for one already running in
  * ove_audio_graph_process(), on any thread, then calls each node's @c stop
  * callback in reverse topological order and transitions the graph back to
- * @c OVE_AUDIO_GRAPH_READY.  A device sink's @c stop joins or parks the
- * thread that drives the graph, so once this returns no node or tap callback
- * is running or starts until the next ove_audio_graph_start().  Call it from
- * thread context, never from a node or tap callback: it would wait for its
- * own cycle.
+ * @c OVE_AUDIO_GRAPH_READY even if a callback fails. A device sink joins
+ * or parks its worker. Applications can still drive cycles in READY.
+ * While a Zephyr I2S DROP is pending, device nodes report process errors
+ * without accessing the streams. Call stop from thread context, never
+ * from a node or tap callback, since it would wait for its own cycle.
  *
  * @param[in] g  Running graph instance.
- * @return 0 on success, negative error code on failure.
+ * @return 0 on success, the first stop error in reverse topological order
+ *         (including @c OVE_ERR_IO for a failed Zephyr I2S DROP), or
+ *         @c OVE_ERR_NOT_SUPPORTED for a null or non-running graph.
  *
  * @note Requires @c CONFIG_OVE_AUDIO.
  * @see ove_audio_graph_start

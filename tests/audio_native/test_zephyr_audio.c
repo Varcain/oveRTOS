@@ -26,6 +26,9 @@ static int failures;
 const struct device stub_devices[4] = {0};
 static bool allow_prefill;
 static int allocations, writes, triggers, releases, delays;
+static int reads, drops[I2S_DIR_BOTH + 1];
+static bool split_only, fail_rx_start, fail_drop;
+static enum i2s_dir failed_dir;
 
 #ifndef TEST_NO_CODEC
 static SAI_Block_TypeDef blocks[4];
@@ -113,6 +116,7 @@ int i2s_read(const struct device *dev, void **mem_block, uint32_t *size)
 	(void)dev;
 	(void)mem_block;
 	(void)size;
+	reads++;
 	return -EIO;
 }
 
@@ -130,6 +134,15 @@ int i2s_trigger(const struct device *dev, enum i2s_dir dir, enum i2s_trigger_cmd
 	static bool running[I2S_DIR_BOTH + 1];
 	(void)dev;
 	triggers++;
+	if (dir == I2S_DIR_BOTH && split_only)
+		return -ENOSYS;
+	if (cmd == I2S_TRIGGER_START && dir == I2S_DIR_RX && fail_rx_start)
+		return -EIO;
+	if (cmd == I2S_TRIGGER_DROP) {
+		drops[dir]++;
+		if (fail_drop && dir == failed_dir)
+			return -EIO;
+	}
 	if (cmd == I2S_TRIGGER_STOP && !running[dir])
 		return -EIO;
 	running[dir] = cmd == I2S_TRIGGER_START;
@@ -314,7 +327,6 @@ static void test_zephyr_init_and_rate_mismatch(void)
 	ove_audio_graph_deinit(&a);
 }
 
-#ifndef TEST_NO_CODEC
 static void build_graph(struct ove_audio_graph *g, int input)
 {
 	static int16_t samples[128];
@@ -336,6 +348,62 @@ static void build_graph(struct ove_audio_graph *g, int input)
 	CHECK(ove_audio_graph_build(g) == OVE_OK);
 }
 
+static void check_pending(struct ove_audio_graph *g)
+{
+	int before = drops[failed_dir];
+	allocations = writes = reads = releases = delays = 0;
+	CHECK(g->state == OVE_AUDIO_GRAPH_READY && !atomic_get(&audio_running));
+	CHECK(ove_audio_graph_process(g) == OVE_OK);
+	CHECK(ove_audio_graph_start(g) == OVE_ERR_IO);
+	CHECK(drops[failed_dir] > before);
+	CHECK(!allocations && !writes && !reads && !releases && !delays);
+}
+
+static void test_drop_recovery(void)
+{
+	struct ove_audio_graph g;
+	allow_prefill = true;
+	build_graph(&g, 1);
+	CHECK(ove_audio_graph_start(&g) == OVE_OK);
+#ifdef TEST_NO_CODEC
+	failed_dir = I2S_DIR_BOTH;
+#else
+	failed_dir = I2S_DIR_RX;
+#endif
+	fail_drop = true;
+	memset(drops, 0, sizeof(drops));
+	CHECK(ove_audio_graph_stop(&g) == OVE_ERR_IO);
+	CHECK(drops[failed_dir] == 1);
+	if (failed_dir == I2S_DIR_RX)
+		CHECK(drops[I2S_DIR_TX] == 1);
+	check_pending(&g);
+	fail_drop = false;
+	CHECK(ove_audio_graph_start(&g) == OVE_OK);
+	CHECK(ove_audio_graph_stop(&g) == OVE_OK);
+
+	/* Partial startup leaves TX cleanup pending even after sink replacement. */
+	split_only = fail_rx_start = fail_drop = true;
+	failed_dir = I2S_DIR_TX;
+	memset(drops, 0, sizeof(drops));
+	CHECK(ove_audio_graph_start(&g) == OVE_ERR_IO);
+	CHECK(drops[I2S_DIR_RX] == 1 && drops[I2S_DIR_TX] == 1);
+	fail_rx_start = false;
+	check_pending(&g);
+	int before = drops[I2S_DIR_TX];
+	ove_audio_graph_deinit(&g);
+	CHECK(drops[I2S_DIR_TX] > before);
+	build_graph(&g, 0);
+	check_pending(&g);
+	fail_drop = false;
+	before = drops[I2S_DIR_TX];
+	CHECK(ove_audio_graph_start(&g) == OVE_OK);
+	CHECK(drops[I2S_DIR_TX] > before);
+	CHECK(ove_audio_graph_stop(&g) == OVE_OK);
+	ove_audio_graph_deinit(&g);
+	split_only = false;
+}
+
+#ifndef TEST_NO_CODEC
 static void test_codec(void)
 {
 	struct ove_audio_graph g;
@@ -393,6 +461,7 @@ int main(void)
 	test_codec();
 	refuse = NONE;
 #endif
+	test_drop_recovery();
 	allow_prefill = false;
 	run_common_admission_tests();
 	return failures != 0;

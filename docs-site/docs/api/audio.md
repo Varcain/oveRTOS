@@ -164,7 +164,14 @@ sequenceDiagram
     Sink-->>Drv: copies to DMA TX buffer
 ```
 
-`ove_audio_graph_stop()` and `ove_audio_graph_deinit()` refuse new cycles (`ove_audio_graph_process()` returns `OVE_ERR_NOT_SUPPORTED` and skips the cycle) and wait for a running one, and the device sink's `stop` joins or parks the driver thread, so no node callback (a tap's included) runs after either returns. Call them from thread context, never from a node or tap callback.
+`ove_audio_graph_stop()` and `ove_audio_graph_deinit()` refuse new cycles
+while waiting for a running one. The device sink joins or parks its worker.
+Call both from thread context, never from a node or tap callback.
+
+Stop runs every stop callback in reverse topological order, restores READY
+and returns the first error. Call stop explicitly before deinit to check
+the result. If startup fails, rollback stops earlier nodes and preserves
+the original start error.
 
 ### App-driven (testing / offline)
 
@@ -225,6 +232,14 @@ admission. Keep the graph at a fixed address and serialize its control calls
 from registration through deinit. Stopping retains ownership for restart.
 Deinitializing the graph releases the device (on Zephyr, reuse keeps the
 initial hardware sample rate).
+
+A failed Zephyr I2S DROP during stop or startup cleanup returns
+`OVE_ERR_IO`. The graph is READY, but the driver may still own DMA buffers.
+App-driven cycles still run. Device nodes skip I/O and record process
+errors until cleanup succeeds. Destroying the sink retries cleanup. Any
+remaining failure carries over to the next sink start, even on a new graph.
+Start retries DROP before codec setup or prefill and returns `OVE_ERR_IO`
+if the retry fails.
 
 Only the native I2S sink configures the worker. The source ignores both
 worker settings in either order. Set `thread_priority` to an oveRTOS priority
