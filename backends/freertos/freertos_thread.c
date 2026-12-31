@@ -143,6 +143,8 @@ int ove_thread_deinit(ove_thread_t handle)
 	int ret = ove_check_param(handle);
 	if (ret)
 		return ret;
+	if (handle == ove_thread_get_self())
+		return OVE_ERR_WOULD_BLOCK;
 
 	delete_worker(handle);
 	return OVE_OK;
@@ -241,6 +243,8 @@ int ove_thread_destroy(ove_thread_t handle)
 	int ret = ove_check_param(handle);
 	if (ret)
 		return ret;
+	if (handle == ove_thread_get_self())
+		return OVE_ERR_WOULD_BLOCK;
 
 	struct heap_thread *heap = (struct heap_thread *)handle;
 	bool dormant = delete_worker(handle);

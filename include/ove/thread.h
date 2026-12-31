@@ -167,7 +167,8 @@ OVE_NODISCARD int ove_thread_init(ove_thread_t *handle, ove_thread_storage_t *st
  *
  * @param[in] handle  Handle returned by ove_thread_init().
  * @return OVE_OK on success, or a negative error code on failure.
- * @note Returns OVE_ERR_WOULD_BLOCK from an ISR.
+ * @note Returns OVE_ERR_WOULD_BLOCK from an ISR or when joining the calling
+ * thread. In either case the handle remains valid for cleanup by another thread.
  *
  * @see ove_thread_init
  */
@@ -247,7 +248,8 @@ OVE_NODISCARD int ove_thread_create_with_cleanup(ove_thread_t *handle, const cha
  *
  * @param[in] handle  Handle from ove_thread_create() or ove_thread_create_with_cleanup().
  * @return OVE_OK on success, or a negative error code on failure.
- * @note Returns OVE_ERR_WOULD_BLOCK from an ISR.
+ * @note Returns OVE_ERR_WOULD_BLOCK from an ISR or when joining the calling
+ * thread. In either case the handle remains valid for cleanup by another thread.
  *
  * @see ove_thread_create
  */

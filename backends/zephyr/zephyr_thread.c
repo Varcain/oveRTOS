@@ -158,6 +158,8 @@ int ove_thread_deinit(ove_thread_t handle)
 		return ret;
 
 	struct ove_thread *info = handle;
+	if (&info->thread == k_current_get())
+		return OVE_ERR_WOULD_BLOCK;
 	if (k_thread_join(&info->thread, K_FOREVER) != 0) {
 		k_thread_abort(&info->thread);
 	}
@@ -235,6 +237,8 @@ int ove_thread_destroy(ove_thread_t handle)
 		return ret;
 
 	struct ove_thread *info = handle;
+	if (&info->thread == k_current_get())
+		return OVE_ERR_WOULD_BLOCK;
 	/* Try to join first (wait for thread to finish naturally),
 	 * then abort if still running. */
 	if (k_thread_join(&info->thread, K_FOREVER) != 0) {

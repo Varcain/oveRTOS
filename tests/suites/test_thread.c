@@ -328,7 +328,8 @@ static void test_get_self(void **state)
  * runner, whose native priority differs per target (Zephyr runs it as main() at priority
  * 0, which outranks OVE_PRIO_HIGH, so a HIGH child created from it never preempts).  On a
  * preemptive engine the HIGH child therefore runs to completion inside create; the host
- * POSIX backend does not enforce priorities, so there only the identity is checked.
+ * POSIX backend does not enforce priorities, so there the timing check is skipped.
+ * Even at this point, self-join must leave the handle for the supervisor to reclaim.
  * The child also queries its own state there: the handle's backend fields (FreeRTOS task,
  * NuttX pid) must already be in place, not only its identity.  The spawner borrows the
  * first race-test stack; the two tests never run at once. */
@@ -341,6 +342,7 @@ static atomic_int s_ran_at_return;
 static atomic_int s_spawn_rc;
 static atomic_int s_spawn_done;
 static atomic_int s_child_state;
+static atomic_int s_self_join_rc;
 
 static void entry_child_self(void *arg)
 {
@@ -348,6 +350,7 @@ static void entry_child_self(void *arg)
 	ove_thread_t self = ove_thread_get_self();
 	atomic_store(&s_child_self, (intptr_t)self);
 	atomic_store(&s_child_state, (int)ove_thread_get_state(self));
+	atomic_store(&s_self_join_rc, ove_test_thread_destroy(self));
 	atomic_store(&s_child_ran, 1);
 }
 
@@ -381,6 +384,7 @@ static void test_get_self_before_create_returns(void **state)
 	atomic_store(&s_spawn_rc, OVE_OK);
 	atomic_store(&s_spawn_done, 0);
 	atomic_store(&s_child_state, OVE_THREAD_STATE_UNKNOWN);
+	atomic_store(&s_self_join_rc, OVE_OK);
 
 	ove_thread_t spawner = NULL;
 	OVE_TEST_ASSERT_OK(ove_test_thread_run(&spawner, &s_spawner_storage, "t_spawn",
@@ -394,8 +398,7 @@ static void test_get_self_before_create_returns(void **state)
 	int child_state = atomic_load(&s_child_state);
 	print_message("    child self=%p handle=%p, ran before create returned=%d, own state=%d\n",
 		      (void *)self, (void *)child, at_return, child_state);
-	if (child != NULL)
-		ove_test_thread_destroy(child);
+	int cleanup_rc = child != NULL ? ove_test_thread_destroy(child) : OVE_ERR_INVALID_PARAM;
 	ove_test_thread_destroy(spawner);
 
 	assert_true(done);
@@ -403,6 +406,8 @@ static void test_get_self_before_create_returns(void **state)
 	assert_true(ran);
 	assert_non_null(child);
 	assert_int_equal(self, (intptr_t)child);
+	assert_int_equal(atomic_load(&s_self_join_rc), OVE_ERR_WOULD_BLOCK);
+	assert_int_equal(cleanup_rc, OVE_OK);
 	/* Running, or ready where the engine keeps the current thread queued. */
 	assert_true(child_state == OVE_THREAD_STATE_RUNNING ||
 		    child_state == OVE_THREAD_STATE_READY);

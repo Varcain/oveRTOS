@@ -302,6 +302,8 @@ int ove_thread_deinit(ove_thread_t handle)
 	int ret = ove_check_param(handle);
 	if (ret)
 		return ret;
+	if (handle == tls_get_current())
+		return OVE_ERR_WOULD_BLOCK;
 	irqstate_t flags = enter_critical_section();
 	if (first_thread == handle)
 		first_thread = NULL;
@@ -380,7 +382,8 @@ int ove_thread_destroy(ove_thread_t handle)
 		return ret;
 
 	ret = ove_thread_deinit(handle);
-	OVE_BACKEND_FREE(handle);
+	if (ret == OVE_OK)
+		OVE_BACKEND_FREE(handle);
 	return ret;
 }
 #endif /* OVE_HEAP_THREAD */
