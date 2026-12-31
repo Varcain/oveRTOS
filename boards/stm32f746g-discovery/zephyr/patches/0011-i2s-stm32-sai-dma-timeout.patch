@@ -1,0 +1,82 @@
+drivers/i2s: recover idle STM32F7 SAI DMA after abort timeout
+
+Report the failed stop and retain the blocks. On retry, once both
+peripherals are disabled, use the saved DMA configuration to recover
+the timed-out handle. Check readiness and enable bits again before
+releasing any blocks.
+
+diff --git a/drivers/i2s/i2s_stm32_sai.c b/drivers/i2s/i2s_stm32_sai.c
+--- a/drivers/i2s/i2s_stm32_sai.c
++++ b/drivers/i2s/i2s_stm32_sai.c
+@@ -822,3 +822,25 @@
+ }
+
++static bool sai_dma_disabled(const struct i2s_stm32_sai_data *data)
++{
++	return !(data->hdma.Instance->CR & DMA_SxCR_EN) &&
++	       !(data->hsai.Instance->CR1 & (SAI_xCR1_DMAEN | SAI_xCR1_SAIEN));
++}
++
++static bool sai_dma_stop(struct i2s_stm32_sai_data *data)
++{
++	if (HAL_SAI_DMAStop(&data->hsai) != HAL_OK || !sai_dma_disabled(data)) {
++		return false;
++	}
++
++	/* After an abort timeout, SAI is ready and a retry skips the abort.
++	 * Reinitialize the idle stream to clear pending flags and restore DMA.
++	 */
++	if (data->hdma.State == HAL_DMA_STATE_TIMEOUT && HAL_DMA_Init(&data->hdma) != HAL_OK) {
++		return false;
++	}
++
++	return data->hdma.State == HAL_DMA_STATE_READY && sai_dma_disabled(data);
++}
++
+ static int i2s_stm32_sai_trigger(const struct device *dev, enum i2s_dir dir,
+@@ -898,26 +920,21 @@
+
+-		/* Late completions must leave ownership with the recovery path.
+-		 * DMAStop can mark SAI ready even when DMA abort timed out.
+-		 */
+-		stream->state = I2S_STATE_ERROR;
+-		irq_unlock(key);
+-		if (HAL_SAI_DMAStop(&dev_data->hsai) != HAL_OK ||
+-		    dev_data->hdma.State != HAL_DMA_STATE_READY ||
+-		    (dev_data->hdma.Instance->CR & DMA_SxCR_EN) ||
+-		    (dev_data->hsai.Instance->CR1 & (SAI_xCR1_DMAEN | SAI_xCR1_SAIEN))) {
+-			ret = -EIO;
+-		} else {
+-			stream->queue_drop(dev);
+-		}
+-		key = irq_lock();
+-		if (ret == 0) {
+-			stream->state = I2S_STATE_READY;
+-		}
+-		break;
+-	default:
+-		ret = -EINVAL;
+-	}
+-	stream->triggering = false;
+-	irq_unlock(key);
+-	return ret;
++		/* Late completions must leave ownership with the recovery path. */
++		stream->state = I2S_STATE_ERROR;
++		irq_unlock(key);
++		if (!sai_dma_stop(dev_data)) {
++			ret = -EIO;
++		} else {
++			stream->queue_drop(dev);
++		}
++		key = irq_lock();
++		if (ret == 0) {
++			stream->state = I2S_STATE_READY;
++		}
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	stream->triggering = false;
++	irq_unlock(key);
++	return ret;
+ }
