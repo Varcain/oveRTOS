@@ -1,0 +1,29 @@
+--- a/fs/vfs/fs_rename.c
++++ b/fs/vfs/fs_rename.c
+@@ -53,5 +53,9 @@
+ #ifdef FS_HAVE_RENAME
+
++#ifdef CONFIG_FS_FAT
++extern const struct mountpt_operations g_fat_operations;
++#endif
++
+ /****************************************************************************
+  * Private Functions
+  ****************************************************************************/
+@@ -336,6 +340,15 @@
+       struct stat buf;
+
+       ret = oldinode->u.i_mops->stat(oldinode, newrelpath, &buf);
+-      if (ret >= 0)
++
++      /* FAT checks the original name under its lock.  A case alias
++       * could otherwise unlink the source or move it into itself.
++       */
++
++      if (ret >= 0
++#ifdef CONFIG_FS_FAT
++          && oldinode->u.i_mops != &g_fat_operations
++#endif
++         )
+         {
+           /* Is the directory entry a directory? */

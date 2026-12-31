@@ -7,8 +7,7 @@
 //! Virtual filesystem — `File` with open/read/write/seek/close and `Dir` for
 //! directory enumeration, plus `mount`/`unmount`/`unlink`/`rename` helpers.
 //!
-//! Wraps `ove/fs.h`. Backed by `littlefs` on FreeRTOS, Zephyr's `fs_*` API on
-//! Zephyr, and NuttX's VFS on NuttX. Available
+//! Wraps `ove/fs.h`. FreeRTOS and Zephyr use FatFs. NuttX uses its VFS. Available
 //! when `CONFIG_OVE_FS` is enabled.
 
 const std = @import("std");
@@ -230,9 +229,13 @@ pub fn unlink(path: [*:0]const u8) Error!void {
     try err.fromCode(c.ove_fs_unlink(path));
 }
 
-/// Rename (or move) the file at `old_path` to `new_path`.
+/// Rename a file or directory.
 ///
-/// Returns `Error` if the source does not exist or the rename fails.
+/// Use an unused name on the same volume. FAT backends reject a distinct
+/// existing entry while POSIX hosts may replace it. Results for aliases
+/// depend on the backend. Do not rely on atomic replacement or rollback
+/// after a media error.
+/// Never move a directory into its own subtree, even through an alias.
 pub fn rename(old_path: [*:0]const u8, new_path: [*:0]const u8) Error!void {
     try err.fromCode(c.ove_fs_rename(old_path, new_path));
 }

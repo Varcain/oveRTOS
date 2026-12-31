@@ -471,8 +471,44 @@ int ove_fs_rename(const char *old_path, const char *new_path)
 	if (ret != OVE_OK) {
 		return ret;
 	}
-	int res = fs_rename(old_full, new_full);
-	return (res == 0) ? OVE_OK : ove_errno_to_ove(-res);
+	if (mp.flags & FS_MOUNT_FLAG_READ_ONLY) {
+		return OVE_ERR_READ_ONLY;
+	}
+#if FF_FS_READONLY
+	return OVE_ERR_NOT_SUPPORTED;
+#else
+	/* Zephyr's FatFs wrapper unlinks the destination first, even when it
+	 * aliases the source. Pass both paths directly without the leading
+	 * slash and mirror the wrapper's error translation.
+	 */
+	switch (f_rename(old_full + 1, new_full + 1)) {
+	case FR_OK:
+		return OVE_OK;
+	case FR_NO_FILE:
+	case FR_NO_PATH:
+	case FR_INVALID_NAME:
+		return OVE_ERR_NOT_FOUND;
+	case FR_DENIED:
+		return OVE_ERR_PERMISSION;
+	case FR_EXIST:
+		return OVE_ERR_ALREADY_EXISTS;
+	case FR_INVALID_OBJECT:
+		return OVE_ERR_BAD_HANDLE;
+	case FR_WRITE_PROTECTED:
+		return OVE_ERR_READ_ONLY;
+	case FR_INVALID_DRIVE:
+	case FR_NOT_ENABLED:
+	case FR_NO_FILESYSTEM:
+	case FR_TOO_MANY_OPEN_FILES:
+		return OVE_ERR_NOT_SUPPORTED;
+	case FR_NOT_ENOUGH_CORE:
+		return OVE_ERR_NO_MEMORY;
+	case FR_INVALID_PARAMETER:
+		return OVE_ERR_INVALID_PARAM;
+	default:
+		return OVE_ERR_IO;
+	}
+#endif
 }
 
 int ove_fs_stat(const char *path, struct ove_fs_stat *out_stat)

@@ -71,6 +71,13 @@ inline void unmount(const char *mount_point)
 
 /**
  * @brief Renames or moves a file or directory.
+ *
+ * Use an unused name on the same volume. FAT backends reject a distinct
+ * existing entry while POSIX hosts may replace it. Results for aliases
+ * depend on the backend. Do not rely on atomic replacement or rollback
+ * after a media error.
+ * Never move a directory into its own subtree, even through an alias.
+ *
  * @param[in] old_path Current path of the file or directory.
  * @param[in] new_path Desired new path.
  * @return Empty `Result<void>` on success; `unexpected`

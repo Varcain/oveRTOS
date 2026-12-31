@@ -246,20 +246,28 @@ static void test_fs_rename(void **state)
 	(void)state;
 	OVE_TEST_ASSERT_OK(ove_fs_mount(NULL, NULL));
 
-	char srcpath[128];
-	snprintf(srcpath, sizeof(srcpath), "/tmp/ove_rename_src_XXXXXX");
-	int fd = mkstemp(srcpath);
-	if (fd >= 0)
-		close(fd);
+	char dstpath[320];
+	snprintf(dstpath, sizeof(dstpath), "%s/dst", s_tmpdir);
+	const char payload[] = "preserve";
+	ove_file_t f = NULL;
+	OVE_TEST_ASSERT_OK(fs_open(&f, s_tmppath, OVE_FS_O_WRITE));
+	OVE_TEST_ASSERT_OK(ove_fs_write(f, payload, sizeof(payload), NULL));
+	OVE_TEST_ASSERT_OK(fs_close(f));
 
-	char dstpath[128];
-	snprintf(dstpath, sizeof(dstpath), "/tmp/ove_rename_dst_%d", (int)getpid());
+	OVE_TEST_ASSERT_OK(ove_fs_rename(s_tmppath, dstpath));
+	struct ove_fs_stat st;
+	assert_int_equal(ove_fs_stat(s_tmppath, &st), OVE_ERR_NOT_FOUND);
+	assert_int_not_equal(ove_fs_rename(s_tmppath, dstpath), OVE_OK);
 
-	int rc = ove_fs_rename(srcpath, dstpath);
-	assert_int_equal(rc, OVE_OK);
-
-	/* Clean up destination */
-	unlink(dstpath);
+	/* The POSIX backend treats a same-name rename as a successful no-op. */
+	OVE_TEST_ASSERT_OK(ove_fs_rename(dstpath, dstpath));
+	char buf[sizeof(payload) + 1];
+	size_t n = 0;
+	OVE_TEST_ASSERT_OK(fs_open(&f, dstpath, OVE_FS_O_READ));
+	OVE_TEST_ASSERT_OK(ove_fs_read(f, buf, sizeof(buf), &n));
+	OVE_TEST_ASSERT_OK(fs_close(f));
+	assert_int_equal(n, sizeof(payload));
+	assert_memory_equal(buf, payload, sizeof(payload));
 
 	ove_fs_unmount(NULL);
 }

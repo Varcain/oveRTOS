@@ -383,13 +383,19 @@ pub fn unlink_cstr(path: &CStr) -> Result<()> {
 }
 
 /// Rename a file or directory.
+///
+/// Use an unused name on the same volume. FAT backends reject a distinct
+/// existing entry while POSIX hosts may replace it. Results for aliases
+/// depend on the backend. Do not rely on atomic replacement or rollback
+/// after a media error.
+/// Never move a directory into its own subtree, even through an alias.
 pub fn rename(old_path: impl AsRef<[u8]>, new_path: impl AsRef<[u8]>) -> Result<()> {
     let old = Buffer::<PATH_CAPACITY>::from_bytes(old_path.as_ref())?;
     let new = Buffer::<PATH_CAPACITY>::from_bytes(new_path.as_ref())?;
     Error::from_code(unsafe { bindings::ove_fs_rename(old.as_ptr(), new.as_ptr()) })
 }
 
-/// Backend-native C-string rename; both names are passed whole to the backend.
+/// Pass both C strings directly to the backend with the same semantics as [`rename`].
 pub fn rename_cstr(old_path: &CStr, new_path: &CStr) -> Result<()> {
     let rc = unsafe { bindings::ove_fs_rename(old_path.as_ptr(), new_path.as_ptr()) };
     Error::from_code(rc)

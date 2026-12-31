@@ -60,7 +60,14 @@ graph TD
 | `ove_fs_tell` | `(file) → long` | Return the current file position. **Note**: unlike the other functions in this table, the return is the position itself (or `-1` on error), not an `OVE_OK`-style code. |
 | `ove_fs_size` | `(file, out_size) → int` | Query the total size of an open file |
 | `ove_fs_unlink` | `(path) → int` | Delete a file by path |
-| `ove_fs_rename` | `(old_path, new_path) → int` | Rename or move a file |
+| `ove_fs_rename` | `(old_path, new_path) → int` | Rename a file or directory on the same volume |
+
+Use an unused destination name for portable renames. The FAT backends reject
+a distinct existing entry, while POSIX hosts may replace it. Two paths can
+name the same entry, for example `/cfg` and `/CFG` on FAT. The backend may
+accept or reject such a rename. Do not rely on atomic replacement or
+rollback after a media error.
+Never move a directory into its own subtree, even through an alias.
 
 ## Directory Operations
 
