@@ -1058,24 +1058,26 @@ struct churn {
 	ove_thread_t th[CHURN_MAX];
 	char name[CHURN_MAX][8];
 	struct ove_thread_info info[CHURN_MAX];
+	ove_sem_storage_t release_storage;
+	ove_sem_t release;
+	atomic_int take_error;
 };
-
-static atomic_int g_churn_run;
 
 static void entry_churn(void *arg)
 {
-	(void)arg;
-	while (atomic_load(&g_churn_run))
-		test_msleep(5);
+	struct churn *c = arg;
+	/* Polling at normal priority can starve the lower-priority test runner. */
+	int rc = ove_sem_take(c->release, OVE_WAIT_FOREVER);
+	if (rc != OVE_OK)
+		atomic_store(&c->take_error, rc);
 }
 
 static int churn_start(struct churn *c, char tag, int count)
 {
 	int made = 0;
-	atomic_store(&g_churn_run, 1);
 	for (int i = 0; i < count && i < CHURN_MAX; i++) {
 		snprintf(c->name[i], sizeof(c->name[i]), "%c%02d", tag, i);
-		if (ove_thread_create(&c->th[i], c->name[i], entry_churn, NULL, OVE_PRIO_NORMAL,
+		if (ove_thread_create(&c->th[i], c->name[i], entry_churn, c, OVE_PRIO_NORMAL,
 				      CHURN_STACK) != OVE_OK)
 			break;
 		made++;
@@ -1086,7 +1088,9 @@ static int churn_start(struct churn *c, char tag, int count)
 
 static void churn_stop(struct churn *c, int made)
 {
-	atomic_store(&g_churn_run, 0);
+	/* Any worker can take the first permit. Release all before joining. */
+	for (int i = 0; i < made; i++)
+		ove_sem_give(c->release);
 	for (int i = 0; i < made; i++)
 		ove_thread_destroy(c->th[i]);
 }
@@ -1102,6 +1106,13 @@ static void test_thread_list_after_churn(void **state)
 		free(c);
 		skip();
 	}
+	int rc = ove_sem_init(&c->release, &c->release_storage, 0, CHURN_MAX);
+	if (rc != OVE_OK) {
+		free(c);
+		assert_int_equal(rc, OVE_OK);
+		return;
+	}
+	atomic_init(&c->take_error, OVE_OK);
 	const int fill = 32 - (int)base;
 	size_t na = 0, nb = 0, nc = 0, nd = 0, ne = 0;
 
@@ -1131,8 +1142,11 @@ static void test_thread_list_after_churn(void **state)
 	int rc_d = ove_thread_list(c->info, CHURN_MAX, &nd);
 	churn_stop(c, made_d);
 	int rc_e = ove_thread_list(c->info, CHURN_MAX, &ne);
+	int take_error = atomic_load(&c->take_error);
+	ove_sem_deinit(c->release);
 	free(c);
 
+	assert_int_equal(take_error, OVE_OK);
 	assert_int_equal(made_a, fill);
 	assert_int_equal(made_b, fill);
 	assert_int_equal(made_d, fill + 1);
