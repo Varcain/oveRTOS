@@ -31,46 +31,21 @@ extern void ove_i2s_rx_cplt_isr(ove_i2s_t i2s);
 extern void ove_i2s_tx_half_cplt_isr(ove_i2s_t i2s);
 extern void ove_i2s_tx_cplt_isr(ove_i2s_t i2s);
 
-/* Single-instance dispatch — ISR callbacks need access to the handle */
+/* Portable reservation serializes MSP calls. Only the live handle is
+ * visible to interrupts on this single-core target. */
+ove_i2s_t g_i2s_msp;
 ove_i2s_t g_i2s_instance;
-
-/* ── SAI instance mapping ────────────────────────────────────── */
-
-static SAI_Block_TypeDef *instance_to_sai_tx(unsigned int instance)
-{
-	switch (instance) {
-	case 0:
-		return SAI1_Block_A;
-	case 1:
-		return SAI2_Block_A;
-	default:
-		return NULL;
-	}
-}
-
-static SAI_Block_TypeDef *instance_to_sai_rx(unsigned int instance)
-{
-	switch (instance) {
-	case 0:
-		return SAI1_Block_B;
-	case 1:
-		return SAI2_Block_B;
-	default:
-		return NULL;
-	}
-}
 
 /* ── HAL implementation ──────────────────────────────────────── */
 
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 {
-	SAI_Block_TypeDef *sai_tx_block = instance_to_sai_tx(cfg->instance);
-	SAI_Block_TypeDef *sai_rx_block = instance_to_sai_rx(cfg->instance);
-
-	if (sai_tx_block == NULL)
+	/* Only the Discovery SAI2 pair has board DMA links. */
+	if (cfg->instance != 1 || cfg->direction < OVE_I2S_DIR_TX ||
+	    cfg->direction > OVE_I2S_DIR_TXRX)
 		return OVE_ERR_INVALID_PARAM;
 
-	g_i2s_instance = i2s;
+	g_i2s_msp = i2s;
 
 	uint32_t data_size;
 	uint32_t frame_length;
@@ -113,7 +88,7 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 	/* Configure TX SAI (master) */
 	if (cfg->direction & OVE_I2S_DIR_TX) {
 		memset(&i2s->sai_tx, 0, sizeof(i2s->sai_tx));
-		i2s->sai_tx.Instance = sai_tx_block;
+		i2s->sai_tx.Instance = SAI2_Block_A;
 		i2s->sai_tx.Init.AudioFrequency = cfg->sample_rate;
 		i2s->sai_tx.Init.AudioMode = SAI_MODEMASTER_TX;
 		i2s->sai_tx.Init.NoDivider = SAI_MASTERDIVIDER_ENABLED;
@@ -138,14 +113,14 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 		i2s->sai_tx.SlotInit.SlotNumber = slot_count;
 		i2s->sai_tx.SlotInit.SlotActive = slot_active;
 
-		if (HAL_SAI_Init(&i2s->sai_tx) != HAL_OK)
-			return OVE_ERR_NOT_SUPPORTED;
+		if (HAL_SAI_Init(&i2s->sai_tx) != HAL_OK || i2s->sai_tx.hdmatx != &i2s->dma_tx)
+			goto fail;
 	}
 
 	/* Configure RX SAI (slave, synchronous to TX) */
 	if (cfg->direction & OVE_I2S_DIR_RX) {
 		memset(&i2s->sai_rx, 0, sizeof(i2s->sai_rx));
-		i2s->sai_rx.Instance = sai_rx_block;
+		i2s->sai_rx.Instance = SAI2_Block_B;
 		i2s->sai_rx.Init.AudioFrequency = cfg->sample_rate;
 		i2s->sai_rx.Init.AudioMode = SAI_MODESLAVE_RX;
 		i2s->sai_rx.Init.NoDivider = SAI_MASTERDIVIDER_ENABLED;
@@ -171,8 +146,8 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 		i2s->sai_rx.SlotInit.SlotNumber = slot_count;
 		i2s->sai_rx.SlotInit.SlotActive = slot_active;
 
-		if (HAL_SAI_Init(&i2s->sai_rx) != HAL_OK)
-			return OVE_ERR_NOT_SUPPORTED;
+		if (HAL_SAI_Init(&i2s->sai_rx) != HAL_OK || i2s->sai_rx.hdmarx != &i2s->dma_rx)
+			goto fail;
 	}
 
 	/* Enable SAI blocks immediately so MCLK/SCK/FS clocks are
@@ -183,16 +158,24 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 	if (cfg->direction & OVE_I2S_DIR_RX)
 		__HAL_SAI_ENABLE(&i2s->sai_rx);
 
+	g_i2s_msp = NULL;
+	__atomic_store_n(&g_i2s_instance, i2s, __ATOMIC_RELEASE);
 	return OVE_OK;
+
+fail:
+	ove_hal_i2s_close(i2s);
+	return OVE_ERR_NOT_SUPPORTED;
 }
 
 void ove_hal_i2s_close(ove_i2s_t i2s)
 {
-	if (i2s->direction & OVE_I2S_DIR_TX)
-		HAL_SAI_DeInit(&i2s->sai_tx);
-	if (i2s->direction & OVE_I2S_DIR_RX)
+	__atomic_store_n(&g_i2s_instance, NULL, __ATOMIC_RELEASE);
+	g_i2s_msp = i2s;
+	if (i2s->sai_rx.Instance)
 		HAL_SAI_DeInit(&i2s->sai_rx);
-	g_i2s_instance = NULL;
+	if (i2s->sai_tx.Instance)
+		HAL_SAI_DeInit(&i2s->sai_tx);
+	g_i2s_msp = NULL;
 }
 
 int ove_hal_i2s_start(ove_i2s_t i2s)
@@ -252,30 +235,30 @@ int ove_hal_i2s_resume(ove_i2s_t i2s)
 
 void HAL_SAI_RxHalfCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	(void)hsai;
-	if (g_i2s_instance)
-		ove_i2s_rx_half_cplt_isr(g_i2s_instance);
+	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	if (bus && (bus->direction & OVE_I2S_DIR_RX) && hsai == &bus->sai_rx)
+		ove_i2s_rx_half_cplt_isr(bus);
 }
 
 void HAL_SAI_RxCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	(void)hsai;
-	if (g_i2s_instance)
-		ove_i2s_rx_cplt_isr(g_i2s_instance);
+	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	if (bus && (bus->direction & OVE_I2S_DIR_RX) && hsai == &bus->sai_rx)
+		ove_i2s_rx_cplt_isr(bus);
 }
 
 void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	(void)hsai;
-	if (g_i2s_instance)
-		ove_i2s_tx_half_cplt_isr(g_i2s_instance);
+	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	if (bus && (bus->direction & OVE_I2S_DIR_TX) && hsai == &bus->sai_tx)
+		ove_i2s_tx_half_cplt_isr(bus);
 }
 
 void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	(void)hsai;
-	if (g_i2s_instance)
-		ove_i2s_tx_cplt_isr(g_i2s_instance);
+	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	if (bus && (bus->direction & OVE_I2S_DIR_TX) && hsai == &bus->sai_tx)
+		ove_i2s_tx_cplt_isr(bus);
 }
 
 #endif /* CONFIG_OVE_I2S */

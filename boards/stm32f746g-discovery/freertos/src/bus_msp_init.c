@@ -199,7 +199,7 @@ void HAL_ETH_MspInit(ETH_HandleTypeDef *h)
 _Static_assert((AUDIO_I2C_ADDRESS >> 1) == OVE_AUDIO_CODEC_I2C_ADDR,
 	       "board.yaml audio.codec.i2c_addr differs from the BSP's AUDIO_I2C_ADDRESS");
 
-/* Access the I2S handle for DMA IRQ forwarding */
+extern ove_i2s_t g_i2s_msp;
 extern ove_i2s_t g_i2s_instance;
 
 /*
@@ -211,6 +211,10 @@ extern ove_i2s_t g_i2s_instance;
  */
 void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 {
+	ove_i2s_t bus = g_i2s_msp;
+	if (!bus || (hsai != &bus->sai_tx && hsai != &bus->sai_rx))
+		return;
+
 	GPIO_InitTypeDef gpio = {0};
 
 	/* Enable clocks */
@@ -266,11 +270,12 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 	rcc.PLLI2S.PLLI2SN = 429;
 	rcc.PLLI2S.PLLI2SQ = 2;
 	rcc.PLLI2SDivQ = 19;
-	HAL_RCCEx_PeriphCLKConfig(&rcc);
+	if (HAL_RCCEx_PeriphCLKConfig(&rcc) != HAL_OK)
+		return;
 
 	/* DMA for TX (SAI2 Block A) */
-	if (hsai->Instance == AUDIO_OUT_SAIx && g_i2s_instance) {
-		DMA_HandleTypeDef *dma_tx = &g_i2s_instance->dma_tx;
+	if (hsai == &bus->sai_tx) {
+		DMA_HandleTypeDef *dma_tx = &bus->dma_tx;
 		dma_tx->Instance = AUDIO_OUT_SAIx_DMAx_STREAM;
 		dma_tx->Init.Channel = AUDIO_OUT_SAIx_DMAx_CHANNEL;
 		dma_tx->Init.Direction = DMA_MEMORY_TO_PERIPH;
@@ -283,16 +288,17 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 		dma_tx->Init.FIFOMode = DMA_FIFOMODE_DISABLE;
 		dma_tx->Init.MemBurst = DMA_MBURST_SINGLE;
 		dma_tx->Init.PeriphBurst = DMA_PBURST_SINGLE;
+		if (HAL_DMA_DeInit(dma_tx) != HAL_OK || HAL_DMA_Init(dma_tx) != HAL_OK)
+			return;
 		__HAL_LINKDMA(hsai, hdmatx, *dma_tx);
-		HAL_DMA_DeInit(dma_tx);
-		HAL_DMA_Init(dma_tx);
+		HAL_NVIC_ClearPendingIRQ(AUDIO_OUT_SAIx_DMAx_IRQ);
 		HAL_NVIC_SetPriority(AUDIO_OUT_SAIx_DMAx_IRQ, 6, 0);
 		HAL_NVIC_EnableIRQ(AUDIO_OUT_SAIx_DMAx_IRQ);
 	}
 
 	/* DMA for RX (SAI2 Block B) */
-	if (hsai->Instance == AUDIO_IN_SAIx && g_i2s_instance) {
-		DMA_HandleTypeDef *dma_rx = &g_i2s_instance->dma_rx;
+	if (hsai == &bus->sai_rx) {
+		DMA_HandleTypeDef *dma_rx = &bus->dma_rx;
 		dma_rx->Instance = AUDIO_IN_SAIx_DMAx_STREAM;
 		dma_rx->Init.Channel = AUDIO_IN_SAIx_DMAx_CHANNEL;
 		dma_rx->Init.Direction = DMA_PERIPH_TO_MEMORY;
@@ -305,28 +311,46 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 		dma_rx->Init.FIFOMode = DMA_FIFOMODE_DISABLE;
 		dma_rx->Init.MemBurst = DMA_MBURST_SINGLE;
 		dma_rx->Init.PeriphBurst = DMA_MBURST_SINGLE;
+		if (HAL_DMA_DeInit(dma_rx) != HAL_OK || HAL_DMA_Init(dma_rx) != HAL_OK)
+			return;
 		__HAL_LINKDMA(hsai, hdmarx, *dma_rx);
-		HAL_DMA_DeInit(dma_rx);
-		HAL_DMA_Init(dma_rx);
+		HAL_NVIC_ClearPendingIRQ(AUDIO_IN_SAIx_DMAx_IRQ);
 		HAL_NVIC_SetPriority(AUDIO_IN_SAIx_DMAx_IRQ, 6, 0);
 		HAL_NVIC_EnableIRQ(AUDIO_IN_SAIx_DMAx_IRQ);
 	}
+}
 
-	HAL_NVIC_SetPriority(AUDIO_IN_INT_IRQ, 6, 0);
-	HAL_NVIC_EnableIRQ(AUDIO_IN_INT_IRQ);
+/* HAL_SAI_DeInit also runs for a partially configured block. */
+void HAL_SAI_MspDeInit(SAI_HandleTypeDef *hsai)
+{
+	ove_i2s_t bus = g_i2s_msp;
+	if (!bus || (hsai != &bus->sai_tx && hsai != &bus->sai_rx))
+		return;
+	int tx = hsai == &bus->sai_tx;
+	IRQn_Type irq = tx ? AUDIO_OUT_SAIx_DMAx_IRQ : AUDIO_IN_SAIx_DMAx_IRQ;
+	DMA_HandleTypeDef *dma = tx ? &bus->dma_tx : &bus->dma_rx;
+	HAL_NVIC_DisableIRQ(irq);
+	if (dma->Instance)
+		HAL_DMA_DeInit(dma);
+	HAL_NVIC_ClearPendingIRQ(irq);
+	dma->Parent = NULL;
+	hsai->hdmatx = NULL;
+	hsai->hdmarx = NULL;
 }
 
 /* DMA IRQ handlers — forward to HAL which invokes SAI callbacks */
 void AUDIO_OUT_SAIx_DMAx_IRQHandler(void)
 {
-	if (g_i2s_instance)
-		HAL_DMA_IRQHandler(g_i2s_instance->sai_tx.hdmatx);
+	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	if (bus && (bus->direction & OVE_I2S_DIR_TX))
+		HAL_DMA_IRQHandler(bus->sai_tx.hdmatx);
 }
 
 void AUDIO_IN_SAIx_DMAx_IRQHandler(void)
 {
-	if (g_i2s_instance)
-		HAL_DMA_IRQHandler(g_i2s_instance->sai_rx.hdmarx);
+	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	if (bus && (bus->direction & OVE_I2S_DIR_RX))
+		HAL_DMA_IRQHandler(bus->sai_rx.hdmarx);
 }
 
 #endif /* CONFIG_OVE_I2S */
