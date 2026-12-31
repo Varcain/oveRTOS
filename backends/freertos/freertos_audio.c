@@ -65,6 +65,7 @@ struct i2s_sink_ctx {
 	TaskHandle_t task;	  /* the engine task, until stop deletes it */
 	volatile int stop_req;
 	volatile int parked;
+	int stop_pending;
 	ove_i2s_t i2s;
 	unsigned int tx_slots[2];   /* slot indices for L, R */
 	unsigned int tx_slot_count; /* total slots per DMA frame */
@@ -108,9 +109,10 @@ static int i2s_source_process(void *ctx, const struct ove_audio_buf *in, struct 
 {
 	(void)in;
 	struct i2s_source_ctx *sc = (struct i2s_source_ctx *)ctx;
-	struct i2s_sink_ctx *sink = &g_sink_ctx; /* forward ref */
-	/* Source relies on the sink's I2S instance for shared DMA. If the
-	 * sink hasn't been started yet, the global i2s handle is NULL. */
+	struct i2s_sink_ctx *sink = &g_sink_ctx;
+	/* READY cycles can run while DMA still owns both buffers. */
+	if (sink->stop_pending)
+		return OVE_ERR_IO;
 	if (sink->i2s == NULL)
 		return OVE_ERR_NOT_SUPPORTED;
 	int16_t *rx_ptr = (int16_t *)ove_i2s_rx_buf(sink->i2s);
@@ -162,6 +164,8 @@ static int i2s_sink_process(void *ctx, const struct ove_audio_buf *in, struct ov
 {
 	(void)out;
 	struct i2s_sink_ctx *sc = (struct i2s_sink_ctx *)ctx;
+	if (sc->stop_pending)
+		return OVE_ERR_IO;
 	int16_t *tx_ptr = (int16_t *)ove_i2s_tx_buf(sc->i2s);
 	if (tx_ptr == NULL)
 		return OVE_ERR_NOT_SUPPORTED;
@@ -271,6 +275,11 @@ static int i2s_sink_start(void *ctx)
 {
 	struct i2s_sink_ctx *sc = (struct i2s_sink_ctx *)ctx;
 
+	if (sc->stop_pending) {
+		int rc = i2s_sink_stop(sc);
+		if (rc != OVE_OK)
+			return rc;
+	}
 	sc->stop_req = 0;
 	sc->parked = 0;
 #ifdef CONFIG_OVE_ZERO_HEAP
@@ -302,11 +311,14 @@ static int i2s_sink_stop(void *ctx)
 	struct i2s_sink_ctx *sc = (struct i2s_sink_ctx *)ctx;
 	TaskHandle_t task = sc->task;
 
-	if (task == NULL)
+	if (task == NULL && !sc->stop_pending)
 		return OVE_OK;
 
 	__atomic_store_n(&sc->task_handle, NULL, __ATOMIC_RELEASE);
-	(void)ove_i2s_stop(sc->i2s);
+	int ret = ove_i2s_stop(sc->i2s);
+	sc->stop_pending = ret != OVE_OK;
+	if (task == NULL)
+		return ret;
 
 	sc->stop_req = 1;
 	xTaskNotifyGive(task);
@@ -314,7 +326,7 @@ static int i2s_sink_stop(void *ctx)
 		vTaskDelay(1);
 	vTaskDelete(task);
 	sc->task = NULL;
-	return OVE_OK;
+	return ret;
 }
 
 static void i2s_sink_destroy(void *ctx)

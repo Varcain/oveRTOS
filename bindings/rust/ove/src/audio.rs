@@ -209,6 +209,9 @@ pub unsafe fn graph_build(graph: *mut bindings::ove_audio_graph) -> Result<()> {
 /// Fails outside READY or if a node fails to start. Rollback preserves
 /// the start error. Zephyr I2S sinks retry pending cleanup before setup
 /// or prefill, even on a new graph. A failed DROP returns `Error::Io`.
+/// Start in a READY cycle returns `Error::Busy` so rollback cannot wait on itself.
+/// Rollback drains cycles before stopping nodes and reopens READY.
+/// FreeRTOS STM32F7 I2S retries pending DMA cleanup before worker creation.
 pub unsafe fn graph_start(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_start(graph) };
     Error::from_code(rc)
@@ -224,6 +227,9 @@ pub unsafe fn graph_start(graph: *mut bindings::ove_audio_graph) -> Result<()> {
 /// topological order, restores READY and returns the first error. A failed
 /// Zephyr I2S DROP returns `Error::Io`. Device nodes skip I/O and report
 /// process errors until cleanup succeeds.
+/// FreeRTOS STM32F7 DMA stop failures also return `Error::Io`.
+/// Both device nodes skip I/O and report process errors until cleanup.
+/// STM32F7 teardown retries cleanup and traps if DMA remains enabled.
 pub unsafe fn graph_stop(graph: *mut bindings::ove_audio_graph) -> Result<()> {
     let rc = unsafe { bindings::ove_audio_graph_stop(graph) };
     Error::from_code(rc)
@@ -557,7 +563,7 @@ impl Graph {
     }
 
     /// Start the graph (sink-driven mode). See [`graph_start`] for rollback
-    /// and Zephyr I2S cleanup retries.
+    /// and I2S cleanup retries.
     pub fn start(self: Pin<&mut Self>) -> Result<()> {
         Error::from_code(unsafe { bindings::ove_audio_graph_start(self.inner.get()) })
     }

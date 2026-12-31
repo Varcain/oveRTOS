@@ -389,8 +389,11 @@ int ove_audio_graph_process(struct ove_audio_graph *g)
 
 int ove_audio_graph_start(struct ove_audio_graph *g)
 {
-	if (!g || g->state != OVE_AUDIO_GRAPH_READY)
+	if (!g || __atomic_load_n(&g->state, __ATOMIC_ACQUIRE) != OVE_AUDIO_GRAPH_READY)
 		return OVE_ERR_NOT_SUPPORTED;
+	if (__atomic_load_n(&g->busy, __ATOMIC_SEQ_CST) ||
+	    __atomic_load_n(&g->stopping, __ATOMIC_SEQ_CST))
+		return OVE_ERR_BUSY;
 
 	for (unsigned int i = 0; i < g->exec_count; i++) {
 		struct ove_audio_node *node = &g->nodes[g->exec_order[i]];
@@ -398,11 +401,13 @@ int ove_audio_graph_start(struct ove_audio_graph *g)
 			int ret = node->ops->start(node->ctx);
 			if (ret != OVE_OK) {
 				/* Roll back: stop already-started nodes in reverse */
+				graph_quiesce(g);
 				for (int j = (int)i - 1; j >= 0; j--) {
 					struct ove_audio_node *prev = &g->nodes[g->exec_order[j]];
 					if (prev->ops->stop)
 						prev->ops->stop(prev->ctx);
 				}
+				__atomic_store_n(&g->stopping, 0, __ATOMIC_SEQ_CST);
 				return ret;
 			}
 		}

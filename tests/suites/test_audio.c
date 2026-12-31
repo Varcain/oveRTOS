@@ -97,9 +97,17 @@ static int mock_stop(void *ctx)
 	return stop_result[idx];
 }
 
+static int try_nested_start(void *ctx, const struct ove_audio_buf *in, struct ove_audio_buf *out)
+{
+	(void)ctx;
+	(void)in;
+	(void)out;
+	return ove_audio_graph_start(&g) == OVE_ERR_BUSY ? OVE_OK : OVE_ERR_IO;
+}
+
 static const struct ove_audio_node_ops mock_startable_source_ops = {
 	.configure = mock_source_configure,
-	.process = mock_process,
+	.process = try_nested_start,
 	.start = mock_start,
 	.stop = mock_stop,
 };
@@ -1061,6 +1069,10 @@ static void test_graph_start_stop(void **state)
 	reset_start_stop_counters();
 	assert_int_equal(build_startable_graph(&g, ids, ctxs), OVE_OK);
 
+	OVE_TEST_ASSERT_OK(ove_audio_graph_process(&g));
+	assert_int_equal(start_call_count, 0);
+	assert_int_equal(g.stats.node_errors, 0);
+
 	/* READY -> RUNNING */
 	assert_int_equal(ove_audio_graph_start(&g), OVE_OK);
 	assert_int_equal(g.state, OVE_AUDIO_GRAPH_RUNNING);
@@ -1739,10 +1751,17 @@ static int recording_sink_stop(void *ctx)
 	return OVE_OK;
 }
 
-static int noop_start(void *ctx)
+static void ag_inflight_worker(void *arg);
+
+static int recording_sink_start(void *ctx)
 {
-	(void)ctx;
-	return OVE_OK;
+	if (!ctx)
+		return OVE_OK;
+	int rc = ove_test_thread_run(ctx, AG_TH_STORAGE, "agproc", ag_inflight_worker, &g,
+				     AG_TH_STACK, AG_INFLIGHT_STACK);
+	if (rc != OVE_OK)
+		return rc;
+	return wait_for_flag(&ag_slow_entered, 1, 2000) ? OVE_OK : OVE_ERR_TIMEOUT;
 }
 
 static const struct ove_audio_node_ops slow_proc_ops = {
@@ -1754,7 +1773,7 @@ static const struct ove_audio_node_ops slow_proc_ops = {
 static const struct ove_audio_node_ops recording_sink_ops = {
 	.configure = mock_sink_configure,
 	.process = mock_process,
-	.start = noop_start,
+	.start = recording_sink_start,
 	.stop = recording_sink_stop,
 };
 
@@ -1776,14 +1795,14 @@ static void ag_inflight_reset(void)
 }
 
 /* source -> slow proc -> recording sink, built and started */
-OVE_NODISCARD static int ag_inflight_build_and_start(void)
+OVE_NODISCARD static int ag_inflight_build_and_start(ove_thread_t *worker)
 {
 	int r = graph_init(&g, 64);
 	int src =
 		ove_audio_graph_add_node(&g, &mock_source_ops, NULL, "src", OVE_AUDIO_NODE_SOURCE);
 	int proc = ove_audio_graph_add_node(&g, &slow_proc_ops, NULL, "slow",
 					    OVE_AUDIO_NODE_PROCESSOR);
-	int sink = ove_audio_graph_add_node(&g, &recording_sink_ops, NULL, "sink",
+	int sink = ove_audio_graph_add_node(&g, &recording_sink_ops, worker, "sink",
 					    OVE_AUDIO_NODE_SINK);
 	if (r == OVE_OK && (src < 0 || proc < 0 || sink < 0))
 		r = OVE_ERR_INVALID_PARAM;
@@ -1791,6 +1810,11 @@ OVE_NODISCARD static int ag_inflight_build_and_start(void)
 		r = ove_audio_graph_connect(&g, (unsigned int)src, (unsigned int)proc);
 	if (r == OVE_OK)
 		r = ove_audio_graph_connect(&g, (unsigned int)proc, (unsigned int)sink);
+	if (r == OVE_OK && worker) {
+		int late = ove_audio_graph_add_node(&g, &mock_startable_sink_ops, NULL, "late",
+						    OVE_AUDIO_NODE_SINK);
+		r = ove_audio_graph_connect(&g, (unsigned int)proc, (unsigned int)late);
+	}
 	if (r == OVE_OK)
 		r = ove_audio_graph_build(&g);
 	if (r == OVE_OK)
@@ -1798,12 +1822,28 @@ OVE_NODISCARD static int ag_inflight_build_and_start(void)
 	return r;
 }
 
+static void test_graph_rollback_waits_for_cycle(void **state)
+{
+	(void)state;
+	ag_inflight_reset();
+	ove_thread_t worker = NULL;
+	fail_on_start_idx = 0;
+	int ret = ag_inflight_build_and_start(&worker);
+	assert_true(worker != NULL);
+	OVE_TEST_ASSERT_OK(ove_test_thread_join_destroy(worker, 2000));
+	assert_int_equal(ret, OVE_ERR_ML_FAILED);
+	assert_int_equal(g.state, OVE_AUDIO_GRAPH_READY);
+	OVE_TEST_ASSERT_OK(ove_audio_graph_process(&g));
+	ove_audio_graph_deinit(&g);
+	assert_int_equal(__atomic_load_n(&ag_in_cycle_in_stop_op, __ATOMIC_SEQ_CST), 0);
+}
+
 static void test_graph_stop_waits_for_inflight_cycle(void **state)
 {
 	(void)state;
 	memset(&g, 0, sizeof(g));
 	ag_inflight_reset();
-	OVE_TEST_ASSERT_OK(ag_inflight_build_and_start());
+	OVE_TEST_ASSERT_OK(ag_inflight_build_and_start(NULL));
 
 	ove_thread_t th = NULL;
 	OVE_TEST_ASSERT_OK(ove_test_thread_run(&th, AG_TH_STORAGE, "agproc", ag_inflight_worker, &g,
@@ -1838,7 +1878,7 @@ static void test_graph_deinit_waits_for_inflight_cycle(void **state)
 	 * target heap. */
 	__atomic_store_n(&ag_late_write, 1, __ATOMIC_SEQ_CST);
 #endif
-	OVE_TEST_ASSERT_OK(ag_inflight_build_and_start());
+	OVE_TEST_ASSERT_OK(ag_inflight_build_and_start(NULL));
 
 	ove_thread_t th = NULL;
 	OVE_TEST_ASSERT_OK(ove_test_thread_run(&th, AG_TH_STORAGE, "agproc", ag_inflight_worker, &g,
@@ -1925,6 +1965,7 @@ int test_audio_run(void)
 		/* Multiple process cycles */
 		cmocka_unit_test_setup(test_graph_process_multiple_cycles, audio_setup),
 		/* Stop / deinit vs. a cycle in flight */
+		cmocka_unit_test_setup(test_graph_rollback_waits_for_cycle, audio_setup),
 		cmocka_unit_test_setup(test_graph_stop_waits_for_inflight_cycle, audio_setup),
 		cmocka_unit_test_setup(test_graph_deinit_waits_for_inflight_cycle, audio_setup),
 #ifdef OVE_HEAP_AUDIO

@@ -36,6 +36,11 @@ extern void ove_i2s_tx_cplt_isr(ove_i2s_t i2s);
 ove_i2s_t g_i2s_msp;
 ove_i2s_t g_i2s_instance;
 
+/* Control calls are serialized. Keep servicing IRQs through transitions,
+ * but publish completions only after all directions have started. */
+static unsigned int pending_stop;
+static ove_i2s_t streaming;
+
 /* ── HAL implementation ──────────────────────────────────────── */
 
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
@@ -167,8 +172,20 @@ fail:
 	return OVE_ERR_NOT_SUPPORTED;
 }
 
+static int dma_enabled(DMA_HandleTypeDef *dma)
+{
+	return dma->Instance && (dma->Instance->CR & DMA_SxCR_EN);
+}
+
 void ove_hal_i2s_close(ove_i2s_t i2s)
 {
+	if (ove_hal_i2s_stop(i2s) != OVE_OK) {
+		(void)ove_hal_i2s_stop(i2s);
+		/* A void close cannot release storage still in use by DMA. */
+		if (dma_enabled(&i2s->dma_rx) || dma_enabled(&i2s->dma_tx))
+			__builtin_trap();
+		pending_stop = 0;
+	}
 	__atomic_store_n(&g_i2s_instance, NULL, __ATOMIC_RELEASE);
 	g_i2s_msp = i2s;
 	if (i2s->sai_rx.Instance)
@@ -180,6 +197,8 @@ void ove_hal_i2s_close(ove_i2s_t i2s)
 
 int ove_hal_i2s_start(ove_i2s_t i2s)
 {
+	if (pending_stop)
+		return OVE_ERR_BUSY;
 	size_t total_samples = i2s->dma_buf_samples;
 
 	/* Pre-fill buffers with silence */
@@ -188,33 +207,54 @@ int ove_hal_i2s_start(ove_i2s_t i2s)
 	if (i2s->rx_dma_buf)
 		memset(i2s->rx_dma_buf, 0, total_samples * (i2s->bit_depth / 8));
 
-	/* TX starts first — master generates clocks for slave RX */
+	/* A failed HAL start can already have enabled DMA. */
 	if (i2s->direction & OVE_I2S_DIR_TX) {
+		pending_stop |= OVE_I2S_DIR_TX;
 		if (HAL_SAI_Transmit_DMA(&i2s->sai_tx, i2s->tx_dma_buf, (uint16_t)total_samples) !=
 		    HAL_OK)
-			return OVE_ERR_NOT_SUPPORTED;
+			goto fail;
 	}
 
 	if (i2s->direction & OVE_I2S_DIR_RX) {
+		pending_stop |= OVE_I2S_DIR_RX;
 		if (HAL_SAI_Receive_DMA(&i2s->sai_rx, i2s->rx_dma_buf, (uint16_t)total_samples) !=
 		    HAL_OK)
-			return OVE_ERR_NOT_SUPPORTED;
+			goto fail;
 	}
 
+	__atomic_store_n(&streaming, i2s, __ATOMIC_RELEASE);
 	return OVE_OK;
+
+fail:
+	(void)ove_hal_i2s_stop(i2s);
+	return OVE_ERR_IO;
+}
+
+static void stop_direction(unsigned int direction, SAI_HandleTypeDef *sai, DMA_HandleTypeDef *dma)
+{
+	if (!(pending_stop & direction))
+		return;
+	/* Cube can report SAI READY after a DMA abort timeout. On retry
+	 * wait for EN to clear before restoring the DMA handle. */
+	if (HAL_SAI_DMAStop(sai) != HAL_OK || dma_enabled(dma))
+		return;
+	if (dma->State != HAL_DMA_STATE_READY && HAL_DMA_Init(dma) != HAL_OK)
+		return;
+	pending_stop &= ~direction;
 }
 
 int ove_hal_i2s_stop(ove_i2s_t i2s)
 {
-	if (i2s->direction & OVE_I2S_DIR_RX)
-		HAL_SAI_DMAStop(&i2s->sai_rx);
-	if (i2s->direction & OVE_I2S_DIR_TX)
-		HAL_SAI_DMAStop(&i2s->sai_tx);
-	return OVE_OK;
+	__atomic_store_n(&streaming, NULL, __ATOMIC_RELEASE);
+	stop_direction(OVE_I2S_DIR_RX, &i2s->sai_rx, &i2s->dma_rx);
+	stop_direction(OVE_I2S_DIR_TX, &i2s->sai_tx, &i2s->dma_tx);
+	return pending_stop ? OVE_ERR_IO : OVE_OK;
 }
 
 int ove_hal_i2s_pause(ove_i2s_t i2s)
 {
+	if (__atomic_load_n(&streaming, __ATOMIC_ACQUIRE) != i2s)
+		return OVE_ERR_BUSY;
 	if (i2s->direction & OVE_I2S_DIR_RX)
 		HAL_SAI_DMAPause(&i2s->sai_rx);
 	if (i2s->direction & OVE_I2S_DIR_TX)
@@ -224,6 +264,8 @@ int ove_hal_i2s_pause(ove_i2s_t i2s)
 
 int ove_hal_i2s_resume(ove_i2s_t i2s)
 {
+	if (__atomic_load_n(&streaming, __ATOMIC_ACQUIRE) != i2s)
+		return OVE_ERR_BUSY;
 	if (i2s->direction & OVE_I2S_DIR_TX)
 		HAL_SAI_DMAResume(&i2s->sai_tx);
 	if (i2s->direction & OVE_I2S_DIR_RX)
@@ -235,28 +277,28 @@ int ove_hal_i2s_resume(ove_i2s_t i2s)
 
 void HAL_SAI_RxHalfCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	ove_i2s_t bus = __atomic_load_n(&streaming, __ATOMIC_ACQUIRE);
 	if (bus && (bus->direction & OVE_I2S_DIR_RX) && hsai == &bus->sai_rx)
 		ove_i2s_rx_half_cplt_isr(bus);
 }
 
 void HAL_SAI_RxCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	ove_i2s_t bus = __atomic_load_n(&streaming, __ATOMIC_ACQUIRE);
 	if (bus && (bus->direction & OVE_I2S_DIR_RX) && hsai == &bus->sai_rx)
 		ove_i2s_rx_cplt_isr(bus);
 }
 
 void HAL_SAI_TxHalfCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	ove_i2s_t bus = __atomic_load_n(&streaming, __ATOMIC_ACQUIRE);
 	if (bus && (bus->direction & OVE_I2S_DIR_TX) && hsai == &bus->sai_tx)
 		ove_i2s_tx_half_cplt_isr(bus);
 }
 
 void HAL_SAI_TxCpltCallback(SAI_HandleTypeDef *hsai)
 {
-	ove_i2s_t bus = __atomic_load_n(&g_i2s_instance, __ATOMIC_ACQUIRE);
+	ove_i2s_t bus = __atomic_load_n(&streaming, __ATOMIC_ACQUIRE);
 	if (bus && (bus->direction & OVE_I2S_DIR_TX) && hsai == &bus->sai_tx)
 		ove_i2s_tx_cplt_isr(bus);
 }

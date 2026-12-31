@@ -353,10 +353,14 @@ OVE_NODISCARD int ove_audio_graph_build(struct ove_audio_graph *g);
  * Calls each node's @c start callback in topological order and
  * transitions the graph to @c OVE_AUDIO_GRAPH_RUNNING.  The graph must
  * be in the @c OVE_AUDIO_GRAPH_READY state. If a node fails to start,
- * rollback stops earlier nodes and preserves the original start error.
+ * rollback waits for running cycles before stopping earlier nodes,
+ * reopens READY processing and preserves the original start error.
  * A Zephyr I2S sink retries any pending DROP before setup or prefill,
  * even on a replacement graph. A failed DROP during retry or startup
  * cleanup returns @c OVE_ERR_IO.
+ * FreeRTOS STM32F7 retries DMA cleanup before creating its worker.
+ * Serialize start with app-driven processing. Start returns @c OVE_ERR_BUSY
+ * if READY is processing or stopping, so rollback cannot wait on itself.
  *
  * @param[in] g  Built graph instance.
  * @return 0 on success, negative error code on failure.
@@ -374,13 +378,16 @@ OVE_NODISCARD int ove_audio_graph_start(struct ove_audio_graph *g);
  * callback in reverse topological order and transitions the graph back to
  * @c OVE_AUDIO_GRAPH_READY even if a callback fails. A device sink joins
  * or parks its worker. Applications can still drive cycles in READY.
- * While a Zephyr I2S DROP is pending, device nodes report process errors
+ * FreeRTOS STM32F7 teardown retries cleanup and traps if DMA stays enabled.
+ * While a Zephyr I2S DROP or FreeRTOS STM32F7 I2S DMA cleanup is pending,
+ * device nodes report process errors
  * without accessing the streams. Call stop from thread context, never
  * from a node or tap callback, since it would wait for its own cycle.
  *
  * @param[in] g  Running graph instance.
  * @return 0 on success, the first stop error in reverse topological order
- *         (including @c OVE_ERR_IO for a failed Zephyr I2S DROP), or
+ *         (including @c OVE_ERR_IO for a failed Zephyr I2S DROP or
+ *         FreeRTOS STM32F7 I2S DMA stop), or
  *         @c OVE_ERR_NOT_SUPPORTED for a null or non-running graph.
  *
  * @note Requires @c CONFIG_OVE_AUDIO.
@@ -398,7 +405,7 @@ int ove_audio_graph_stop(struct ove_audio_graph *g);
  * @param[in] g  Graph instance in @c OVE_AUDIO_GRAPH_READY or
  *               @c OVE_AUDIO_GRAPH_RUNNING state.
  * @return 0 on success, or @c OVE_ERR_NOT_SUPPORTED, with no node called,
- *         if the graph has not been built or while ove_audio_graph_stop() or
+ *         before build, during start rollback or while ove_audio_graph_stop() or
  *         ove_audio_graph_deinit() waits for a running cycle.  A node whose
  *         @c process callback fails does not fail
  *         the cycle: its output is zero-filled and the failure is counted in

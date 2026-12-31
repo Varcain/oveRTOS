@@ -26,6 +26,9 @@ static int failures;
 	} while (0)
 
 static int stub_i2s_open_rc = OVE_OK;
+static int stub_i2s_start_rc = OVE_ERR_NOT_SUPPORTED;
+static int stub_i2s_stop_rc, stops, deletes;
+static volatile int *worker_parked;
 static int stub_i2s_open_calls;
 static int stub_i2s_close_calls;
 static int probe_open, probe_close;
@@ -101,7 +104,7 @@ void ove_hal_i2s_close(ove_i2s_t i2s)
 int ove_hal_i2s_start(ove_i2s_t i2s)
 {
 	check_dma(i2s);
-	return OVE_ERR_NOT_SUPPORTED;
+	return stub_i2s_start_rc;
 }
 
 static void test_i2s_owner(void)
@@ -205,7 +208,8 @@ static void test_i2s_buffers(void)
 int ove_hal_i2s_stop(ove_i2s_t i2s)
 {
 	(void)i2s;
-	return OVE_OK;
+	stops++;
+	return stub_i2s_stop_rc;
 }
 
 int ove_hal_i2s_pause(ove_i2s_t i2s)
@@ -241,18 +245,17 @@ void vTaskSuspend(TaskHandle_t task)
 static unsigned int task_depth;
 static UBaseType_t task_priority;
 
-/* Fail task creation so failed start() returns immediately without spinning. */
+/* Only the cleanup tests simulate a live worker. */
 BaseType_t xTaskCreate(void (*fn)(void *), const char *name, unsigned int depth, void *param,
 		       UBaseType_t prio, TaskHandle_t *handle)
 {
 	(void)fn;
 	(void)name;
 	task_depth = depth;
-	(void)param;
 	task_priority = prio;
 	if (handle)
-		*handle = NULL;
-	return pdFALSE;
+		*handle = worker_parked ? param : NULL;
+	return worker_parked ? pdPASS : pdFALSE;
 }
 
 TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, uint32_t depth, void *param,
@@ -261,16 +264,17 @@ TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, uint32_t de
 	(void)fn;
 	(void)name;
 	task_depth = depth;
-	(void)param;
 	task_priority = prio;
 	(void)stack;
 	(void)tcb;
-	return NULL;
+	return worker_parked ? param : NULL;
 }
 
 BaseType_t xTaskNotifyGive(TaskHandle_t task)
 {
 	(void)task;
+	if (worker_parked)
+		*worker_parked = 1;
 	return pdPASS;
 }
 
@@ -281,6 +285,7 @@ void vTaskDelay(TickType_t ticks)
 
 void vTaskDelete(TaskHandle_t task)
 {
+	deletes++;
 	(void)task;
 }
 
@@ -414,6 +419,40 @@ static void test_freertos_setup_failures(void)
 	ove_audio_graph_deinit(&b);
 }
 
+static void test_stop_retry(int start_rc)
+{
+	struct ove_audio_graph g;
+	int16_t samples[128];
+	CHECK(ove_audio_graph_init(&g, 128) == OVE_OK);
+	CHECK(ove_audio_device_source(&g, &base_cfg, "src") == 0);
+	CHECK(ove_audio_device_sink(&g, &base_cfg, "sink") == 1);
+	CHECK(ove_audio_graph_connect(&g, 0, 1) == OVE_OK);
+	CHECK(ove_audio_graph_set_buf_storage(&g, samples, sizeof(samples)) == OVE_OK);
+	CHECK(ove_audio_graph_build(&g) == OVE_OK);
+	worker_parked = &g_sink_ctx.parked;
+	stops = deletes = 0;
+	stub_i2s_stop_rc = OVE_ERR_IO;
+	stub_i2s_start_rc = start_rc;
+	CHECK(ove_audio_graph_start(&g) == start_rc);
+	if (start_rc == OVE_OK)
+		CHECK(ove_audio_graph_stop(&g) == OVE_ERR_IO);
+	CHECK(deletes == 1 && !g_sink_ctx.task && !g_sink_ctx.task_handle);
+	worker_parked = NULL;
+	CHECK(g.state == OVE_AUDIO_GRAPH_READY);
+	int16_t *tx = ove_i2s_tx_buf(g_sink_ctx.i2s);
+	tx[1] = 42;
+	CHECK(ove_audio_graph_process(&g) == OVE_OK);
+	CHECK(g.stats.node_errors == 2);
+	CHECK(tx[1] == 42);
+	CHECK(ove_audio_graph_start(&g) == OVE_ERR_IO);
+	stub_i2s_stop_rc = OVE_OK;
+	CHECK(ove_audio_graph_start(&g) == OVE_ERR_NO_MEMORY);
+	CHECK(stops == 3 && deletes == 1);
+	CHECK(ove_audio_graph_process(&g) == OVE_OK);
+	CHECK(g.stats.node_errors == 2 && tx[1] == 0);
+	ove_audio_graph_deinit(&g);
+}
+
 static void check_worker(unsigned int priority, unsigned int bytes, unsigned int depth)
 {
 	struct ove_audio_graph g;
@@ -446,6 +485,8 @@ int main(void)
 #endif
 	check_worker(0, 0, DEFAULT_AUDIO_STACK);
 	test_freertos_setup_failures();
+	test_stop_retry(OVE_OK);
+	test_stop_retry(OVE_ERR_NOT_SUPPORTED);
 	run_common_admission_tests();
 	return failures != 0;
 }

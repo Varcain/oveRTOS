@@ -165,7 +165,11 @@ int ove_i2s_set_tx_callback(ove_i2s_t i2s, ove_i2s_cb_t cb, void *user_data);
  * @brief Start I2S DMA streaming.
  *
  * Begins circular DMA transfers.  TX starts first to generate clocks
- * for a synchronous RX slave.
+ * for a synchronous RX slave. Serialize stream control calls. Register
+ * callbacks while stopped. On FreeRTOS STM32F7, callbacks begin only
+ * after all directions start. A running or paused stream and pending
+ * cleanup reject another start with @c OVE_ERR_BUSY. On a DMA start
+ * failure, call @c ove_i2s_stop to check that rollback completed.
  *
  * @param[in] i2s I2S handle.
  * @return OVE_OK on success, negative error code on failure.
@@ -174,6 +178,10 @@ OVE_NODISCARD int ove_i2s_start(ove_i2s_t i2s);
 
 /**
  * @brief Stop I2S DMA streaming.
+ *
+ * On FreeRTOS STM32F7, retry on error before reusing buffers or
+ * restarting. Deinit and destroy retry failed cleanup and trap if
+ * DMA remains enabled to prevent access to released storage.
  *
  * @param[in] i2s I2S handle.
  * @return OVE_OK on success, negative error code on failure.

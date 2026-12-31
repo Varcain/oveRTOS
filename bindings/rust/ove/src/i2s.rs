@@ -45,12 +45,20 @@ pub enum Direction {
 ///
 /// Begins circular DMA transfers.  TX is started first to generate
 /// clocks for a synchronous RX slave when running full-duplex.
+/// Serialize stream control and set callbacks while stopped. On FreeRTOS
+/// STM32F7, callbacks begin after all directions start. Running or paused
+/// streams and pending cleanup reject a new start with `OVE_ERR_BUSY`.
+/// After a DMA start failure, call [`stop`] to check rollback.
 #[inline]
 pub fn start(i2s: bindings::ove_i2s_t) -> Result<()> {
     Error::from_code(unsafe { bindings::ove_i2s_start(i2s) })
 }
 
 /// Stop I²S DMA streaming.
+///
+/// On FreeRTOS STM32F7, retry on error before reusing buffers or
+/// restarting. Deinit and destroy retry failed cleanup and trap if
+/// DMA remains enabled to prevent access to released storage.
 #[inline]
 pub fn stop(i2s: bindings::ove_i2s_t) -> Result<()> {
     Error::from_code(unsafe { bindings::ove_i2s_stop(i2s) })

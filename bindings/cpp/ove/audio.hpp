@@ -181,6 +181,9 @@ class Graph
 	/// Start audio processing. Rollback preserves the start error.
 	/// Zephyr I2S sinks retry pending cleanup before setup or prefill,
 	/// even on a new graph. A failed DROP returns Error::Io.
+	/// Start in a READY cycle returns Error::Busy so rollback cannot wait on itself.
+	/// Rollback drains cycles before stopping nodes and reopens READY.
+	/// FreeRTOS STM32F7 I2S retries pending DMA cleanup before worker creation.
 	[[nodiscard]] Result<void> start() noexcept
 	{
 		if (!initialized_)
@@ -190,7 +193,9 @@ class Graph
 
 	/// Run all stop callbacks in reverse topological order and return the
 	/// first error. The graph becomes READY even on a callback error.
-	/// A failed Zephyr I2S DROP returns Error::Io. Device nodes skip I/O
+	/// FreeRTOS STM32F7 teardown retries cleanup and traps if DMA stays enabled.
+	/// Failed STM32F7 DMA stop and Zephyr I2S DROP return Error::Io.
+	/// During pending cleanup on either backend, device nodes skip I/O
 	/// and report process errors until cleanup succeeds.
 	[[nodiscard]] Result<void> stop() noexcept
 	{

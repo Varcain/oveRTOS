@@ -26,7 +26,9 @@ static DMA_Stream_TypeDef streams[2];
 #include "../../boards/stm32f746g-discovery/freertos/src/bus_msp_init.c"
 
 static enum { NONE, CLOCK, DMA_RESET, DMA_INIT, SAI_INIT } failure;
+static enum { NORMAL, TX_TIMEOUT, RX_FAIL, ABORT_TIMEOUT } stream_fault;
 static int attempt, fail_at, enabled, pending, irqs, released;
+static int stops, completions;
 static void interrupt(void)
 {
 	AUDIO_OUT_SAIx_DMAx_IRQHandler();
@@ -55,7 +57,11 @@ HAL_StatusTypeDef HAL_DMA_DeInit(DMA_HandleTypeDef *dma)
 
 HAL_StatusTypeDef HAL_DMA_Init(DMA_HandleTypeDef *dma)
 {
-	return failure == DMA_INIT && attempt == fail_at ? HAL_TIMEOUT : HAL_OK;
+	assert(!(dma->Instance->CR & DMA_SxCR_EN));
+	if (failure == DMA_INIT && attempt == fail_at)
+		return HAL_TIMEOUT;
+	dma->State = HAL_DMA_STATE_READY;
+	return HAL_OK;
 }
 
 static int mask(IRQn_Type irq)
@@ -89,6 +95,7 @@ void HAL_DMA_IRQHandler(DMA_HandleTypeDef *dma)
 
 HAL_StatusTypeDef HAL_SAI_Init(SAI_HandleTypeDef *sai)
 {
+	sai->State = HAL_SAI_STATE_READY;
 	attempt++;
 	interrupt();
 	HAL_SAI_MspInit(sai);
@@ -102,6 +109,88 @@ HAL_StatusTypeDef HAL_SAI_DeInit(SAI_HandleTypeDef *sai)
 	released = released * 10 + (sai->Instance == AUDIO_OUT_SAIx ? 1 : 2);
 	HAL_SAI_MspDeInit(sai);
 	return HAL_OK;
+}
+
+static void completed(ove_i2s_t bus, void *arg)
+{
+	completions++;
+}
+
+HAL_StatusTypeDef HAL_SAI_Transmit_DMA(SAI_HandleTypeDef *sai, uint8_t *data, uint16_t size)
+{
+	assert(sai->State == HAL_SAI_STATE_READY && sai->hdmatx->State == HAL_DMA_STATE_READY);
+	sai->State = HAL_SAI_STATE_BUSY_TX;
+	sai->hdmatx->State = HAL_DMA_STATE_BUSY;
+	sai->hdmatx->Instance->CR |= DMA_SxCR_EN;
+	HAL_SAI_TxHalfCpltCallback(sai);
+	return stream_fault == TX_TIMEOUT ? HAL_TIMEOUT : HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_SAI_Receive_DMA(SAI_HandleTypeDef *sai, uint8_t *data, uint16_t size)
+{
+	assert(sai->State == HAL_SAI_STATE_READY && sai->hdmarx->State == HAL_DMA_STATE_READY);
+	sai->State = HAL_SAI_STATE_BUSY_RX;
+	if (stream_fault == RX_FAIL)
+		return HAL_ERROR;
+	sai->hdmarx->State = HAL_DMA_STATE_BUSY;
+	sai->hdmarx->Instance->CR |= DMA_SxCR_EN;
+	HAL_SAI_RxHalfCpltCallback(sai);
+	return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_SAI_DMAStop(SAI_HandleTypeDef *sai)
+{
+	DMA_HandleTypeDef *dma = sai->hdmatx ? sai->hdmatx : sai->hdmarx;
+	if (sai->State == HAL_SAI_STATE_READY)
+		return HAL_OK;
+	stops = stops * 10 + (sai->hdmatx ? 1 : 2);
+	HAL_SAI_TxCpltCallback(sai);
+	HAL_SAI_RxCpltCallback(sai);
+	sai->State = HAL_SAI_STATE_READY;
+	if (stream_fault == ABORT_TIMEOUT && sai->hdmarx) {
+		dma->State = HAL_DMA_STATE_TIMEOUT;
+		return HAL_ERROR;
+	}
+	dma->Instance->CR &= ~DMA_SxCR_EN;
+	dma->State = HAL_DMA_STATE_READY;
+	return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_SAI_DMAResume(SAI_HandleTypeDef *sai)
+{
+	assert(0);
+	return HAL_ERROR;
+}
+
+static void stream(ove_i2s_t bus)
+{
+	stops = completions = 0;
+	ove_i2s_set_tx_callback(bus, completed, NULL);
+	ove_i2s_set_rx_callback(bus, completed, NULL);
+	HAL_SAI_TxCpltCallback(&bus->sai_tx);
+	HAL_SAI_RxCpltCallback(&bus->sai_rx);
+	if (bus->direction == OVE_I2S_DIR_TXRX) {
+		stream_fault = TX_TIMEOUT;
+		assert(ove_i2s_start(bus) < 0 && stops == 1);
+		stream_fault = RX_FAIL;
+		assert(ove_i2s_start(bus) < 0 && stops == 121);
+		stream_fault = NORMAL;
+		assert(ove_i2s_start(bus) == OVE_OK);
+		uint8_t *tx = bus->tx_dma_buf;
+		*tx = 42;
+		assert(ove_i2s_start(bus) == OVE_ERR_BUSY && *tx == 42);
+		stream_fault = ABORT_TIMEOUT;
+		assert(ove_i2s_stop(bus) < 0 && stops == 12121);
+		stream_fault = NORMAL;
+		assert(ove_i2s_stop(bus) < 0);
+		assert(ove_i2s_start(bus) == OVE_ERR_BUSY && *tx == 42);
+		assert(ove_i2s_resume(bus) < 0);
+		bus->dma_rx.Instance->CR &= ~DMA_SxCR_EN;
+		assert(ove_i2s_stop(bus) == OVE_OK);
+	}
+	assert(ove_i2s_start(bus) == OVE_OK);
+	assert(!completions);
+	stops = 0;
 }
 
 static void exercise(unsigned instance, ove_i2s_dir_t direction)
@@ -126,6 +215,7 @@ static void exercise(unsigned instance, ove_i2s_dir_t direction)
 		interrupt();
 		assert(irqs == attempt);
 		irqs = 0;
+		stream(bus);
 		SAI_HandleTypeDef foreign = bus->sai_tx;
 		HAL_SAI_TxCpltCallback(&foreign);
 		HAL_SAI_RxCpltCallback(&bus->sai_tx);
@@ -139,6 +229,8 @@ static void exercise(unsigned instance, ove_i2s_dir_t direction)
 #else
 		ove_i2s_deinit(bus);
 #endif
+		assert(stops == (attempt == 2 ? 21 : (int)direction));
+		assert(completions == attempt);
 	}
 	interrupt();
 	assert(!irqs && !enabled && !pending);

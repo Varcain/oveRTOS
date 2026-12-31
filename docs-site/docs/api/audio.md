@@ -170,12 +170,15 @@ Call both from thread context, never from a node or tap callback.
 
 Stop runs every stop callback in reverse topological order, restores READY
 and returns the first error. Call stop explicitly before deinit to check
-the result. If startup fails, rollback stops earlier nodes and preserves
+the result. Start returns `OVE_ERR_BUSY` inside a READY cycle so rollback
+cannot wait on its own cycle. Rollback waits for running cycles before
+stopping earlier nodes and reopening READY processing. It returns
 the original start error.
 
 ### App-driven (testing / offline)
 
-The application calls `ove_audio_graph_process()` directly to pump one cycle. No hardware is involved -- useful for unit tests with mock source/sink nodes.
+The application calls `ove_audio_graph_process()` directly to pump one
+cycle. Use mock source and sink nodes for tests without hardware.
 
 ## Format Negotiation
 
@@ -232,6 +235,13 @@ admission. Keep the graph at a fixed address and serialize its control calls
 from registration through deinit. Stopping retains ownership for restart.
 Deinitializing the graph releases the device (on Zephyr, reuse keeps the
 initial hardware sample rate).
+
+On FreeRTOS STM32F7, a failed I2S DMA stop returns `OVE_ERR_IO`. If
+cleanup fails during stop or startup rollback, the graph returns to READY.
+App-driven cycles count a `node_errors` entry for each I2S device node
+and leave DMA buffers untouched until cleanup succeeds. Start retries
+cleanup before creating the worker. Destruction retries cleanup and traps
+if DMA remains enabled.
 
 A failed Zephyr I2S DROP during stop or startup cleanup returns
 `OVE_ERR_IO`. The graph is READY, but the driver may still own DMA buffers.

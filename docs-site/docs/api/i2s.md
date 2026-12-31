@@ -22,7 +22,19 @@ open one full-duplex handle.
 
 Keep caller storage and enabled DMA buffers alive until `ove_i2s_deinit()`
 returns. Pair heap creation with `ove_i2s_destroy()`. Serialize teardown
-with all uses of the handle.
+with all uses of the handle. Serialize stream control calls and register
+callbacks while stopped.
+
+On FreeRTOS STM32F7, callbacks begin after all enabled directions start.
+A running or paused stream rejects another start with `OVE_ERR_BUSY`.
+If DMA startup fails, call `ove_i2s_stop()` to check that rollback finished.
+If stop fails, DMA may still access the buffers. Retry stop before reusing
+buffers or restarting. Pending cleanup blocks start, pause and resume.
+Deinit and destroy retry failed cleanup and trap if DMA remains enabled.
+
+The FreeRTOS graph sink joins its worker even when DMA stop fails.
+Check the graph stop result. The sink retries pending cleanup before
+starting another worker and during destruction.
 
 ## Configuration
 

@@ -100,6 +100,9 @@ pub const Graph = struct {
     /// Rollback preserves the start error. Zephyr I2S sinks retry pending
     /// cleanup before setup or prefill, even on a new graph. A failed DROP
     /// returns error.Io.
+    /// Start in a READY cycle returns error.Busy so rollback cannot wait on itself.
+    /// Rollback drains cycles before stopping nodes and reopens READY.
+    /// FreeRTOS STM32F7 I2S retries pending DMA cleanup before worker creation.
     pub fn start(self: *Graph) Error!void {
         self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_start(&self.raw));
@@ -111,6 +114,9 @@ pub const Graph = struct {
     /// Stop runs all callbacks in reverse topological order, restores READY
     /// and returns the first error. A failed Zephyr I2S DROP returns error.Io.
     /// Device nodes skip I/O and report process errors until cleanup succeeds.
+    /// FreeRTOS STM32F7 DMA stop failures also return error.Io.
+    /// Both device nodes skip I/O and report process errors until cleanup.
+    /// STM32F7 teardown retries cleanup and traps if DMA remains enabled.
     pub fn stop(self: *Graph) Error!void {
         self.tracker.assertSame(self, "ove.audio.Graph");
         try err.fromCode(c.ove_audio_graph_stop(&self.raw));
