@@ -456,8 +456,6 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 		int ret = ove_i2s_init(&ctx->i2s, &ctx->i2s_storage, tx_dma, rx_dma, &i2s_cfg);
 #endif
 		if (ret != OVE_OK) {
-			/* Clear handle published before HAL open so a retained
-			 * source never dereferences an unopened I2S instance. */
 			ctx->i2s = NULL;
 			ctx->graph = NULL;
 			ove_audio_owner_release(OVE_AUDIO_NODE_SINK, NULL);

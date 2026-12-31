@@ -6,52 +6,25 @@
 
 //! I²S audio bus driver.
 //!
-//! Safe wrappers around the oveRTOS I²S API for DMA-based audio
-//! streaming with double-buffered (ping-pong) operation.
+//! DMA-based audio streaming with double-buffered (ping-pong) operation.
+//! These functions accept raw handles. Callers must supply a live handle
+//! from a successful open and coordinate access with DMA and callbacks.
 //!
-//! Mirrors the [`crate::uart`], [`crate::spi`], and [`crate::i2c`]
-//! modules: free functions over an opaque handle.  Lifecycle
-//! (`ove_i2s_init` / `ove_i2s_create`) and callback registration
-//! (`ove_i2s_set_rx_callback` / `ove_i2s_set_tx_callback`) are left to
-//! direct calls against [`crate::ffi`] so the safe surface stays small
-//! and the unsafe boundary matches the sibling drivers.
-//!
-//! # Example
-//!
-//! ```ignore
-//! use ove::ffi;
-//! // Heap-mode lifecycle stays at the FFI level — same as UART/SPI/I²C.
-//! let mut handle: ffi::ove_i2s_t = core::ptr::null_mut();
-//! let cfg = ffi::ove_i2s_cfg { /* ... */ };
-//! ove::error::Error::from_code(unsafe { ffi::ove_i2s_create(&mut handle, &cfg) })?;
-//!
-//! ove::i2s::start(handle)?;
-//!
-//! // In your RX callback (registered via raw FFI), pull the just-filled half:
-//! if let Some(p) = ove::i2s::rx_buf(handle) {
-//!     let n = ove::i2s::half_buf_size(handle);
-//!     let samples = unsafe { core::slice::from_raw_parts(p, n) };
-//!     process(samples);
-//! }
-//! # Ok::<(), ove::error::Error>(())
-//! ```
+//! Use [`crate::ffi`] for lifecycle and callback registration. One handle
+//! owns the bus across all instance numbers. Competing opens return
+//! `OVE_ERR_BUSY` even during setup and teardown. Failed opens leave the
+//! output handle unchanged. Keep caller storage and DMA buffers alive until
+//! `ove_i2s_deinit` returns. Pair heap creation with `ove_i2s_destroy`.
+//! Serialize teardown with all uses of the handle.
 //!
 //! Requires `CONFIG_OVE_I2S`.
 
 use crate::bindings;
 use crate::error::{Error, Result};
 
-// SAFETY (module-wide contract for the `unsafe { bindings::ove_*(...) }` FFI
-// calls below): any handle passed to the C API is non-null and refers to a
-// live RTOS object — wrapper constructors establish validity via
-// `Error::from_code`, and `Drop` (or an explicit `deinit`) is the only place
-// a handle is released. Pointer and slice arguments reference caller-owned
-// memory valid for the duration of the call; the C side copies whatever it
-// retains and does not alias them past return (verified against the
-// signatures in `include/ove/*.h`). Blocks that deviate — `transmute`, raw
-// pointer casts from user data, slice reconstruction via `from_raw_parts`,
-// or storing a callback across the FFI boundary — carry their own
-// `// SAFETY:` comment.
+// SAFETY: The FFI calls below rely on the caller keeping the handle,
+// storage and enabled DMA buffers live. These functions cannot check
+// ownership or prevent concurrent teardown or DMA access.
 
 /// I²S stream direction — mirrors `ove_i2s_dir_t`.
 ///

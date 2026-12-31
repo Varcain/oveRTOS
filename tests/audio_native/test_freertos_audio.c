@@ -28,6 +28,7 @@ static int failures;
 static int stub_i2s_open_rc = OVE_OK;
 static int stub_i2s_open_calls;
 static int stub_i2s_close_calls;
+static int probe_open, probe_close;
 extern int stub_codec_rc;
 extern int stub_codec_calls;
 
@@ -64,11 +65,25 @@ static void check_dma(ove_i2s_t i2s)
 	CHECK((i2s->rx_dma_buf != NULL) == !!(i2s->direction & OVE_I2S_DIR_RX));
 }
 
+static void check_competing_open(void)
+{
+	ove_i2s_storage_t other;
+	ove_i2s_t handle = NULL;
+	uint32_t tx[4];
+	int opens = stub_i2s_open_calls;
+	CHECK(ove_i2s_init(&handle, &other, tx, NULL, &tx_cfg) == OVE_ERR_BUSY);
+	CHECK(handle == NULL && stub_i2s_open_calls == opens);
+}
+
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 {
 	check_dma(i2s);
 	(void)cfg;
 	stub_i2s_open_calls++;
+	if (probe_open) {
+		probe_open = 0;
+		check_competing_open();
+	}
 	return stub_i2s_open_rc;
 }
 
@@ -77,6 +92,10 @@ void ove_hal_i2s_close(ove_i2s_t i2s)
 	if (stub_codec_rc != OVE_OK)
 		CHECK(i2s->tx_cb == NULL && i2s->rx_cb == NULL);
 	stub_i2s_close_calls++;
+	if (probe_close) {
+		probe_close = 0;
+		check_competing_open();
+	}
 }
 
 int ove_hal_i2s_start(ove_i2s_t i2s)
@@ -85,16 +104,74 @@ int ove_hal_i2s_start(ove_i2s_t i2s)
 	return OVE_ERR_NOT_SUPPORTED;
 }
 
+static void test_i2s_owner(void)
+{
+	ove_i2s_storage_t storage, sentinel = {0};
+	ove_i2s_t bus = &sentinel;
+	uint32_t tx[4], rx[6];
+	stub_i2s_open_rc = OVE_ERR_IO;
+	CHECK(ove_i2s_init(&bus, &storage, tx, NULL, &tx_cfg) == OVE_ERR_IO);
+	CHECK(bus == &sentinel);
+	stub_i2s_open_rc = OVE_OK;
+	probe_open = 1;
+	CHECK(ove_i2s_init(&bus, &storage, tx, NULL, &tx_cfg) == OVE_OK);
+	CHECK(!probe_open && bus == &storage);
+	int closes = stub_i2s_close_calls;
+	ove_i2s_deinit(&sentinel);
+	CHECK(stub_i2s_close_calls == closes);
+	check_competing_open();
+
+	ove_i2s_t other = &sentinel;
+	CHECK(ove_i2s_init(&other, &storage, NULL, rx, &rx_cfg) == OVE_ERR_BUSY);
+	CHECK(other == &sentinel && ove_i2s_tx_buf(bus) == tx && !ove_i2s_rx_buf(bus));
+#ifdef OVE_HEAP_I2S
+	other = &sentinel;
+	int rc = ove_i2s_create(&other, &duplex_cfg);
+	CHECK(rc == OVE_ERR_BUSY && other == &sentinel);
+	if (rc == OVE_OK)
+		ove_i2s_destroy(other);
+#endif
+	probe_close = 1;
+	ove_i2s_deinit(bus);
+	CHECK(!probe_close && stub_i2s_close_calls == closes + 1);
+#ifdef OVE_HEAP_I2S
+	bus = &sentinel;
+	stub_i2s_open_rc = OVE_ERR_IO;
+	CHECK(ove_i2s_create(&bus, &duplex_cfg) == OVE_ERR_IO);
+	CHECK(bus == &sentinel);
+	stub_i2s_open_rc = OVE_OK;
+	rc = ove_i2s_create(&bus, &duplex_cfg);
+	CHECK(rc == OVE_OK);
+	if (rc == OVE_OK) {
+		check_competing_open();
+		ove_i2s_destroy(bus);
+	}
+#endif
+	stub_i2s_open_calls = 0;
+}
+
 static void test_i2s_buffers(void)
 {
-	CHECK(rejected_constructors == 2 && stub_i2s_open_calls == 3);
+	CHECK(rejected_constructors == 4 && stub_i2s_open_calls == 1);
 	CHECK(short_tx == NULL && short_rx == NULL);
+	/* Release whichever constructor ran first, then exercise each in turn. */
+	ove_i2s_deinit(tx_only);
+	ove_i2s_deinit(rx_only);
+	ove_i2s_deinit(duplex);
+	CHECK(_tx_only_init(&tx_cfg) == OVE_OK);
 	CHECK(ove_i2s_start(tx_only) == OVE_ERR_NOT_SUPPORTED);
-	CHECK(ove_i2s_start(rx_only) == OVE_ERR_NOT_SUPPORTED);
-	CHECK(ove_i2s_start(duplex) == OVE_ERR_NOT_SUPPORTED);
 	CHECK(ove_i2s_half_buf_size(tx_only) == 8);
+	ove_i2s_deinit(tx_only);
+	CHECK(_rx_only_init(&rx_cfg) == OVE_OK);
+	CHECK(ove_i2s_start(rx_only) == OVE_ERR_NOT_SUPPORTED);
 	CHECK(ove_i2s_half_buf_size(rx_only) == 12);
+	ove_i2s_deinit(rx_only);
+	CHECK(_duplex_init(&duplex_cfg) == OVE_OK);
+	CHECK(ove_i2s_start(duplex) == OVE_ERR_NOT_SUPPORTED);
 	CHECK(ove_i2s_half_buf_size(duplex) == 16);
+	ove_i2s_deinit(duplex);
+	CHECK(_short_tx_init(&duplex_cfg) == OVE_ERR_INVALID_PARAM);
+	CHECK(_short_rx_init(&duplex_cfg) == OVE_ERR_INVALID_PARAM);
 
 	ove_i2s_storage_t storage;
 	ove_i2s_t bus = NULL;
@@ -355,6 +432,7 @@ static void check_worker(unsigned int priority, unsigned int bytes, unsigned int
 int main(void)
 {
 	test_i2s_buffers();
+	test_i2s_owner();
 	test_invalid_worker();
 #ifdef CONFIG_OVE_ZERO_HEAP
 	check_invalid_worker(0, sizeof(g_sink_ctx.task_stack) + 1);

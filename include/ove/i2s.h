@@ -96,12 +96,17 @@ static inline size_t ove_i2s_dma_bytes_(const struct ove_i2s_cfg *cfg)
 /**
  * @brief Initialise I2S with caller-provided static storage and DMA buffers.
  *
+ * One handle owns the bus across all instance numbers, including during
+ * setup and teardown. A competing open returns @c OVE_ERR_BUSY. Keep
+ * storage and enabled buffers alive until deinit returns. Serialize
+ * teardown with all uses of the handle.
+ *
  * Each enabled direction requires at least
  * @c dma_buf_samples * (@c bit_depth / 8) bytes in DMA-accessible,
  * cache-coherent memory. The caller must check capacity. A disabled
  * direction ignores its buffer and its buffer accessor returns NULL.
  *
- * @param[out] i2s        Receives the initialised handle.
+ * @param[out] i2s        Receives the initialised handle on success. Unchanged on error.
  * @param[in]  storage    Statically-allocated I2S storage.
  * @param[in]  tx_dma_buf TX DMA buffer (may be NULL if direction is RX-only).
  * @param[in]  rx_dma_buf RX DMA buffer (may be NULL if direction is TX-only).
@@ -116,8 +121,9 @@ void ove_i2s_deinit(ove_i2s_t i2s);
 #ifdef OVE_HEAP_I2S
 /**
  * @brief Heap-mode counterpart of `ove_i2s_init()` — allocates storage and
- *        DMA buffers internally.
- * @param[out] i2s Receives the initialised handle.
+ *        DMA buffers internally. The same exclusive ownership applies
+ *        until @c ove_i2s_destroy completes.
+ * @param[out] i2s Receives the initialised handle on success. Unchanged on error.
  * @param[in]  cfg I2S configuration descriptor.
  * @return OVE_OK on success, negative error code on failure.
  */

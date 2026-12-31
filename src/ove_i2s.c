@@ -18,17 +18,48 @@
 
 /* ── Lifecycle ───────────────────────────────────────────────────── */
 
-int ove_i2s_init(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf, void *rx_dma_buf,
-		 const struct ove_i2s_cfg *cfg)
+/* The supported board shares one DMA callback target across all instances.
+ * &owner reserves the bus during setup and teardown. Only a live handle
+ * can transition back to teardown. */
+static void *owner;
+
+static int i2s_reserve(void *expected)
 {
-	if (i2s == NULL || storage == NULL || cfg == NULL)
+	return __atomic_compare_exchange_n(&owner, &expected, &owner, 0, __ATOMIC_ACQUIRE,
+					   __ATOMIC_RELAXED);
+}
+
+static int i2s_open(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf, void *rx_dma_buf,
+		    const struct ove_i2s_cfg *cfg)
+{
+	if (i2s == NULL || cfg == NULL || cfg->sample_rate == 0)
 		return OVE_ERR_INVALID_PARAM;
-	if (cfg->sample_rate == 0 || ove_i2s_dma_bytes_(cfg) == 0)
+	size_t bytes = ove_i2s_dma_bytes_(cfg);
+	if (bytes == 0)
 		return OVE_ERR_INVALID_PARAM;
-	if ((cfg->direction & OVE_I2S_DIR_TX) && tx_dma_buf == NULL)
-		return OVE_ERR_INVALID_PARAM;
-	if ((cfg->direction & OVE_I2S_DIR_RX) && rx_dma_buf == NULL)
-		return OVE_ERR_INVALID_PARAM;
+	int ret;
+	if (!i2s_reserve(NULL))
+		return OVE_ERR_BUSY;
+
+#ifdef OVE_HEAP_I2S
+	int allocated = storage == NULL;
+	if (allocated) {
+		ret = OVE_ERR_NO_MEMORY;
+		storage = OVE_BACKEND_MALLOC(sizeof(*storage));
+		if (storage == NULL)
+			goto cleanup;
+		if (cfg->direction & OVE_I2S_DIR_TX) {
+			tx_dma_buf = OVE_BACKEND_MALLOC(bytes);
+			if (tx_dma_buf == NULL)
+				goto cleanup;
+		}
+		if (cfg->direction & OVE_I2S_DIR_RX) {
+			rx_dma_buf = OVE_BACKEND_MALLOC(bytes);
+			if (rx_dma_buf == NULL)
+				goto cleanup;
+		}
+	}
+#endif
 
 	memset(storage, 0, sizeof(*storage));
 
@@ -42,77 +73,61 @@ int ove_i2s_init(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf, v
 	storage->rx_dma_buf = (cfg->direction & OVE_I2S_DIR_RX) ? rx_dma_buf : NULL;
 	storage->half_buf_bytes = (cfg->dma_buf_samples / 2) * (cfg->bit_depth / 8);
 
-	*i2s = storage;
+	ret = ove_hal_i2s_open(storage, cfg);
+	if (ret == OVE_OK) {
+		__atomic_store_n(&owner, storage, __ATOMIC_RELEASE);
+		*i2s = storage;
+		return OVE_OK;
+	}
+#ifdef OVE_HEAP_I2S
+cleanup:
+	if (allocated) {
+		OVE_BACKEND_FREE(rx_dma_buf);
+		OVE_BACKEND_FREE(tx_dma_buf);
+		OVE_BACKEND_FREE(storage);
+	}
+#endif
+	__atomic_store_n(&owner, NULL, __ATOMIC_RELEASE);
+	return ret;
+}
 
-	int ret = ove_hal_i2s_open(*i2s, cfg);
-	if (ret != OVE_OK)
-		return ret;
-
-	return OVE_OK;
+int ove_i2s_init(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf, void *rx_dma_buf,
+		 const struct ove_i2s_cfg *cfg)
+{
+	if (storage == NULL || cfg == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	if ((cfg->direction & OVE_I2S_DIR_TX) && tx_dma_buf == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	if ((cfg->direction & OVE_I2S_DIR_RX) && rx_dma_buf == NULL)
+		return OVE_ERR_INVALID_PARAM;
+	return i2s_open(i2s, storage, tx_dma_buf, rx_dma_buf, cfg);
 }
 
 void ove_i2s_deinit(ove_i2s_t i2s)
 {
-	if (i2s == NULL)
+	if (i2s == NULL || !i2s_reserve(i2s))
 		return;
 	ove_hal_i2s_close(i2s);
+	__atomic_store_n(&owner, NULL, __ATOMIC_RELEASE);
 }
 
 #ifdef OVE_HEAP_I2S
 int ove_i2s_create(ove_i2s_t *i2s, const struct ove_i2s_cfg *cfg)
 {
-	ove_i2s_storage_t *storage;
-	void *tx_buf = NULL, *rx_buf = NULL;
-	size_t buf_bytes;
-
-	if (i2s == NULL || cfg == NULL)
-		return OVE_ERR_INVALID_PARAM;
-
-	buf_bytes = ove_i2s_dma_bytes_(cfg);
-	if (buf_bytes == 0)
-		return OVE_ERR_INVALID_PARAM;
-
-	storage = OVE_BACKEND_MALLOC(sizeof(*storage));
-	if (storage == NULL)
-		return OVE_ERR_NO_MEMORY;
-
-	if (cfg->direction & OVE_I2S_DIR_TX) {
-		tx_buf = OVE_BACKEND_MALLOC(buf_bytes);
-		if (tx_buf == NULL) {
-			OVE_BACKEND_FREE(storage);
-			return OVE_ERR_NO_MEMORY;
-		}
-	}
-	if (cfg->direction & OVE_I2S_DIR_RX) {
-		rx_buf = OVE_BACKEND_MALLOC(buf_bytes);
-		if (rx_buf == NULL) {
-			OVE_BACKEND_FREE(tx_buf);
-			OVE_BACKEND_FREE(storage);
-			return OVE_ERR_NO_MEMORY;
-		}
-	}
-
-	int ret = ove_i2s_init(i2s, storage, tx_buf, rx_buf, cfg);
-	if (ret != OVE_OK) {
-		OVE_BACKEND_FREE(rx_buf);
-		OVE_BACKEND_FREE(tx_buf);
-		OVE_BACKEND_FREE(storage);
-		return ret;
-	}
-	return OVE_OK;
+	return i2s_open(i2s, NULL, NULL, NULL, cfg);
 }
 
 void ove_i2s_destroy(ove_i2s_t i2s)
 {
-	void *tx, *rx;
-	if (i2s == NULL)
+	if (i2s == NULL || !i2s_reserve(i2s))
 		return;
-	tx = i2s->tx_dma_buf;
-	rx = i2s->rx_dma_buf;
-	ove_i2s_deinit(i2s);
+	void *tx = i2s->tx_dma_buf;
+	void *rx = i2s->rx_dma_buf;
+	ove_hal_i2s_close(i2s);
 	OVE_BACKEND_FREE(rx);
 	OVE_BACKEND_FREE(tx);
 	OVE_BACKEND_FREE(i2s);
+	__atomic_store_n(&owner, NULL, __ATOMIC_RELEASE);
 }
 #endif /* OVE_HEAP_I2S */
 

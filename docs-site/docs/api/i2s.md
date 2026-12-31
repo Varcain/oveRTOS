@@ -12,6 +12,18 @@ The codec attached to the bus is **not** initialised by this driver — codec
 bring-up is board-specific and is normally done from the board BSP (e.g. via
 I2C register writes).
 
+## Ownership
+
+One handle owns the bus across all instance numbers. This includes the
+FreeRTOS audio graph sink. Competing opens return `OVE_ERR_BUSY` even
+during setup and teardown. A failed open leaves the output handle unchanged.
+Use only one static constructor. For simultaneous capture and playback,
+open one full-duplex handle.
+
+Keep caller storage and enabled DMA buffers alive until `ove_i2s_deinit()`
+returns. Pair heap creation with `ove_i2s_destroy()`. Serialize teardown
+with all uses of the handle.
+
 ## Configuration
 
 <!-- ove:body -->
@@ -42,8 +54,8 @@ with 1024 samples at 16 bits uses `OVE_I2S_DEFINE_STATIC(mic, 1, 2048, &cfg)`.
 
 | Function | Description |
 |---|---|
-| `ove_i2s_init()` | Initialise with static storage and caller-supplied DMA buffers |
-| `ove_i2s_create()` / `ove_i2s_destroy()` | Heap or zero-heap per-call-site storage |
+| `ove_i2s_init()` / `ove_i2s_deinit()` | Initialise with static storage and caller-supplied DMA buffers |
+| `ove_i2s_create()` / `ove_i2s_destroy()` | Allocate and release storage and DMA buffers in heap mode |
 | `ove_i2s_set_rx_callback()` | Register RX half-buffer-complete ISR callback |
 | `ove_i2s_set_tx_callback()` | Register TX half-buffer-complete ISR callback |
 | `ove_i2s_start()` / `ove_i2s_stop()` | Start / stop circular DMA streaming |
