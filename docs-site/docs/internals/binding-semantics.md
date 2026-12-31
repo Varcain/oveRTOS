@@ -1241,15 +1241,30 @@ widget tree explicitly with `.del()`. LVGL timer wrappers own their timers.
 | `tick(ms)` / `handler()` | `void` | `void` | `void` |
 | Widget create | `Label::create(parent)` | `Label::create(parent)` | `Label.create(parent)` |
 | Chaining | CRTP mixins | blanket traits (`Layout`/`Styleable`/…) | comptime mixin fns |
-| Widget ownership | non-owning view | non-owning `Copy` | non-owning value |
+| Widget ownership | non-owning view | checked, non-owning `Copy` | non-owning value |
 | Timer cleanup | `~Timer` | `Drop` | `deinit()` on the single owning value |
-| Delete tree | `.del()` | `.del()` | `.del()` |
+| Delete tree | `.del()` | `unsafe { obj.del() }` | `.del()` |
 | Canvas pixel backing | borrowed native buffer | copied `CanvasBuffer` or initialized `allocate_buffer`, native widget owns pixels | borrowed native buffer |
 | Typed constants | `LV_ALIGN_*` / `LV_PALETTE_*` (C macros) | `lvgl::ALIGN_*` / `Palette` | `lvgl.ALIGN_*` / `lvgl.PALETTE_*` |
 | Raw escape hatch | implicit `lv_obj_t*` / `handle()` | `Widget::raw()` + `bindings::` | `obj` field + `ove.ffi` |
 
 **Contract notes**
 
+- Rust seals `Widget`. Store a binding view in your own types. Each view holds
+  a pointer and a lifetime token. The first view adds one native event descriptor
+  per widget. Hold the LVGL lock for all access, including `is_valid()`. Checks
+  search the live tree and event list. Deletion invalidates all copies, including
+  event targets, even if LVGL reuses the address. Missing children and parents
+  also yield invalid views. Raw access returns null, fallible operations return
+  `BadHandle`, and infallible native operations panic. `Animation::tick_fn`
+  skips startup if its target has expired.
+- Rust requires `unsafe` for `del`, `clean`, dialog close and screen loads.
+  Only remove independent subtrees outside active native calls involving them.
+  Preserve internal children, animation targets in transitions and pointers
+  retained by other widgets. Keyboard attachment and chart series removal also
+  require `unsafe`. Keep the textarea alive throughout keyboard use and retire
+  every series copy before removal. Prefer typed handlers over unsafe raw event
+  and animation callbacks.
 - Finite LVGL timers pause after the last callback. To rearm, set a new
   repeat count and call `resume()` (Zig `resume_()`). Neither `reset()` nor
   `ready()` resumes a paused timer. Raw timer pointers are borrowed, including

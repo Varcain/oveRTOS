@@ -8,8 +8,12 @@
 //!
 //! Provides idiomatic Rust bindings matching the C++ `ove::lvgl` wrapper:
 //!
-//! - **Minimal overhead** — every widget is `Copy` + pointer-sized;
-//!   per-op cost is benchmarked at <https://varcain.github.io/oveRTOS/benchmarks/>
+//! - **Checked views** — copies share a native lifetime token. Hold the
+//!   LVGL lock across all widget access, including validity checks.
+//!   The first view allocates a private LVGL event descriptor. Missing,
+//!   deleted or untrackable widgets have invalid views. Check [`Obj::is_valid`]
+//!   before use. Raw access returns null, fallible operations report
+//!   [`Error::BadHandle`] and other native operations panic on invalid views.
 //! - **Fluent API** — method chaining via `self -> Self` on `Copy` types
 //! - **Trait composition** — `Layout`, `Styleable`, `EventTarget` blanket-impl
 //!   on anything implementing `Widget`, replacing C++ CRTP mixins
@@ -26,7 +30,7 @@ use core::pin::Pin;
 
 // SAFETY (module-wide contract for the `unsafe { bindings::lv_*(...) }` and
 // `bindings::ove_lvgl_*(...)` calls below): every LVGL object handle is a
-// pointer into LVGL's own registry, valid until the widget is deleted, and
+// checked view of an LVGL object. LVGL owns the object and its marker, and
 // all calls must run with the LVGL lock held (see `LvglGuard` / `lock()`),
 // matching the C/C++ contract. The event-handler trampolines and the widget
 // `Send`/`Sync` impls carry their own dedicated SAFETY banners (search
@@ -276,20 +280,55 @@ pub fn font_montserrat_32() -> *const bindings::lv_font_t {
 //  Widget trait — core abstraction replacing C++ ObjectView
 // =========================================================================
 
-/// Core trait for all LVGL widget wrappers. Provides access to the raw
-/// `lv_obj_t` pointer. All higher-level traits (`Layout`, `Styleable`,
-/// `EventTarget`) are blanket-implemented for any type implementing `Widget`.
-///
-/// # Safety contract
-/// Implementors must ensure `raw()` returns a pointer obtained from LVGL.
-/// All access must happen under the LVGL lock.
-pub trait Widget: Copy {
-    /// Return the raw `lv_obj_t` pointer for this widget.
-    ///
-    /// # Safety
-    /// Must only be used while holding the LVGL lock (see [`lock`]).
-    fn raw(self) -> *mut bindings::lv_obj_t;
+mod sealed {
+    use super::{Obj, bindings};
+
+    pub trait View: Copy {
+        fn object(self) -> Obj;
+
+        fn live(self) -> *mut bindings::lv_obj_t {
+            self.object().checked_ptr().expect("invalid LVGL widget")
+        }
+    }
 }
+
+use sealed::View;
+
+/// A checked widget view. Implemented only by the binding's own wrappers.
+pub trait Widget: View {
+    /// Return the current native pointer or null for an invalid view.
+    /// Hold the LVGL lock and discard the pointer before any possible deletion.
+    fn raw(self) -> *mut bindings::lv_obj_t {
+        self.object().as_raw()
+    }
+}
+
+impl<T: View> Widget for T {}
+
+impl View for Obj {
+    fn object(self) -> Obj {
+        self
+    }
+}
+
+macro_rules! widgets {
+    ($($name:ident),* $(,)?) => {$(
+        impl View for $name {
+            fn object(self) -> Obj { self.0 }
+        }
+
+        impl core::ops::Deref for $name {
+            type Target = Obj;
+            fn deref(&self) -> &Obj { &self.0 }
+        }
+    )*};
+}
+
+widgets!(
+    Label, Bar, Box, Button, Slider, Switch, Checkbox, Arc, Msgbox, Spinner, Led, Chart, Calendar,
+    Canvas, Table, Tabview, List, Textarea, Dropdown, Roller, Spinbox, Keyboard, Screen, Image,
+    Scale
+);
 
 // =========================================================================
 //  Layout trait — fluent positioning/sizing (blanket impl on Widget)
@@ -300,31 +339,31 @@ pub trait Widget: Copy {
 pub trait Layout: Widget + Sized {
     /// Set both width and height of the widget in pixels.
     fn size(self, w: i32, h: i32) -> Self {
-        unsafe { bindings::lv_obj_set_size(self.raw(), w, h) };
+        unsafe { bindings::lv_obj_set_size(self.live(), w, h) };
         self
     }
 
     /// Set the width of the widget in pixels.
     fn width(self, w: i32) -> Self {
-        unsafe { bindings::lv_obj_set_width(self.raw(), w) };
+        unsafe { bindings::lv_obj_set_width(self.live(), w) };
         self
     }
 
     /// Set the height of the widget in pixels.
     fn height(self, h: i32) -> Self {
-        unsafe { bindings::lv_obj_set_height(self.raw(), h) };
+        unsafe { bindings::lv_obj_set_height(self.live(), h) };
         self
     }
 
     /// Set the position of the widget relative to its parent's top-left corner.
     fn pos(self, x: i32, y: i32) -> Self {
-        unsafe { bindings::lv_obj_set_pos(self.raw(), x, y) };
+        unsafe { bindings::lv_obj_set_pos(self.live(), x, y) };
         self
     }
 
     /// Center the widget within its parent.
     fn center(self) -> Self {
-        unsafe { bindings::lv_obj_center(self.raw()) };
+        unsafe { bindings::lv_obj_center(self.live()) };
         self
     }
 
@@ -332,19 +371,19 @@ pub trait Layout: Widget + Sized {
     ///
     /// `a` must be one of the `ALIGN_*` constants (e.g. [`ALIGN_CENTER`]).
     fn align(self, a: u8, x_ofs: i32, y_ofs: i32) -> Self {
-        unsafe { bindings::lv_obj_align(self.raw(), a as _, x_ofs, y_ofs) };
+        unsafe { bindings::lv_obj_align(self.live(), a as _, x_ofs, y_ofs) };
         self
     }
 
     /// Hide the widget by setting `LV_OBJ_FLAG_HIDDEN`.
     fn hide(self) -> Self {
-        unsafe { bindings::lv_obj_add_flag(self.raw(), bindings::LV_OBJ_FLAG_HIDDEN) };
+        unsafe { bindings::lv_obj_add_flag(self.live(), bindings::LV_OBJ_FLAG_HIDDEN) };
         self
     }
 
     /// Make the widget visible by removing `LV_OBJ_FLAG_HIDDEN`.
     fn show(self) -> Self {
-        unsafe { bindings::lv_obj_remove_flag(self.raw(), bindings::LV_OBJ_FLAG_HIDDEN) };
+        unsafe { bindings::lv_obj_remove_flag(self.live(), bindings::LV_OBJ_FLAG_HIDDEN) };
         self
     }
 
@@ -355,25 +394,25 @@ pub trait Layout: Widget + Sized {
 
     /// Add one or more LVGL object flags (bitwise OR of `LV_OBJ_FLAG_*` values).
     fn add_flag(self, f: u32) -> Self {
-        unsafe { bindings::lv_obj_add_flag(self.raw(), f) };
+        unsafe { bindings::lv_obj_add_flag(self.live(), f) };
         self
     }
 
     /// Remove one or more LVGL object flags.
     fn remove_flag(self, f: u32) -> Self {
-        unsafe { bindings::lv_obj_remove_flag(self.raw(), f) };
+        unsafe { bindings::lv_obj_remove_flag(self.live(), f) };
         self
     }
 
     /// Add one or more LVGL object state bits (e.g. `LV_STATE_CHECKED`).
     fn add_state(self, s: u32) -> Self {
-        unsafe { bindings::lv_obj_add_state(self.raw(), s as _) };
+        unsafe { bindings::lv_obj_add_state(self.live(), s as _) };
         self
     }
 
     /// Remove one or more LVGL object state bits.
     fn remove_state(self, s: u32) -> Self {
-        unsafe { bindings::lv_obj_remove_state(self.raw(), s as _) };
+        unsafe { bindings::lv_obj_remove_state(self.live(), s as _) };
         self
     }
 
@@ -397,7 +436,7 @@ pub trait Layout: Widget + Sized {
     /// LVGL retains the pointer rather than copying. `'static` slices are
     /// the typical choice.
     fn grid_dsc(self, cols: &'static [i32], rows: &'static [i32]) -> Self {
-        unsafe { bindings::lv_obj_set_grid_dsc_array(self.raw(), cols.as_ptr(), rows.as_ptr()) };
+        unsafe { bindings::lv_obj_set_grid_dsc_array(self.live(), cols.as_ptr(), rows.as_ptr()) };
         self
     }
 
@@ -414,7 +453,7 @@ pub trait Layout: Widget + Sized {
     ) -> Self {
         unsafe {
             bindings::lv_obj_set_grid_cell(
-                self.raw(),
+                self.live(),
                 col_align as _,
                 col_pos,
                 col_span,
@@ -428,51 +467,51 @@ pub trait Layout: Widget + Sized {
 
     /// Configure this widget as a flex container with the given main-axis flow.
     fn flex_flow(self, flow: FlexFlow) -> Self {
-        unsafe { bindings::lv_obj_set_flex_flow(self.raw(), flow as _) };
+        unsafe { bindings::lv_obj_set_flex_flow(self.live(), flow as _) };
         self
     }
 
     /// Set flex container alignment along the main, cross (per item), and
     /// cross (per track) axes. Equivalent to `lv_obj_set_flex_align`.
     fn flex_align(self, main: FlexAlign, cross: FlexAlign, track: FlexAlign) -> Self {
-        unsafe { bindings::lv_obj_set_flex_align(self.raw(), main as _, cross as _, track as _) };
+        unsafe { bindings::lv_obj_set_flex_align(self.live(), main as _, cross as _, track as _) };
         self
     }
 
     /// Set this child's flex grow factor (0 disables growing).
     fn flex_grow(self, grow: u8) -> Self {
-        unsafe { bindings::lv_obj_set_flex_grow(self.raw(), grow) };
+        unsafe { bindings::lv_obj_set_flex_grow(self.live(), grow) };
         self
     }
 
     /// Switch the widget's layout engine (None / Flex / Grid).
     fn layout(self, kind: LayoutKind) -> Self {
-        unsafe { bindings::lv_obj_set_layout(self.raw(), kind as _) };
+        unsafe { bindings::lv_obj_set_layout(self.live(), kind as _) };
         self
     }
 
     /// Scroll the widget so the given Y coordinate is visible. `anim` enables animation.
     fn scroll_to_y(self, y: i32, anim: bool) -> Self {
         unsafe {
-            bindings::lv_obj_scroll_to_y(self.raw(), y, anim);
+            bindings::lv_obj_scroll_to_y(self.live(), y, anim);
         }
         self
     }
 
     /// Force layout recomputation immediately (for queries that need live values).
     fn update_layout(self) -> Self {
-        unsafe { bindings::lv_obj_update_layout(self.raw()) };
+        unsafe { bindings::lv_obj_update_layout(self.live()) };
         self
     }
 
     /// Width of the inner content area (excludes paddings/scrollbars).
     fn content_width(self) -> i32 {
-        unsafe { bindings::lv_obj_get_content_width(self.raw()) }
+        unsafe { bindings::lv_obj_get_content_width(self.live()) }
     }
 
     /// Distance the widget can still scroll towards its bottom edge.
     fn scroll_bottom(self) -> i32 {
-        unsafe { bindings::lv_obj_get_scroll_bottom(self.raw()) }
+        unsafe { bindings::lv_obj_get_scroll_bottom(self.live()) }
     }
 }
 
@@ -487,42 +526,41 @@ impl<T: Widget> Layout for T {}
 pub trait Styleable: Widget + Sized {
     /// Set the background color of the widget's main part.
     fn bg_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw(), c.to_raw(), PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), PART_MAIN) };
         self
     }
 
     /// Set the background opacity of the widget's main part (0 = transparent, 255 = opaque).
     fn bg_opa(self, opa: u8) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_opa(self.raw(), opa, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_bg_opa(self.live(), opa, PART_MAIN) };
         self
     }
 
     /// Set the border color of the widget's main part.
     fn border_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_border_color(self.raw(), c.to_raw(), PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_border_color(self.live(), c.to_raw(), PART_MAIN) };
         self
     }
 
     /// Set the border width in pixels.
     fn border_width(self, w: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_border_width(self.raw(), w, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_border_width(self.live(), w, PART_MAIN) };
         self
     }
 
     /// Set the corner radius in pixels (use `LV_RADIUS_CIRCLE` for a pill shape).
     fn radius(self, r: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_radius(self.raw(), r, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_radius(self.live(), r, PART_MAIN) };
         self
     }
 
     /// Set equal padding on all four sides.
     fn pad_all(self, p: i32) -> Self {
         unsafe {
-            let r = self.raw();
-            bindings::lv_obj_set_style_pad_left(r, p, PART_MAIN);
-            bindings::lv_obj_set_style_pad_right(r, p, PART_MAIN);
-            bindings::lv_obj_set_style_pad_top(r, p, PART_MAIN);
-            bindings::lv_obj_set_style_pad_bottom(r, p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_left(self.live(), p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_right(self.live(), p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_top(self.live(), p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_bottom(self.live(), p, PART_MAIN);
         }
         self
     }
@@ -530,9 +568,8 @@ pub trait Styleable: Widget + Sized {
     /// Set equal left and right (horizontal) padding.
     fn pad_hor(self, p: i32) -> Self {
         unsafe {
-            let r = self.raw();
-            bindings::lv_obj_set_style_pad_left(r, p, PART_MAIN);
-            bindings::lv_obj_set_style_pad_right(r, p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_left(self.live(), p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_right(self.live(), p, PART_MAIN);
         }
         self
     }
@@ -540,53 +577,51 @@ pub trait Styleable: Widget + Sized {
     /// Set equal top and bottom (vertical) padding.
     fn pad_ver(self, p: i32) -> Self {
         unsafe {
-            let r = self.raw();
-            bindings::lv_obj_set_style_pad_top(r, p, PART_MAIN);
-            bindings::lv_obj_set_style_pad_bottom(r, p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_top(self.live(), p, PART_MAIN);
+            bindings::lv_obj_set_style_pad_bottom(self.live(), p, PART_MAIN);
         }
         self
     }
 
     /// Set top padding.
     fn pad_top(self, p: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_pad_top(self.raw(), p, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_pad_top(self.live(), p, PART_MAIN) };
         self
     }
     /// Set bottom padding.
     fn pad_bottom(self, p: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_pad_bottom(self.raw(), p, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_pad_bottom(self.live(), p, PART_MAIN) };
         self
     }
     /// Set left padding.
     fn pad_left(self, p: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_pad_left(self.raw(), p, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_pad_left(self.live(), p, PART_MAIN) };
         self
     }
     /// Set right padding.
     fn pad_right(self, p: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_pad_right(self.raw(), p, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_pad_right(self.live(), p, PART_MAIN) };
         self
     }
 
     /// Set the row and column gap between flex children.
     fn pad_gap(self, g: i32) -> Self {
         unsafe {
-            let r = self.raw();
-            bindings::lv_obj_set_style_pad_row(r, g, PART_MAIN);
-            bindings::lv_obj_set_style_pad_column(r, g, PART_MAIN);
+            bindings::lv_obj_set_style_pad_row(self.live(), g, PART_MAIN);
+            bindings::lv_obj_set_style_pad_column(self.live(), g, PART_MAIN);
         }
         self
     }
 
     /// Set the text color for label-like widgets.
     fn text_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_text_color(self.raw(), c.to_raw(), PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_text_color(self.live(), c.to_raw(), PART_MAIN) };
         self
     }
 
     /// Set the text font. Use [`font_montserrat_32`] or [`font_montserrat_14`] for built-ins.
     fn text_font(self, f: *const bindings::lv_font_t) -> Self {
-        unsafe { bindings::lv_obj_set_style_text_font(self.raw(), f, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_text_font(self.live(), f, PART_MAIN) };
         self
     }
 
@@ -596,64 +631,64 @@ pub trait Styleable: Widget + Sized {
     /// style once added. `style` must outlive the widget (typical use:
     /// store in a `InitCell<Style>` or `&'static`).
     fn add_style(self, style: &Style, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_add_style(self.raw(), style.ptr(), selector) };
+        unsafe { bindings::lv_obj_add_style(self.live(), style.ptr(), selector) };
         self
     }
 
     /// Apply a vertical translation (post-layout offset, in pixels).
     fn translate_y(self, v: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_translate_y(self.raw(), v, selector) };
+        unsafe { bindings::lv_obj_set_style_translate_y(self.live(), v, selector) };
         self
     }
 
     /// Top margin in pixels.
     fn margin_top(self, v: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_margin_top(self.raw(), v, selector) };
+        unsafe { bindings::lv_obj_set_style_margin_top(self.live(), v, selector) };
         self
     }
     /// Bottom margin in pixels.
     fn margin_bottom(self, v: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_margin_bottom(self.raw(), v, selector) };
+        unsafe { bindings::lv_obj_set_style_margin_bottom(self.live(), v, selector) };
         self
     }
     /// Left margin in pixels.
     fn margin_left(self, v: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_margin_left(self.raw(), v, selector) };
+        unsafe { bindings::lv_obj_set_style_margin_left(self.live(), v, selector) };
         self
     }
     /// Right margin in pixels.
     fn margin_right(self, v: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_margin_right(self.raw(), v, selector) };
+        unsafe { bindings::lv_obj_set_style_margin_right(self.live(), v, selector) };
         self
     }
 
     /// Maximum height in pixels (caps `set_height`/content sizing).
     fn max_height(self, v: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_max_height(self.raw(), v, selector) };
+        unsafe { bindings::lv_obj_set_style_max_height(self.live(), v, selector) };
         self
     }
 
     /// Arc opacity for arc-drawing widgets (0..=255).
     fn arc_opa(self, opa: u8, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_opa(self.raw(), opa, selector) };
+        unsafe { bindings::lv_obj_set_style_arc_opa(self.live(), opa, selector) };
         self
     }
 
     /// Whether the arc has rounded ends.
     fn arc_rounded(self, rounded: bool, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_rounded(self.raw(), rounded, selector) };
+        unsafe { bindings::lv_obj_set_style_arc_rounded(self.live(), rounded, selector) };
         self
     }
 
     /// Layered opacity (composites the whole subtree at the given alpha).
     fn opa_layered(self, opa: u8, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_opa_layered(self.raw(), opa, selector) };
+        unsafe { bindings::lv_obj_set_style_opa_layered(self.live(), opa, selector) };
         self
     }
 
     /// Set the text alignment (`TEXT_ALIGN_*`) for the given selector.
     fn text_align(self, align: u32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_text_align(self.raw(), align as _, selector) };
+        unsafe { bindings::lv_obj_set_style_text_align(self.live(), align as _, selector) };
         self
     }
 
@@ -661,47 +696,47 @@ pub trait Styleable: Widget + Sized {
 
     /// Background color with explicit selector (part + state bits).
     fn bg_color_sel(self, c: Color, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw(), c.to_raw(), selector) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), selector) };
         self
     }
     /// Background opacity with explicit selector.
     fn bg_opa_sel(self, opa: u8, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_opa(self.raw(), opa, selector) };
+        unsafe { bindings::lv_obj_set_style_bg_opa(self.live(), opa, selector) };
         self
     }
     /// Border color with explicit selector.
     fn border_color_sel(self, c: Color, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_border_color(self.raw(), c.to_raw(), selector) };
+        unsafe { bindings::lv_obj_set_style_border_color(self.live(), c.to_raw(), selector) };
         self
     }
     /// Text color with explicit selector.
     fn text_color_sel(self, c: Color, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_text_color(self.raw(), c.to_raw(), selector) };
+        unsafe { bindings::lv_obj_set_style_text_color(self.live(), c.to_raw(), selector) };
         self
     }
     /// Arc track color with explicit selector.
     fn arc_color_sel(self, c: Color, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_color(self.raw(), c.to_raw(), selector) };
+        unsafe { bindings::lv_obj_set_style_arc_color(self.live(), c.to_raw(), selector) };
         self
     }
     /// Arc track width with explicit selector.
     fn arc_width(self, w: i32, selector: u32) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_width(self.raw(), w, selector) };
+        unsafe { bindings::lv_obj_set_style_arc_width(self.live(), w, selector) };
         self
     }
     /// Row gap (flex layout).
     fn pad_row(self, p: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_pad_row(self.raw(), p, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_pad_row(self.live(), p, PART_MAIN) };
         self
     }
     /// Column gap (flex layout).
     fn pad_column(self, p: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_pad_column(self.raw(), p, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_pad_column(self.live(), p, PART_MAIN) };
         self
     }
     /// Overall object opacity (0..=255).
     fn set_opa(self, opa: u8) -> Self {
-        unsafe { bindings::lv_obj_set_style_opa(self.raw(), opa, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_opa(self.live(), opa, PART_MAIN) };
         self
     }
 }
@@ -718,27 +753,30 @@ impl<T: Widget> Styleable for T {}
 /// it cannot escape the handler.
 #[derive(Clone, Copy)]
 pub struct EventCtx<'a> {
+    target: Obj,
+    current: Obj,
     raw: *mut bindings::lv_event_t,
     _ph: core::marker::PhantomData<&'a ()>,
 }
 
 impl<'a> EventCtx<'a> {
-    /// Widget that originally fired the event (innermost).
-    pub fn target(self) -> Obj {
-        // lv_event_get_target() returns `*mut c_void` in real LVGL
-        // (lv_event_t typedef'd through a macro) but `*mut lv_obj_t` in
-        // the test stub; the explicit cast keeps both bindgen variants
-        // compiling.
-        let raw = unsafe { bindings::lv_event_get_target(self.raw) as *mut bindings::lv_obj_t };
-        Obj { raw }
+    fn capture(raw: *mut bindings::lv_event_t) -> Self {
+        Self {
+            raw,
+            target: Obj::capture(unsafe { bindings::lv_event_get_target(raw).cast() }),
+            current: Obj::capture(unsafe { bindings::lv_event_get_current_target(raw).cast() }),
+            _ph: core::marker::PhantomData,
+        }
     }
 
-    /// Widget the user is interacting with — may differ from `target` for
-    /// bubbled events (this is the widget the callback was registered on).
+    /// Original source. A deleting target already has an invalid view.
+    pub fn target(self) -> Obj {
+        self.target
+    }
+
+    /// Widget receiving the event, which may have bubbled from a descendant.
     pub fn current_target(self) -> Obj {
-        let raw =
-            unsafe { bindings::lv_event_get_current_target(self.raw) as *mut bindings::lv_obj_t };
-        Obj { raw }
+        self.current
     }
 
     /// Numeric event code (`LV_EVENT_*`).
@@ -815,10 +853,7 @@ unsafe extern "C" fn event_trampoline_fn(e: *mut bindings::lv_event_t) {
     }
     // SAFETY: `ud` was set by `EventTarget::on_fn` from a `fn(EventCtx)` pointer.
     let cb: fn(EventCtx<'_>) = unsafe { core::mem::transmute(ud) };
-    cb(EventCtx {
-        raw: e,
-        _ph: core::marker::PhantomData,
-    });
+    cb(EventCtx::capture(e));
 }
 
 unsafe extern "C" fn event_trampoline_with<T: Send + Sync + 'static>(e: *mut bindings::lv_event_t) {
@@ -829,13 +864,7 @@ unsafe extern "C" fn event_trampoline_with<T: Send + Sync + 'static>(e: *mut bin
     // SAFETY: `ud` points to a `'static EventHandler<T>` set by `EventTarget::on_with`.
     let h = unsafe { &*ud };
     if let Some(state) = h.cell.try_get() {
-        (h.user)(
-            state,
-            EventCtx {
-                raw: e,
-                _ph: core::marker::PhantomData,
-            },
-        );
+        (h.user)(state, EventCtx::capture(e));
     }
     // If the cell is uninitialized we silently drop the event — defensive
     // posture matching the existing `if let Some(...) = CELL.try_get()` callsites.
@@ -851,7 +880,7 @@ pub trait EventTarget: Widget + Sized {
     /// Register a stateless safe handler for any LVGL event code.
     fn on_fn(self, code: bindings::lv_event_code_t, handler: fn(EventCtx<'_>)) -> Self {
         let ud = handler as *mut core::ffi::c_void;
-        unsafe { bindings::lv_obj_add_event_cb(self.raw(), Some(event_trampoline_fn), code, ud) };
+        unsafe { bindings::lv_obj_add_event_cb(self.live(), Some(event_trampoline_fn), code, ud) };
         self
     }
 
@@ -874,7 +903,7 @@ pub trait EventTarget: Widget + Sized {
     ) -> Self {
         let ud = handler as *const EventHandler<T> as *mut core::ffi::c_void;
         unsafe {
-            bindings::lv_obj_add_event_cb(self.raw(), Some(event_trampoline_with::<T>), code, ud);
+            bindings::lv_obj_add_event_cb(self.live(), Some(event_trampoline_with::<T>), code, ud);
         }
         self
     }
@@ -895,14 +924,18 @@ pub trait EventTarget: Widget + Sized {
     /// **Legacy escape hatch** — register a raw `lv_event_cb_t`. Prefer
     /// [`EventTarget::on_fn`] or [`EventTarget::on_with`] for typed safe
     /// callbacks.
+    ///
+    /// # Safety
+    /// Provide a matching callback and context valid through final dispatch.
+    /// Preserve binding descriptors and never delete objects in active use.
     #[doc(hidden)]
-    fn on(
+    unsafe fn on(
         self,
         code: bindings::lv_event_code_t,
         cb: bindings::lv_event_cb_t,
         user_data: *mut core::ffi::c_void,
     ) -> Self {
-        unsafe { bindings::lv_obj_add_event_cb(self.raw(), cb, code, user_data) };
+        unsafe { bindings::lv_obj_add_event_cb(self.live(), cb, code, user_data) };
         self
     }
 }
@@ -919,120 +952,139 @@ impl<T: Widget> EventTarget for T {}
 /// `Copy` enables fluent method chaining (`self -> Self`).
 #[derive(Clone, Copy)]
 pub struct Obj {
-    raw: *mut bindings::lv_obj_t,
+    ptr: *mut bindings::lv_obj_t,
+    token: usize,
 }
 
 impl Obj {
+    fn capture(ptr: *mut bindings::lv_obj_t) -> Self {
+        let token = unsafe { bindings::ove_lvgl_object_token(ptr.cast(), true) };
+        Self { ptr, token }
+    }
+
+    fn try_capture(ptr: *mut bindings::lv_obj_t) -> Result<Self> {
+        let obj = Self::capture(ptr);
+        (obj.token != 0).then_some(obj).ok_or(Error::BadHandle)
+    }
+
     /// Wrap a raw LVGL object pointer.
     ///
     /// # Safety
-    /// The pointer must be valid and obtained from an LVGL function.
+    /// Supply a live object under the lock. Preserve binding-owned event
+    /// descriptors until native deletion and respect LVGL's callback rules.
     pub unsafe fn from_raw(raw: *mut bindings::lv_obj_t) -> Self {
-        Self { raw }
+        Self::capture(raw)
     }
 
-    /// Get the raw pointer (for passing to FFI).
+    /// Whether this view still identifies its original live widget.
+    pub fn is_valid(self) -> bool {
+        self.token != 0
+            && unsafe { bindings::ove_lvgl_object_token(self.ptr.cast(), false) == self.token }
+    }
+
+    fn checked_ptr(self) -> Result<*mut bindings::lv_obj_t> {
+        self.is_valid().then_some(self.ptr).ok_or(Error::BadHandle)
+    }
+
+    /// Like [`Widget::raw`], returns null when invalid.
     pub fn as_raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
+        self.checked_ptr().unwrap_or(core::ptr::null_mut())
     }
 
     /// Create a plain container object.
     pub fn create(parent: Obj) -> Self {
-        let raw = unsafe { bindings::lv_obj_create(parent.raw) };
-        Self { raw }
+        Self::capture(unsafe { bindings::lv_obj_create(parent.live()) })
     }
 
     /// Delete this object and all its children.
-    pub fn del(self) {
-        unsafe { bindings::lv_obj_delete(self.raw) };
+    ///
+    /// # Safety
+    /// The subtree must be independently deletable. Exclude active native
+    /// calls, pending transitions, retained pointers and widget internals.
+    pub unsafe fn del(self) {
+        unsafe { bindings::lv_obj_delete(self.live()) };
     }
 
     /// Delete all children of this object.
-    pub fn clean(self) {
-        unsafe { bindings::lv_obj_clean(self.raw) };
+    ///
+    /// # Safety
+    /// Each child subtree must meet [`Obj::del`]'s requirements.
+    pub unsafe fn clean(self) {
+        unsafe { bindings::lv_obj_clean(self.live()) };
     }
 
-    /// Get parent object.
+    /// Get the parent, or an invalid view for a root object.
     pub fn parent(self) -> Self {
-        Self {
-            raw: unsafe { bindings::lv_obj_get_parent(self.raw) },
-        }
+        Self::capture(unsafe { bindings::lv_obj_get_parent(self.live()) })
     }
 
     /// Get number of children.
     pub fn child_count(self) -> u32 {
-        unsafe { bindings::lv_obj_get_child_count(self.raw) }
+        unsafe { bindings::lv_obj_get_child_count(self.live()) }
     }
 
     /// Get current width.
     pub fn get_width(self) -> i32 {
-        unsafe { bindings::lv_obj_get_width(self.raw) }
+        unsafe { bindings::lv_obj_get_width(self.live()) }
     }
 
     /// Get current height.
     pub fn get_height(self) -> i32 {
-        unsafe { bindings::lv_obj_get_height(self.raw) }
+        unsafe { bindings::lv_obj_get_height(self.live()) }
     }
 
     /// Set user data pointer.
     pub fn set_user_data(self, data: *mut core::ffi::c_void) -> Self {
-        unsafe { bindings::lv_obj_set_user_data(self.raw, data) };
+        unsafe { bindings::lv_obj_set_user_data(self.live(), data) };
         self
     }
 
     /// Get user data pointer.
     pub fn get_user_data(self) -> *mut core::ffi::c_void {
-        unsafe { bindings::lv_obj_get_user_data(self.raw) }
+        unsafe { bindings::lv_obj_get_user_data(self.live()) }
     }
 
     /// Remove all inline and reused styles from this object.
     pub fn remove_style_all(self) -> Self {
-        unsafe { bindings::lv_obj_remove_style_all(self.raw) };
+        unsafe { bindings::lv_obj_remove_style_all(self.live()) };
         self
     }
 
-    /// Get the nth child (0-indexed). Returns an [`Obj`] wrapping the
-    /// LVGL pointer — may be null if out of range (check before using).
+    /// Get the nth child. Out-of-range indices yield an invalid view.
     pub fn get_child(self, idx: i32) -> Obj {
-        let raw = unsafe { bindings::lv_obj_get_child(self.raw, idx) };
-        Obj { raw }
+        let raw = unsafe { bindings::lv_obj_get_child(self.live(), idx) };
+        Obj::capture(raw)
     }
 
     // Legacy API preserved for backward compatibility
     /// Set the size of the widget (legacy, non-fluent variant).
     pub fn set_size(self, w: i32, h: i32) {
-        unsafe { bindings::lv_obj_set_size(self.raw, w, h) };
+        unsafe { bindings::lv_obj_set_size(self.live(), w, h) };
     }
 
     /// Set the position of the widget (legacy, non-fluent variant).
     pub fn set_pos(self, x: i32, y: i32) {
-        unsafe { bindings::lv_obj_set_pos(self.raw, x, y) };
+        unsafe { bindings::lv_obj_set_pos(self.live(), x, y) };
     }
 
     /// Set the background color for the given selector (legacy, non-fluent variant).
     pub fn set_style_bg_color(self, color: Color, selector: u32) {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw, color.to_raw(), selector) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), color.to_raw(), selector) };
     }
 
     /// Set the text color for the given selector (legacy, non-fluent variant).
     pub fn set_style_text_color(self, color: Color, selector: u32) {
-        unsafe { bindings::lv_obj_set_style_text_color(self.raw, color.to_raw(), selector) };
+        unsafe { bindings::lv_obj_set_style_text_color(self.live(), color.to_raw(), selector) };
     }
 
     /// Set the corner radius for the given selector (legacy, non-fluent variant).
     pub fn set_style_radius(self, radius: i32, selector: u32) {
-        unsafe { bindings::lv_obj_set_style_radius(self.raw, radius, selector) };
+        unsafe { bindings::lv_obj_set_style_radius(self.live(), radius, selector) };
     }
 
     /// Set the text font for the given selector (legacy, non-fluent variant).
     pub fn set_style_text_font(self, font: *const bindings::lv_font_t, selector: u32) {
-        unsafe { bindings::lv_obj_set_style_text_font(self.raw, font, selector) };
-    }
-}
-
-impl Widget for Obj {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
+        unsafe { bindings::lv_obj_set_style_text_font(self.live(), font, selector) };
     }
 }
 
@@ -1042,15 +1094,13 @@ impl Widget for Obj {
 
 /// LVGL label widget.
 #[derive(Clone, Copy)]
-pub struct Label {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Label(Obj);
 
 impl Label {
     /// Create a new label as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_label_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_label_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Wrap a raw `lv_obj_t *` as a `Label`. The caller is responsible
@@ -1059,14 +1109,15 @@ impl Label {
     /// # Safety
     /// `raw` must point to a valid `lv_label_t` object.
     pub unsafe fn from_raw(raw: *mut bindings::lv_obj_t) -> Self {
-        Self { raw }
+        Self(Obj::capture(raw))
     }
 
     /// Set copied UTF-8 text. Interior NUL and conversion allocation failures
     /// are reported before changing the label. LVGL's own allocation policy applies.
     pub fn set_text(self, text: &str) -> Result<()> {
+        let obj = self.checked_ptr()?;
         with_text(text, |ptr| unsafe {
-            bindings::ove_lvgl_text_set(self.raw.cast(), ptr);
+            bindings::ove_lvgl_text_set(obj.cast(), ptr);
         })
     }
 
@@ -1075,7 +1126,7 @@ impl Label {
         let watch = text::Watch::new(self)?;
         let buffer = text::TextBuffer::formatted(args)?;
         watch.check()?;
-        unsafe { bindings::ove_lvgl_text_set(self.raw.cast(), buffer.as_ptr()) };
+        unsafe { bindings::ove_lvgl_text_set(self.checked_ptr()?.cast(), buffer.as_ptr()) };
         Ok(())
     }
 
@@ -1096,34 +1147,20 @@ impl Label {
 
     /// Fluent: set font shorthand.
     pub fn font(self, f: *const bindings::lv_font_t) -> Self {
-        unsafe { bindings::lv_obj_set_style_text_font(self.raw, f, PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_text_font(self.live(), f, PART_MAIN) };
         self
     }
 
     /// Fluent: set text color shorthand.
     pub fn color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_text_color(self.raw, c.to_raw(), PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_text_color(self.live(), c.to_raw(), PART_MAIN) };
         self
     }
 
     /// Fluent: set the long-text behaviour (wrap, scroll, dot, etc.).
     pub fn long_mode(self, mode: bindings::lv_label_long_mode_t) -> Self {
-        unsafe { bindings::lv_label_set_long_mode(self.raw(), mode) };
+        unsafe { bindings::lv_label_set_long_mode(self.live(), mode) };
         self
-    }
-}
-
-impl Widget for Label {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Label {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        // SAFETY: Label and Obj have identical layout (single *mut lv_obj_t)
-        unsafe { &*(self as *const Label as *const Obj) }
     }
 }
 
@@ -1133,35 +1170,33 @@ impl core::ops::Deref for Label {
 
 /// LVGL bar widget.
 #[derive(Clone, Copy)]
-pub struct Bar {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Bar(Obj);
 
 impl Bar {
     /// Create a new bar widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_bar_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_bar_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Set bar value. `anim`: false = instant, true = animate.
     pub fn set_value(self, value: i32, anim: bool) {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_bar_set_value(self.raw, value, anim as _);
+            bindings::lv_bar_set_value(self.live(), value, anim as _);
         }
     }
 
     /// Set bar range.
     pub fn set_range(self, min: i32, max: i32) {
-        unsafe { bindings::lv_bar_set_range(self.raw, min, max) };
+        unsafe { bindings::lv_bar_set_range(self.live(), min, max) };
     }
 
     /// Fluent: set value with animation.
     pub fn value(self, val: i32) -> Self {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_bar_set_value(self.raw, val, true as _);
+            bindings::lv_bar_set_value(self.live(), val, true as _);
         }
         self
     }
@@ -1170,40 +1205,27 @@ impl Bar {
     pub fn value_anim(self, val: i32, anim: bool) -> Self {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_bar_set_value(self.raw, val, anim as _);
+            bindings::lv_bar_set_value(self.live(), val, anim as _);
         }
         self
     }
 
     /// Fluent: set range.
     pub fn range(self, min: i32, max: i32) -> Self {
-        unsafe { bindings::lv_bar_set_range(self.raw, min, max) };
+        unsafe { bindings::lv_bar_set_range(self.live(), min, max) };
         self
     }
 
     /// Fluent: set indicator color.
     pub fn indicator_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw, c.to_raw(), PART_INDICATOR) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), PART_INDICATOR) };
         self
     }
 
     /// Fluent: set bar background color.
     pub fn bar_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw, c.to_raw(), PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), PART_MAIN) };
         self
-    }
-}
-
-impl Widget for Bar {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Bar {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Bar as *const Obj) }
     }
 }
 
@@ -1213,32 +1235,15 @@ impl core::ops::Deref for Bar {
 
 /// Plain container object with scrolling disabled.
 #[derive(Clone, Copy)]
-pub struct Box {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Box(Obj);
 
 impl Box {
     /// Create a plain container widget (scrolling disabled) as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe {
-            let obj = bindings::lv_obj_create(parent.raw());
-            bindings::lv_obj_remove_flag(obj, bindings::LV_OBJ_FLAG_SCROLLABLE);
-            obj
-        };
-        Self { raw }
-    }
-}
-
-impl Widget for Box {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Box {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Box as *const Obj) }
+        Self(Obj::capture(unsafe {
+            bindings::lv_obj_create(parent.live())
+        }))
+        .remove_flag(bindings::LV_OBJ_FLAG_SCROLLABLE)
     }
 }
 
@@ -1252,23 +1257,21 @@ impl core::ops::Deref for Box {
 /// to turn it into a checkable toggle whose state is tracked via
 /// [`STATE_CHECKED`].
 #[derive(Clone, Copy)]
-pub struct Button {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Button(Obj);
 
 impl Button {
     /// Create a new button as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_button_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_button_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: enable or disable toggle (checkable) behaviour.
     pub fn toggle_mode(self, on: bool) -> Self {
         if on {
-            unsafe { bindings::lv_obj_add_flag(self.raw, bindings::LV_OBJ_FLAG_CHECKABLE) };
+            unsafe { bindings::lv_obj_add_flag(self.live(), bindings::LV_OBJ_FLAG_CHECKABLE) };
         } else {
-            unsafe { bindings::lv_obj_remove_flag(self.raw, bindings::LV_OBJ_FLAG_CHECKABLE) };
+            unsafe { bindings::lv_obj_remove_flag(self.live(), bindings::LV_OBJ_FLAG_CHECKABLE) };
         }
         self
     }
@@ -1276,29 +1279,16 @@ impl Button {
     /// Fluent: set the checked state explicitly.
     pub fn checked(self, v: bool) -> Self {
         if v {
-            unsafe { bindings::lv_obj_add_state(self.raw, STATE_CHECKED as _) };
+            unsafe { bindings::lv_obj_add_state(self.live(), STATE_CHECKED as _) };
         } else {
-            unsafe { bindings::lv_obj_remove_state(self.raw, STATE_CHECKED as _) };
+            unsafe { bindings::lv_obj_remove_state(self.live(), STATE_CHECKED as _) };
         }
         self
     }
 
     /// Returns `true` if the button is currently in the checked state.
     pub fn is_checked(self) -> bool {
-        unsafe { bindings::lv_obj_has_state(self.raw, STATE_CHECKED as _) }
-    }
-}
-
-impl Widget for Button {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Button {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Button as *const Obj) }
+        unsafe { bindings::lv_obj_has_state(self.live(), STATE_CHECKED as _) }
     }
 }
 
@@ -1310,22 +1300,20 @@ impl core::ops::Deref for Button {
 /// styling and drag interaction. Listen for changes with
 /// [`EventTarget::on_value_change`].
 #[derive(Clone, Copy)]
-pub struct Slider {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Slider(Obj);
 
 impl Slider {
     /// Create a new slider as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_slider_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_slider_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the current value (animated).
     pub fn value(self, val: i32) -> Self {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_slider_set_value(self.raw, val, true as _);
+            bindings::lv_slider_set_value(self.live(), val, true as _);
         }
         self
     }
@@ -1334,45 +1322,32 @@ impl Slider {
     pub fn value_anim(self, val: i32, anim: bool) -> Self {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_slider_set_value(self.raw, val, anim as _);
+            bindings::lv_slider_set_value(self.live(), val, anim as _);
         }
         self
     }
 
     /// Fluent: set the min/max range.
     pub fn range(self, min: i32, max: i32) -> Self {
-        unsafe { bindings::lv_slider_set_range(self.raw, min, max) };
+        unsafe { bindings::lv_slider_set_range(self.live(), min, max) };
         self
     }
 
     /// Returns the slider's current value.
     pub fn get_value(self) -> i32 {
-        unsafe { bindings::lv_slider_get_value(self.raw) }
+        unsafe { bindings::lv_slider_get_value(self.live()) }
     }
 
     /// Fluent: set the filled indicator colour (`LV_PART_INDICATOR`).
     pub fn indicator_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw, c.to_raw(), PART_INDICATOR) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), PART_INDICATOR) };
         self
     }
 
     /// Fluent: set the knob colour (`LV_PART_KNOB`).
     pub fn knob_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw, c.to_raw(), PART_KNOB) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), PART_KNOB) };
         self
-    }
-}
-
-impl Widget for Slider {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Slider {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Slider as *const Obj) }
     }
 }
 
@@ -1384,43 +1359,28 @@ impl core::ops::Deref for Slider {
 /// [`STATE_CHECKED`]; listen for changes with
 /// [`EventTarget::on_value_change`].
 #[derive(Clone, Copy)]
-pub struct Switch {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Switch(Obj);
 
 impl Switch {
     /// Create a new switch as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_switch_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_switch_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the on/off state.
     pub fn checked(self, v: bool) -> Self {
         if v {
-            unsafe { bindings::lv_obj_add_state(self.raw, STATE_CHECKED as _) };
+            unsafe { bindings::lv_obj_add_state(self.live(), STATE_CHECKED as _) };
         } else {
-            unsafe { bindings::lv_obj_remove_state(self.raw, STATE_CHECKED as _) };
+            unsafe { bindings::lv_obj_remove_state(self.live(), STATE_CHECKED as _) };
         }
         self
     }
 
     /// Returns `true` when the switch is on.
     pub fn is_checked(self) -> bool {
-        unsafe { bindings::lv_obj_has_state(self.raw, STATE_CHECKED as _) }
-    }
-}
-
-impl Widget for Switch {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Switch {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Switch as *const Obj) }
+        unsafe { bindings::lv_obj_has_state(self.live(), STATE_CHECKED as _) }
     }
 }
 
@@ -1430,21 +1390,20 @@ impl core::ops::Deref for Switch {
 
 /// LVGL checkbox widget — a labelled binary toggle.
 #[derive(Clone, Copy)]
-pub struct Checkbox {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Checkbox(Obj);
 
 impl Checkbox {
     /// Create a new checkbox as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_checkbox_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_checkbox_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the label text (LVGL copies into its own buffer).
     pub fn text(self, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_checkbox_set_text(self.raw, text_ptr);
+            bindings::lv_checkbox_set_text(obj, text_ptr);
         })?;
         Ok(self)
     }
@@ -1452,29 +1411,16 @@ impl Checkbox {
     /// Fluent: set the checked state.
     pub fn checked(self, v: bool) -> Self {
         if v {
-            unsafe { bindings::lv_obj_add_state(self.raw, STATE_CHECKED as _) };
+            unsafe { bindings::lv_obj_add_state(self.live(), STATE_CHECKED as _) };
         } else {
-            unsafe { bindings::lv_obj_remove_state(self.raw, STATE_CHECKED as _) };
+            unsafe { bindings::lv_obj_remove_state(self.live(), STATE_CHECKED as _) };
         }
         self
     }
 
     /// Returns `true` if the checkbox is ticked.
     pub fn is_checked(self) -> bool {
-        unsafe { bindings::lv_obj_has_state(self.raw, STATE_CHECKED as _) }
-    }
-}
-
-impl Widget for Checkbox {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Checkbox {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Checkbox as *const Obj) }
+        unsafe { bindings::lv_obj_has_state(self.live(), STATE_CHECKED as _) }
     }
 }
 
@@ -1487,87 +1433,72 @@ impl core::ops::Deref for Checkbox {
 /// `LV_PART_INDICATOR`, and the draggable knob uses `bg_color` on
 /// `LV_PART_KNOB`.
 #[derive(Clone, Copy)]
-pub struct Arc {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Arc(Obj);
 
 impl Arc {
     /// Create a new arc as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_arc_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_arc_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the current value.
     pub fn value(self, val: i32) -> Self {
-        unsafe { bindings::lv_arc_set_value(self.raw, val) };
+        unsafe { bindings::lv_arc_set_value(self.live(), val) };
         self
     }
 
     /// Fluent: set the min/max range.
     pub fn range(self, min: i32, max: i32) -> Self {
-        unsafe { bindings::lv_arc_set_range(self.raw, min, max) };
+        unsafe { bindings::lv_arc_set_range(self.live(), min, max) };
         self
     }
 
     /// Fluent: set the background arc angles in degrees.
     pub fn bg_angles(self, start: u32, end: u32) -> Self {
-        unsafe { bindings::lv_arc_set_bg_angles(self.raw, start as _, end as _) };
+        unsafe { bindings::lv_arc_set_bg_angles(self.live(), start as _, end as _) };
         self
     }
 
     /// Fluent: set the indicator arc angles in degrees.
     pub fn angles(self, start: u32, end: u32) -> Self {
-        unsafe { bindings::lv_arc_set_angles(self.raw, start as _, end as _) };
+        unsafe { bindings::lv_arc_set_angles(self.live(), start as _, end as _) };
         self
     }
 
     /// Fluent: set the rotation offset of the arc in degrees.
     pub fn rotation(self, rot: u32) -> Self {
-        unsafe { bindings::lv_arc_set_rotation(self.raw, rot as _) };
+        unsafe { bindings::lv_arc_set_rotation(self.live(), rot as _) };
         self
     }
 
     /// Returns the current value.
     pub fn get_value(self) -> i32 {
-        unsafe { bindings::lv_arc_get_value(self.raw) }
+        unsafe { bindings::lv_arc_get_value(self.live()) }
     }
 
     /// Fluent: set the track arc colour (`LV_PART_MAIN`).
     pub fn track_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_color(self.raw, c.to_raw(), PART_MAIN) };
+        unsafe { bindings::lv_obj_set_style_arc_color(self.live(), c.to_raw(), PART_MAIN) };
         self
     }
 
     /// Fluent: set the filled indicator arc colour (`LV_PART_INDICATOR`).
     pub fn indicator_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_color(self.raw, c.to_raw(), PART_INDICATOR) };
+        unsafe { bindings::lv_obj_set_style_arc_color(self.live(), c.to_raw(), PART_INDICATOR) };
         self
     }
 
     /// Fluent: set the indicator arc width in pixels.
     pub fn indicator_width(self, w: i32) -> Self {
-        unsafe { bindings::lv_obj_set_style_arc_width(self.raw, w, PART_INDICATOR) };
+        unsafe { bindings::lv_obj_set_style_arc_width(self.live(), w, PART_INDICATOR) };
         self
     }
 
     /// Fluent: set the knob colour (`LV_PART_KNOB`).
     pub fn knob_color(self, c: Color) -> Self {
-        unsafe { bindings::lv_obj_set_style_bg_color(self.raw, c.to_raw(), PART_KNOB) };
+        unsafe { bindings::lv_obj_set_style_bg_color(self.live(), c.to_raw(), PART_KNOB) };
         self
-    }
-}
-
-impl Widget for Arc {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Arc {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Arc as *const Obj) }
     }
 }
 
@@ -1578,92 +1509,81 @@ impl core::ops::Deref for Arc {
 /// LVGL message box widget — a modal dialog with optional title, body
 /// text, close button, and footer buttons.
 ///
-/// Passing a null parent to [`Msgbox::create`] centers the msgbox on the
-/// active screen.
+/// Use [`Msgbox::create_modal`] to center it on the active screen.
 #[derive(Clone, Copy)]
-pub struct Msgbox {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Msgbox(Obj);
 
 impl Msgbox {
-    /// Create a new msgbox. If `parent.raw()` is null, the msgbox is
-    /// centered on the active screen.
+    /// Create a new message box inside the parent.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_msgbox_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_msgbox_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Create a new top-level msgbox (centered on the active screen).
     pub fn create_modal() -> Self {
         let raw = unsafe { bindings::lv_msgbox_create(core::ptr::null_mut()) };
-        Self { raw }
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: add a title in the header.
     pub fn add_title(self, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_msgbox_add_title(self.raw, text_ptr);
+            bindings::lv_msgbox_add_title(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: add body text.
     pub fn add_text(self, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_msgbox_add_text(self.raw, text_ptr);
+            bindings::lv_msgbox_add_text(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: add a close (X) button in the header.
     pub fn add_close_button(self) -> Self {
-        unsafe { bindings::lv_msgbox_add_close_button(self.raw) };
+        unsafe { bindings::lv_msgbox_add_close_button(self.live()) };
         self
     }
 
-    /// Add a footer button with the given text. Returns the raw button
+    /// Add a footer button with the given text. Returns the button
     /// handle for event handler attachment.
     pub fn add_footer_button(self, txt: &str) -> Result<Obj> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| {
-            let raw = unsafe { bindings::lv_msgbox_add_footer_button(self.raw, text_ptr) };
-            unsafe { Obj::from_raw(raw) }
-        })
+            let raw = unsafe { bindings::lv_msgbox_add_footer_button(obj, text_ptr) };
+            Obj::try_capture(raw)
+        })?
     }
 
     /// Returns the content container.
     pub fn get_content(self) -> Obj {
-        let c = unsafe { bindings::lv_msgbox_get_content(self.raw) };
-        unsafe { Obj::from_raw(c) }
+        let c = unsafe { bindings::lv_msgbox_get_content(self.live()) };
+        Obj::capture(c)
     }
 
     /// Returns the header container.
     pub fn get_header(self) -> Obj {
-        let h = unsafe { bindings::lv_msgbox_get_header(self.raw) };
-        unsafe { Obj::from_raw(h) }
+        let h = unsafe { bindings::lv_msgbox_get_header(self.live()) };
+        Obj::capture(h)
     }
 
     /// Returns the footer container.
     pub fn get_footer(self) -> Obj {
-        let f = unsafe { bindings::lv_msgbox_get_footer(self.raw) };
-        unsafe { Obj::from_raw(f) }
+        let f = unsafe { bindings::lv_msgbox_get_footer(self.live()) };
+        Obj::capture(f)
     }
 
     /// Close and delete the msgbox.
-    pub fn close(self) {
-        unsafe { bindings::lv_msgbox_close(self.raw) };
-    }
-}
-
-impl Widget for Msgbox {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Msgbox {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Msgbox as *const Obj) }
+    ///
+    /// # Safety
+    /// The dialog and its modal backdrop must satisfy [`Obj::del`].
+    pub unsafe fn close(self) {
+        unsafe { bindings::lv_msgbox_close(self.live()) };
     }
 }
 
@@ -1674,34 +1594,19 @@ impl core::ops::Deref for Msgbox {
 /// LVGL spinner widget — a continuously rotating arc used as a loading
 /// indicator.
 #[derive(Clone, Copy)]
-pub struct Spinner {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Spinner(Obj);
 
 impl Spinner {
     /// Create a new spinner as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_spinner_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_spinner_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the animation period (ms) and indicator arc length (deg).
     pub fn anim_params(self, time_ms: u32, angle_deg: u32) -> Self {
-        unsafe { bindings::lv_spinner_set_anim_params(self.raw, time_ms, angle_deg) };
+        unsafe { bindings::lv_spinner_set_anim_params(self.live(), time_ms, angle_deg) };
         self
-    }
-}
-
-impl Widget for Spinner {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Spinner {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Spinner as *const Obj) }
     }
 }
 
@@ -1712,63 +1617,48 @@ impl core::ops::Deref for Spinner {
 /// LVGL LED widget — a small colored indicator circle with adjustable
 /// brightness.
 #[derive(Clone, Copy)]
-pub struct Led {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Led(Obj);
 
 impl Led {
     /// Create a new LED as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_led_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_led_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the LED base colour.
     pub fn color(self, c: Color) -> Self {
-        unsafe { bindings::lv_led_set_color(self.raw, c.to_raw()) };
+        unsafe { bindings::lv_led_set_color(self.live(), c.to_raw()) };
         self
     }
 
     /// Fluent: set the LED brightness (0–255).
     pub fn brightness(self, bright: u8) -> Self {
-        unsafe { bindings::lv_led_set_brightness(self.raw, bright) };
+        unsafe { bindings::lv_led_set_brightness(self.live(), bright) };
         self
     }
 
     /// Fluent: turn the LED on.
     pub fn on(self) -> Self {
-        unsafe { bindings::lv_led_on(self.raw) };
+        unsafe { bindings::lv_led_on(self.live()) };
         self
     }
 
     /// Fluent: turn the LED off.
     pub fn off(self) -> Self {
-        unsafe { bindings::lv_led_off(self.raw) };
+        unsafe { bindings::lv_led_off(self.live()) };
         self
     }
 
     /// Fluent: toggle on/off.
     pub fn toggle(self) -> Self {
-        unsafe { bindings::lv_led_toggle(self.raw) };
+        unsafe { bindings::lv_led_toggle(self.live()) };
         self
     }
 
     /// Returns the current brightness.
     pub fn get_brightness(self) -> u8 {
-        unsafe { bindings::lv_led_get_brightness(self.raw) }
-    }
-}
-
-impl Widget for Led {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Led {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Led as *const Obj) }
+        unsafe { bindings::lv_led_get_brightness(self.live()) }
     }
 }
 
@@ -1802,26 +1692,30 @@ pub const CHART_UPDATE_MODE_CIRCULAR: u32 = 1;
 /// Handle to an `lv_chart_series_t *`. Owned by the Chart; non-owning copy.
 #[derive(Clone, Copy)]
 pub struct Series {
-    chart: *mut bindings::lv_obj_t,
+    chart: Chart,
     raw: *mut bindings::lv_chart_series_t,
 }
 
 impl Series {
     /// Push a new value using the chart's current update mode.
     pub fn next_value(self, v: i32) -> Self {
-        unsafe { bindings::lv_chart_set_next_value(self.chart, self.raw, v) };
+        unsafe { bindings::lv_chart_set_next_value(self.chart.live(), self.raw, v) };
         self
     }
 
     /// Set a specific point index.
     pub fn set_value_by_idx(self, idx: u32, v: i32) -> Self {
-        unsafe { bindings::lv_chart_set_series_value_by_id(self.chart, self.raw, idx, v) };
+        unsafe { bindings::lv_chart_set_series_value_by_id(self.chart.live(), self.raw, idx, v) };
         self
     }
 
     /// Returns the raw `lv_chart_series_t *` pointer.
     pub fn as_raw(self) -> *mut bindings::lv_chart_series_t {
-        self.raw
+        if self.chart.is_valid() {
+            self.raw
+        } else {
+            core::ptr::null_mut()
+        }
     }
 }
 
@@ -1833,73 +1727,60 @@ unsafe impl Sync for Series {}
 
 /// LVGL chart widget — line / bar / scatter with multiple series and axes.
 #[derive(Clone, Copy)]
-pub struct Chart {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Chart(Obj);
 
 impl Chart {
     /// Create a new `Chart` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_chart_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_chart_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the chart type (use `CHART_TYPE_*` constants).
     pub fn chart_type(self, t: u32) -> Self {
-        unsafe { bindings::lv_chart_set_type(self.raw, t as _) };
+        unsafe { bindings::lv_chart_set_type(self.live(), t as _) };
         self
     }
 
     /// Fluent: set the number of data points per series.
     pub fn point_count(self, count: u32) -> Self {
-        unsafe { bindings::lv_chart_set_point_count(self.raw, count) };
+        unsafe { bindings::lv_chart_set_point_count(self.live(), count) };
         self
     }
 
     /// Fluent: set the min/max range for an axis.
     pub fn range(self, axis: u32, min: i32, max: i32) -> Self {
-        unsafe { bindings::lv_chart_set_axis_range(self.raw, axis as _, min, max) };
+        unsafe { bindings::lv_chart_set_axis_range(self.live(), axis as _, min, max) };
         self
     }
 
     /// Fluent: set the update mode (shift or circular).
     pub fn update_mode(self, mode: u32) -> Self {
-        unsafe { bindings::lv_chart_set_update_mode(self.raw, mode as _) };
+        unsafe { bindings::lv_chart_set_update_mode(self.live(), mode as _) };
         self
     }
 
     /// Fluent: set horizontal/vertical division line count.
     pub fn div_line_count(self, hdiv: u8, vdiv: u8) -> Self {
-        unsafe { bindings::lv_chart_set_div_line_count(self.raw, hdiv as u32, vdiv as u32) };
+        unsafe { bindings::lv_chart_set_div_line_count(self.live(), hdiv as u32, vdiv as u32) };
         self
     }
 
     /// Add a new series with the given color and axis binding.
     pub fn add_series(self, color: Color, axis: u32) -> Series {
-        let raw = unsafe { bindings::lv_chart_add_series(self.raw, color.to_raw(), axis as _) };
-        Series {
-            chart: self.raw,
-            raw,
-        }
+        let raw = unsafe { bindings::lv_chart_add_series(self.live(), color.to_raw(), axis as _) };
+        assert!(!raw.is_null());
+        Series { chart: self, raw }
     }
 
     /// Remove a series from the chart.
-    pub fn remove_series(self, s: Series) -> Self {
-        unsafe { bindings::lv_chart_remove_series(self.raw, s.raw) };
+    ///
+    /// # Safety
+    /// The series must be live. Retire all copies before removing it.
+    pub unsafe fn remove_series(self, s: Series) -> Self {
+        assert_eq!(self.live(), s.chart.live());
+        unsafe { bindings::lv_chart_remove_series(self.live(), s.raw) };
         self
-    }
-}
-
-impl Widget for Chart {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Chart {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Chart as *const Obj) }
     }
 }
 
@@ -1910,33 +1791,31 @@ impl core::ops::Deref for Chart {
 /// LVGL calendar widget — month-grid date picker with optional
 /// arrow/dropdown navigation header.
 #[derive(Clone, Copy)]
-pub struct Calendar {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Calendar(Obj);
 
 impl Calendar {
     /// Create a new `Calendar` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_calendar_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_calendar_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set today's date (highlighted in the grid).
     pub fn today(self, year: u32, month: u32, day: u32) -> Self {
-        unsafe { bindings::lv_calendar_set_today_date(self.raw, year, month, day) };
+        unsafe { bindings::lv_calendar_set_today_date(self.live(), year, month, day) };
         self
     }
 
     /// Fluent: set the currently visible month.
     pub fn showed(self, year: u32, month: u32) -> Self {
-        unsafe { bindings::lv_calendar_set_month_shown(self.raw, year, month) };
+        unsafe { bindings::lv_calendar_set_month_shown(self.live(), year, month) };
         self
     }
 
     /// Returns the last date the user pressed, as `(y, m, d)`, or `None`.
     pub fn get_pressed_date(self) -> Option<(u32, u32, u32)> {
         let mut date: bindings::lv_calendar_date_t = unsafe { core::mem::zeroed() };
-        let ok = unsafe { bindings::lv_calendar_get_pressed_date(self.raw, &mut date) };
+        let ok = unsafe { bindings::lv_calendar_get_pressed_date(self.live(), &mut date) };
         // LVGL's lv_result_t: 1 = OK, 0 = INVALID. Non-zero means we got a date.
         if ok != 0 {
             // Widen the uint16_t year and uint8_t month and day to u32.
@@ -1948,14 +1827,14 @@ impl Calendar {
 
     /// Add an arrow-header navigation bar as a child. Returns the header.
     pub fn add_header_arrow(self) -> Obj {
-        let raw = unsafe { bindings::lv_calendar_add_header_arrow(self.raw) };
-        unsafe { Obj::from_raw(raw) }
+        let raw = unsafe { bindings::lv_calendar_add_header_arrow(self.live()) };
+        Obj::capture(raw)
     }
 
     /// Add a dropdown-header navigation bar as a child. Returns the header.
     pub fn add_header_dropdown(self) -> Obj {
-        let raw = unsafe { bindings::lv_calendar_add_header_dropdown(self.raw) };
-        unsafe { Obj::from_raw(raw) }
+        let raw = unsafe { bindings::lv_calendar_add_header_dropdown(self.live()) };
+        Obj::capture(raw)
     }
 
     /// Fluent: mark a set of dates as highlighted. LVGL stores the pointer
@@ -1963,25 +1842,12 @@ impl Calendar {
     pub fn highlighted_dates(self, dates: &'static [bindings::lv_calendar_date_t]) -> Self {
         unsafe {
             bindings::lv_calendar_set_highlighted_dates(
-                self.raw(),
+                self.live(),
                 dates.as_ptr().cast_mut(),
                 dates.len() as _,
             );
         }
         self
-    }
-}
-
-impl Widget for Calendar {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Calendar {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Calendar as *const Obj) }
     }
 }
 
@@ -1999,16 +1865,14 @@ impl core::ops::Deref for Calendar {
 /// widget destruction, after object and child deletion callbacks finish.
 /// The existing LVGL locking, widget-handle and native callback contracts apply.
 #[derive(Clone, Copy)]
-pub struct Canvas {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Canvas(Obj);
 
 impl Canvas {
     /// Create a new `Canvas` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
         // SAFETY: the parent follows the module's live-widget/lock contract.
-        let raw = unsafe { bindings::ove_lvgl_canvas_create(parent.raw().cast()) }.cast();
-        Self { raw }
+        let raw = unsafe { bindings::ove_lvgl_canvas_create(parent.live().cast()) }.cast();
+        Self(Obj::capture(raw))
     }
 
     /// **Legacy escape hatch** — prefer copied [`Canvas::set_buffer`] or
@@ -2030,9 +1894,10 @@ impl Canvas {
         h: i32,
         cf: bindings::lv_color_format_t,
     ) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         // SAFETY: the caller supplies the retained writable allocation.
         Error::from_code(unsafe {
-            bindings::ove_lvgl_canvas_raw(self.raw.cast(), buf, w, h, canvas_format(cf))
+            bindings::ove_lvgl_canvas_raw(obj.cast(), buf, w, h, canvas_format(cf))
         })?;
         Ok(self)
     }
@@ -2040,7 +1905,7 @@ impl Canvas {
     /// Fill the entire canvas with the given colour and opacity.
     pub fn fill_bg(self, color: Color, opa: u8) -> Self {
         // SAFETY: native owned storage remains live through this synchronous call.
-        unsafe { bindings::ove_lvgl_canvas_fill(self.raw.cast(), canvas_rgb(color), opa) };
+        unsafe { bindings::ove_lvgl_canvas_fill(self.live().cast(), canvas_rgb(color), opa) };
         self
     }
 
@@ -2048,7 +1913,7 @@ impl Canvas {
     /// For I1, the blue component selects palette index zero or one.
     pub fn set_pixel(self, x: i32, y: i32, color: Color) -> Self {
         // SAFETY: native checks coordinates and owns the mutable pixel storage.
-        unsafe { bindings::ove_lvgl_canvas_pixel(self.raw.cast(), x, y, canvas_rgb(color)) };
+        unsafe { bindings::ove_lvgl_canvas_pixel(self.live().cast(), x, y, canvas_rgb(color)) };
         self
     }
 
@@ -2056,7 +1921,7 @@ impl Canvas {
     /// (e.g. passing to `lv_canvas_init_layer` / draw descriptor calls
     /// from other crates).
     pub fn raw_obj(self) -> *mut bindings::lv_obj_t {
-        self.raw
+        self.raw()
     }
 
     /// Fluent: initialise a draw layer bound to this canvas. Pair with
@@ -2068,7 +1933,7 @@ impl Canvas {
     /// allocation unchanged throughout that interval. Native draw-task and
     /// callback lifetimes remain the caller's responsibility.
     pub unsafe fn init_layer(self, layer: *mut bindings::lv_layer_t) -> Self {
-        unsafe { bindings::lv_canvas_init_layer(self.raw(), layer) };
+        unsafe { bindings::lv_canvas_init_layer(self.live(), layer) };
         self
     }
 
@@ -2080,7 +1945,7 @@ impl Canvas {
     /// this unchanged canvas. Its queued native draw tasks and referenced
     /// resources must remain valid through completion.
     pub unsafe fn finish_layer(self, layer: *mut bindings::lv_layer_t) -> Self {
-        unsafe { bindings::ove_lvgl_canvas_finish(self.raw.cast(), layer.cast()) };
+        unsafe { bindings::ove_lvgl_canvas_finish(self.live().cast(), layer.cast()) };
         self
     }
 }
@@ -2095,40 +1960,26 @@ fn canvas_format(format: bindings::lv_color_format_t) -> u32 {
     u32::from(format)
 }
 
-impl Widget for Canvas {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Canvas {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Canvas as *const Obj) }
-    }
-}
-
 // =========================================================================
 //  Table — 2D data grid
 // =========================================================================
 
 /// LVGL table — 2D grid of cells with per-cell text.
 #[derive(Clone, Copy)]
-pub struct Table {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Table(Obj);
 
 impl Table {
     /// Create a new `Table` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_table_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_table_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set a cell's text (copied).
     pub fn cell_value(self, row: u32, col: u32, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_table_set_cell_value(self.raw, row, col, text_ptr);
+            bindings::lv_table_set_cell_value(obj, row, col, text_ptr);
         })?;
         Ok(self)
     }
@@ -2143,60 +1994,49 @@ impl Table {
         let watch = text::Watch::new(self)?;
         let buffer = text::TextBuffer::formatted(args)?;
         watch.check()?;
-        unsafe { bindings::lv_table_set_cell_value(self.raw, row, col, buffer.as_ptr()) };
+        unsafe {
+            bindings::lv_table_set_cell_value(self.checked_ptr()?, row, col, buffer.as_ptr());
+        }
         Ok(self)
     }
 
     /// Fluent: set the row count.
     pub fn row_count(self, n: u32) -> Self {
-        unsafe { bindings::lv_table_set_row_count(self.raw, n) };
+        unsafe { bindings::lv_table_set_row_count(self.live(), n) };
         self
     }
 
     /// Fluent: set the column count.
     pub fn column_count(self, n: u32) -> Self {
-        unsafe { bindings::lv_table_set_column_count(self.raw, n) };
+        unsafe { bindings::lv_table_set_column_count(self.live(), n) };
         self
     }
 
     /// Fluent: set the pixel width of a column.
     pub fn column_width(self, col: u32, w: i32) -> Self {
-        unsafe { bindings::lv_table_set_column_width(self.raw, col, w) };
+        unsafe { bindings::lv_table_set_column_width(self.live(), col, w) };
         self
     }
 
     /// Returns the total row count.
     pub fn get_row_count(self) -> u32 {
-        unsafe { bindings::lv_table_get_row_count(self.raw) }
+        unsafe { bindings::lv_table_get_row_count(self.live()) }
     }
 
     /// Returns the total column count.
     pub fn get_column_count(self) -> u32 {
-        unsafe { bindings::lv_table_get_column_count(self.raw) }
+        unsafe { bindings::lv_table_get_column_count(self.live()) }
     }
 
     /// Returns the pixel width of a specific column.
     pub fn get_column_width(self, col: u32) -> i32 {
-        unsafe { bindings::lv_table_get_column_width(self.raw, col) }
+        unsafe { bindings::lv_table_get_column_width(self.live(), col) }
     }
 
     /// Returns a cell's text as a raw C pointer owned by LVGL. The pointer
     /// is invalidated by any subsequent mutation of the table.
     pub fn get_cell_value(self, row: u32, col: u32) -> *const core::ffi::c_char {
-        unsafe { bindings::lv_table_get_cell_value(self.raw(), row, col) }
-    }
-}
-
-impl Widget for Table {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Table {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Table as *const Obj) }
+        unsafe { bindings::lv_table_get_cell_value(self.live(), row, col) }
     }
 }
 
@@ -2206,29 +2046,29 @@ impl core::ops::Deref for Table {
 
 /// LVGL tabview — tabbed container with swipeable pages.
 #[derive(Clone, Copy)]
-pub struct Tabview {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Tabview(Obj);
 
 impl Tabview {
     /// Create a new `Tabview` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_tabview_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_tabview_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Add a new tab and return its content container as an [`Obj`].
     pub fn add_tab(self, name: &str) -> Result<Obj> {
+        let obj = self.checked_ptr()?;
         with_text(name, |text_ptr| {
-            let raw = unsafe { bindings::lv_tabview_add_tab(self.raw, text_ptr) };
-            unsafe { Obj::from_raw(raw) }
-        })
+            let raw = unsafe { bindings::lv_tabview_add_tab(obj, text_ptr) };
+            Obj::try_capture(raw)
+        })?
     }
 
     /// Fluent: rename an existing tab by index.
     pub fn rename_tab(self, idx: u32, name: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(name, |text_ptr| unsafe {
-            bindings::lv_tabview_set_tab_text(self.raw, idx, text_ptr);
+            bindings::lv_tabview_set_tab_text(obj, idx, text_ptr);
         })?;
         Ok(self)
     }
@@ -2237,50 +2077,37 @@ impl Tabview {
     pub fn set_active(self, idx: u32, anim: bool) -> Self {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_tabview_set_active(self.raw, idx, anim as _);
+            bindings::lv_tabview_set_active(self.live(), idx, anim as _);
         }
         self
     }
 
     /// Fluent: set the tab bar position. Use an `LV_DIR_*` value.
     pub fn tab_bar_position(self, dir: bindings::lv_dir_t) -> Self {
-        unsafe { bindings::lv_tabview_set_tab_bar_position(self.raw, dir) };
+        unsafe { bindings::lv_tabview_set_tab_bar_position(self.live(), dir) };
         self
     }
 
     /// Fluent: set the tab bar size in pixels.
     pub fn tab_bar_size(self, size: i32) -> Self {
-        unsafe { bindings::lv_tabview_set_tab_bar_size(self.raw, size) };
+        unsafe { bindings::lv_tabview_set_tab_bar_size(self.live(), size) };
         self
     }
 
     /// Returns the total number of tabs.
     pub fn get_tab_count(self) -> u32 {
-        unsafe { bindings::lv_tabview_get_tab_count(self.raw) }
+        unsafe { bindings::lv_tabview_get_tab_count(self.live()) }
     }
 
     /// Returns the currently active tab index.
     pub fn get_tab_active(self) -> u32 {
-        unsafe { bindings::lv_tabview_get_tab_active(self.raw) }
+        unsafe { bindings::lv_tabview_get_tab_active(self.live()) }
     }
 
     /// Returns the content container that houses all tabs' content areas.
     pub fn get_content(self) -> Obj {
-        let raw = unsafe { bindings::lv_tabview_get_content(self.raw) };
-        unsafe { Obj::from_raw(raw) }
-    }
-}
-
-impl Widget for Tabview {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Tabview {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Tabview as *const Obj) }
+        let raw = unsafe { bindings::lv_tabview_get_content(self.live()) };
+        Obj::capture(raw)
     }
 }
 
@@ -2290,52 +2117,41 @@ impl core::ops::Deref for Tabview {
 
 /// LVGL list — scrollable list of text headings and icon+text buttons.
 #[derive(Clone, Copy)]
-pub struct List {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct List(Obj);
 
 impl List {
     /// Create a new `List` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_list_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_list_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Add a text heading row. Returns the label as an [`Obj`].
     pub fn add_text(self, text: &str) -> Result<Obj> {
+        let obj = self.checked_ptr()?;
         with_text(text, |text_ptr| {
-            let raw = unsafe { bindings::lv_list_add_text(self.raw, text_ptr) };
-            unsafe { Obj::from_raw(raw) }
-        })
+            let raw = unsafe { bindings::lv_list_add_text(obj, text_ptr) };
+            Obj::try_capture(raw)
+        })?
     }
 
     /// Add a button row with an optional icon. Returns the button as an [`Obj`].
     pub fn add_button(self, icon: Option<ImageSrc<'_>>, text: &str) -> Result<Obj> {
+        let obj = self.checked_ptr()?;
         with_text(text, |text_ptr| {
-            let apply = |icon_ptr| unsafe {
-                Obj::from_raw(bindings::lv_list_add_button(self.raw, icon_ptr, text_ptr))
+            let apply = |icon_ptr| unsafe { bindings::lv_list_add_button(obj, icon_ptr, text_ptr) };
+            let raw = match icon {
+                Some(icon) => icon.with_ptr(apply)?,
+                None => apply(core::ptr::null()),
             };
-            icon.map_or_else(|| Ok(apply(core::ptr::null())), |icon| icon.with_ptr(apply))
+            Obj::try_capture(raw)
         })?
     }
 
     /// Returns a list button's text as a raw C pointer owned by LVGL. The
     /// pointer is invalidated by any subsequent mutation of the list.
     pub fn get_button_text(self, btn: Obj) -> *const core::ffi::c_char {
-        unsafe { bindings::lv_list_get_button_text(self.raw(), btn.as_raw()) }
-    }
-}
-
-impl Widget for List {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for List {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const List as *const Obj) }
+        unsafe { bindings::lv_list_get_button_text(self.live(), btn.live()) }
     }
 }
 
@@ -2346,123 +2162,112 @@ impl core::ops::Deref for List {
 /// LVGL textarea — single- or multi-line text input with placeholder,
 /// password mode, max length, and accepted-character filter.
 #[derive(Clone, Copy)]
-pub struct Textarea {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Textarea(Obj);
 
 impl Textarea {
     /// Create a new `Textarea` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_textarea_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_textarea_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: replace the text (copied).
     pub fn text(self, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_textarea_set_text(self.raw, text_ptr);
+            bindings::lv_textarea_set_text(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: append text.
     pub fn add_text(self, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_textarea_add_text(self.raw, text_ptr);
+            bindings::lv_textarea_add_text(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: set placeholder shown while empty.
     pub fn placeholder(self, txt: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(txt, |text_ptr| unsafe {
-            bindings::lv_textarea_set_placeholder_text(self.raw, text_ptr);
+            bindings::lv_textarea_set_placeholder_text(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: toggle single-line mode.
     pub fn one_line(self, en: bool) -> Self {
-        unsafe { bindings::lv_textarea_set_one_line(self.raw, en) };
+        unsafe { bindings::lv_textarea_set_one_line(self.live(), en) };
         self
     }
 
     /// Fluent: enable password masking.
     pub fn password_mode(self, en: bool) -> Self {
-        unsafe { bindings::lv_textarea_set_password_mode(self.raw, en) };
+        unsafe { bindings::lv_textarea_set_password_mode(self.live(), en) };
         self
     }
 
     /// Fluent: set max character count (0 = unlimited).
     pub fn max_length(self, n: u32) -> Self {
-        unsafe { bindings::lv_textarea_set_max_length(self.raw, n) };
+        unsafe { bindings::lv_textarea_set_max_length(self.live(), n) };
         self
     }
 
     /// Fluent: restrict input to characters in `list` (null pointer = any).
     pub fn accepted_chars(self, list: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(list, |text_ptr| unsafe {
-            bindings::lv_textarea_set_accepted_chars(self.raw, text_ptr);
+            bindings::lv_textarea_set_accepted_chars(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: move cursor to character position.
     pub fn cursor_pos(self, pos: i32) -> Self {
-        unsafe { bindings::lv_textarea_set_cursor_pos(self.raw, pos) };
+        unsafe { bindings::lv_textarea_set_cursor_pos(self.live(), pos) };
         self
     }
 
     /// Fluent: enable moving cursor by clicking.
     pub fn cursor_click_pos(self, en: bool) -> Self {
-        unsafe { bindings::lv_textarea_set_cursor_click_pos(self.raw, en) };
+        unsafe { bindings::lv_textarea_set_cursor_click_pos(self.live(), en) };
         self
     }
 
     /// Returns the current text as a raw C pointer owned by LVGL. The
     /// pointer is invalidated by any subsequent mutation of the textarea.
     pub fn get_text_ptr(&self) -> *const core::ffi::c_char {
-        unsafe { bindings::lv_textarea_get_text(self.raw) }
+        unsafe { bindings::lv_textarea_get_text(self.live()) }
     }
 
     /// Returns the current cursor position.
     pub fn get_cursor_pos(self) -> u32 {
-        unsafe { bindings::lv_textarea_get_cursor_pos(self.raw) }
+        unsafe { bindings::lv_textarea_get_cursor_pos(self.live()) }
     }
 
     /// Returns `true` if password masking is enabled.
     pub fn is_password_mode(self) -> bool {
-        unsafe { bindings::lv_textarea_get_password_mode(self.raw) }
+        unsafe { bindings::lv_textarea_get_password_mode(self.live()) }
     }
 
     /// Returns `true` if the textarea is in single-line mode.
     pub fn is_one_line(self) -> bool {
-        unsafe { bindings::lv_textarea_get_one_line(self.raw) }
+        unsafe { bindings::lv_textarea_get_one_line(self.live()) }
     }
 
     /// Fluent: append a single Unicode codepoint.
     pub fn add_char(self, c: u32) -> Self {
-        unsafe { bindings::lv_textarea_add_char(self.raw, c) };
+        unsafe { bindings::lv_textarea_add_char(self.live(), c) };
         self
     }
 
     /// Fluent: delete the character before the cursor.
     pub fn delete_char(self) -> Self {
-        unsafe { bindings::lv_textarea_delete_char(self.raw) };
+        unsafe { bindings::lv_textarea_delete_char(self.live()) };
         self
-    }
-}
-
-impl Widget for Textarea {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Textarea {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Textarea as *const Obj) }
     }
 }
 
@@ -2472,59 +2277,59 @@ impl core::ops::Deref for Textarea {
 
 /// LVGL dropdown — click opens a popup list of options (newline-separated).
 #[derive(Clone, Copy)]
-pub struct Dropdown {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Dropdown(Obj);
 
 impl Dropdown {
     /// Create a new `Dropdown` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_dropdown_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_dropdown_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set options from a newline-separated string (LVGL copies it).
     pub fn options(self, opts: &str) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(opts, |text_ptr| unsafe {
-            bindings::lv_dropdown_set_options(self.raw, text_ptr);
+            bindings::lv_dropdown_set_options(obj, text_ptr);
         })?;
         Ok(self)
     }
 
     /// Fluent: insert a single option at `pos`.
     pub fn add_option(self, opt: &str, pos: u32) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(opt, |text_ptr| unsafe {
-            bindings::lv_dropdown_add_option(self.raw, text_ptr, pos);
+            bindings::lv_dropdown_add_option(obj, text_ptr, pos);
         })?;
         Ok(self)
     }
 
     /// Fluent: clear the entire option list.
     pub fn clear_options(self) -> Self {
-        unsafe { bindings::lv_dropdown_clear_options(self.raw) };
+        unsafe { bindings::lv_dropdown_clear_options(self.live()) };
         self
     }
 
     /// Fluent: set the selected index.
     pub fn selected(self, sel: u32) -> Self {
-        unsafe { bindings::lv_dropdown_set_selected(self.raw, sel) };
+        unsafe { bindings::lv_dropdown_set_selected(self.live(), sel) };
         self
     }
 
     /// Fluent: set popup direction.
     pub fn dir(self, d: bindings::lv_dir_t) -> Self {
-        unsafe { bindings::lv_dropdown_set_dir(self.raw, d) };
+        unsafe { bindings::lv_dropdown_set_dir(self.live(), d) };
         self
     }
 
     /// Returns the currently selected index.
     pub fn get_selected(self) -> u32 {
-        unsafe { bindings::lv_dropdown_get_selected(self.raw) }
+        unsafe { bindings::lv_dropdown_get_selected(self.live()) }
     }
 
     /// Returns the total option count.
     pub fn get_option_count(self) -> u32 {
-        unsafe { bindings::lv_dropdown_get_option_count(self.raw) }
+        unsafe { bindings::lv_dropdown_get_option_count(self.live()) }
     }
 
     /// Copy the selected text with a trailing NUL, truncating to fit.
@@ -2535,7 +2340,7 @@ impl Dropdown {
         }
         unsafe {
             bindings::lv_dropdown_get_selected_str(
-                self.raw,
+                self.live(),
                 buf.as_mut_ptr() as *mut _,
                 u32::try_from(buf.len()).unwrap_or(u32::MAX),
             );
@@ -2544,43 +2349,30 @@ impl Dropdown {
 
     /// Returns `true` if the popup list is currently expanded.
     pub fn is_open(self) -> bool {
-        unsafe { bindings::lv_dropdown_is_open(self.raw) }
+        unsafe { bindings::lv_dropdown_is_open(self.live()) }
     }
 
     /// Expands the popup list.
     pub fn open(self) {
-        unsafe { bindings::lv_dropdown_open(self.raw) };
+        unsafe { bindings::lv_dropdown_open(self.live()) };
     }
 
     /// Collapses the popup list.
     pub fn close(self) {
-        unsafe { bindings::lv_dropdown_close(self.raw) };
+        unsafe { bindings::lv_dropdown_close(self.live()) };
     }
 
     /// Fluent: set the icon/symbol shown on the dropdown button (e.g. an
     /// `LV_SYMBOL_*` string or an image source).
     pub fn symbol(self, symbol: *const core::ffi::c_void) -> Self {
-        unsafe { bindings::lv_dropdown_set_symbol(self.raw(), symbol) };
+        unsafe { bindings::lv_dropdown_set_symbol(self.live(), symbol) };
         self
     }
 
     /// Returns the newline-separated option list as a raw C pointer owned
     /// by LVGL. The pointer is invalidated by any subsequent mutation.
     pub fn get_options(self) -> *const core::ffi::c_char {
-        unsafe { bindings::lv_dropdown_get_options(self.raw()) }
-    }
-}
-
-impl Widget for Dropdown {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Dropdown {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Dropdown as *const Obj) }
+        unsafe { bindings::lv_dropdown_get_options(self.live()) }
     }
 }
 
@@ -2595,22 +2387,21 @@ pub const ROLLER_MODE_INFINITE: u32 = 1;
 
 /// LVGL roller — iOS-picker-style scrollable option wheel.
 #[derive(Clone, Copy)]
-pub struct Roller {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Roller(Obj);
 
 impl Roller {
     /// Create a new `Roller` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_roller_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_roller_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set options and scroll mode. Use [`ROLLER_MODE_NORMAL`] or
     /// [`ROLLER_MODE_INFINITE`].
     pub fn options(self, opts: &str, mode: u32) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         with_text(opts, |text_ptr| unsafe {
-            bindings::lv_roller_set_options(self.raw, text_ptr, mode as _);
+            bindings::lv_roller_set_options(obj, text_ptr, mode as _);
         })?;
         Ok(self)
     }
@@ -2619,25 +2410,25 @@ impl Roller {
     pub fn selected(self, sel: u32, anim: bool) -> Self {
         unsafe {
             #[allow(clippy::unnecessary_cast)]
-            bindings::lv_roller_set_selected(self.raw, sel, anim as _);
+            bindings::lv_roller_set_selected(self.live(), sel, anim as _);
         }
         self
     }
 
     /// Fluent: set how many rows are visible in the wheel.
     pub fn visible_row_count(self, rows: u32) -> Self {
-        unsafe { bindings::lv_roller_set_visible_row_count(self.raw, rows) };
+        unsafe { bindings::lv_roller_set_visible_row_count(self.live(), rows) };
         self
     }
 
     /// Returns the currently selected index.
     pub fn get_selected(self) -> u32 {
-        unsafe { bindings::lv_roller_get_selected(self.raw) }
+        unsafe { bindings::lv_roller_get_selected(self.live()) }
     }
 
     /// Returns the total option count.
     pub fn get_option_count(self) -> u32 {
-        unsafe { bindings::lv_roller_get_option_count(self.raw) }
+        unsafe { bindings::lv_roller_get_option_count(self.live()) }
     }
 
     /// Copy the selected text with a trailing NUL, truncating to fit.
@@ -2648,7 +2439,7 @@ impl Roller {
         }
         unsafe {
             bindings::lv_roller_get_selected_str(
-                self.raw,
+                self.live(),
                 buf.as_mut_ptr() as *mut _,
                 u32::try_from(buf.len()).unwrap_or(u32::MAX),
             );
@@ -2658,20 +2449,7 @@ impl Roller {
     /// Returns the newline-separated option list as a raw C pointer owned
     /// by LVGL. The pointer is invalidated by any subsequent mutation.
     pub fn get_options(self) -> *const core::ffi::c_char {
-        unsafe { bindings::lv_roller_get_options(self.raw()) }
-    }
-}
-
-impl Widget for Roller {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Roller {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Roller as *const Obj) }
+        unsafe { bindings::lv_roller_get_options(self.live()) }
     }
 }
 
@@ -2681,32 +2459,30 @@ impl core::ops::Deref for Roller {
 
 /// LVGL spinbox — numeric stepper with `+` / `−` buttons.
 #[derive(Clone, Copy)]
-pub struct Spinbox {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Spinbox(Obj);
 
 impl Spinbox {
     /// Create a new `Spinbox` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_spinbox_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_spinbox_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the current integer value.
     pub fn value(self, v: i32) -> Self {
-        unsafe { bindings::lv_spinbox_set_value(self.raw, v) };
+        unsafe { bindings::lv_spinbox_set_value(self.live(), v) };
         self
     }
 
     /// Fluent: set the min/max range.
     pub fn range(self, min: i32, max: i32) -> Self {
-        unsafe { bindings::lv_spinbox_set_range(self.raw, min, max) };
+        unsafe { bindings::lv_spinbox_set_range(self.live(), min, max) };
         self
     }
 
     /// Fluent: set the increment/decrement step size.
     pub fn step(self, s: u32) -> Self {
-        unsafe { bindings::lv_spinbox_set_step(self.raw, s) };
+        unsafe { bindings::lv_spinbox_set_step(self.live(), s) };
         self
     }
 
@@ -2716,55 +2492,42 @@ impl Spinbox {
     /// (1-based) decimal-point position from the right. `digit_format(5, 2)`
     /// renders `###.##`.
     pub fn digit_format(self, digit_count: u32, sep_pos: u32) -> Self {
-        unsafe { bindings::lv_spinbox_set_digit_format(self.raw, digit_count, sep_pos) };
+        unsafe { bindings::lv_spinbox_set_digit_format(self.live(), digit_count, sep_pos) };
         self
     }
 
     /// Fluent: enable wrap-around at range bounds.
     pub fn rollover(self, on: bool) -> Self {
-        unsafe { bindings::lv_spinbox_set_rollover(self.raw, on) };
+        unsafe { bindings::lv_spinbox_set_rollover(self.live(), on) };
         self
     }
 
     /// Fluent: set the edit cursor to a specific digit.
     pub fn cursor_pos(self, pos: u32) -> Self {
-        unsafe { bindings::lv_spinbox_set_cursor_pos(self.raw, pos) };
+        unsafe { bindings::lv_spinbox_set_cursor_pos(self.live(), pos) };
         self
     }
 
     /// Returns the current integer value.
     pub fn get_value(self) -> i32 {
-        unsafe { bindings::lv_spinbox_get_value(self.raw) }
+        unsafe { bindings::lv_spinbox_get_value(self.live()) }
     }
 
     /// Returns the current step size.
     pub fn get_step(self) -> i32 {
-        unsafe { bindings::lv_spinbox_get_step(self.raw) }
+        unsafe { bindings::lv_spinbox_get_step(self.live()) }
     }
 
     /// Fluent: increment by one step.
     pub fn increment(self) -> Self {
-        unsafe { bindings::lv_spinbox_increment(self.raw) };
+        unsafe { bindings::lv_spinbox_increment(self.live()) };
         self
     }
 
     /// Fluent: decrement by one step.
     pub fn decrement(self) -> Self {
-        unsafe { bindings::lv_spinbox_decrement(self.raw) };
+        unsafe { bindings::lv_spinbox_decrement(self.live()) };
         self
-    }
-}
-
-impl Widget for Spinbox {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Spinbox {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Spinbox as *const Obj) }
     }
 }
 
@@ -2784,53 +2547,43 @@ pub const KEYBOARD_MODE_NUMBER: u32 = 3;
 /// LVGL on-screen keyboard. Attach to a [`Textarea`] so key presses
 /// flow into it.
 #[derive(Clone, Copy)]
-pub struct Keyboard {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Keyboard(Obj);
 
 impl Keyboard {
     /// Create a new `Keyboard` widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_keyboard_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_keyboard_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: attach to a Textarea so typing inserts into it.
-    pub fn attach(self, ta: Textarea) -> Self {
-        unsafe { bindings::lv_keyboard_set_textarea(self.raw, ta.raw) };
+    ///
+    /// # Safety
+    /// Keep the textarea alive through the keyboard's last access, including
+    /// input processing and reattachment. Synchronous page cleanup is allowed
+    /// when no callback can use the keyboard during teardown.
+    pub unsafe fn attach(self, ta: Textarea) -> Self {
+        unsafe { bindings::lv_keyboard_set_textarea(self.live(), ta.live()) };
         self
     }
 
     /// Fluent: switch keyboard mode (use the `KEYBOARD_MODE_*` constants).
     pub fn mode(self, m: u32) -> Self {
-        unsafe { bindings::lv_keyboard_set_mode(self.raw, m as _) };
+        unsafe { bindings::lv_keyboard_set_mode(self.live(), m as _) };
         self
     }
 
     /// Fluent: enable/disable on-press letter popovers.
     pub fn popovers(self, en: bool) -> Self {
-        unsafe { bindings::lv_keyboard_set_popovers(self.raw, en) };
+        unsafe { bindings::lv_keyboard_set_popovers(self.live(), en) };
         self
     }
 
     /// Returns the Textarea this keyboard is attached to, wrapped as an
     /// [`Obj`] (null if none is attached).
     pub fn get_textarea(self) -> Obj {
-        let raw = unsafe { bindings::lv_keyboard_get_textarea(self.raw()) };
-        unsafe { Obj::from_raw(raw) }
-    }
-}
-
-impl Widget for Keyboard {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Keyboard {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Keyboard as *const Obj) }
+        let raw = unsafe { bindings::lv_keyboard_get_textarea(self.live()) };
+        Obj::capture(raw)
     }
 }
 
@@ -2843,35 +2596,36 @@ impl core::ops::Deref for Keyboard {
 /// Create via [`Screen::create`], swap it in with [`Screen::load`] or
 /// [`Screen::load_anim`] for animated transitions.
 #[derive(Clone, Copy)]
-pub struct Screen {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Screen(Obj);
 
 impl Screen {
     /// Create a new top-level screen (parent = null).
     pub fn create() -> Self {
         let raw = unsafe { bindings::lv_obj_create(core::ptr::null_mut()) };
-        Self { raw }
+        Self(Obj::capture(raw))
     }
 
     /// Returns the currently active screen.
     pub fn active() -> Self {
         let raw = unsafe { bindings::lv_screen_active() };
-        Self { raw }
+        Self(Obj::capture(raw))
     }
 
     /// Instantly load this screen as the active one.
-    pub fn load(self) {
-        unsafe { bindings::lv_screen_load(self.raw) };
+    ///
+    /// # Safety
+    /// Loading can finish a previous transition. Any auto-deleted screen
+    /// must satisfy [`Obj::del`] when the transition finishes.
+    pub unsafe fn load(self) {
+        unsafe { bindings::lv_screen_load(self.live()) };
     }
 
     /// Load this screen with an animated transition.
     ///
     /// # Safety
-    /// When `auto_del` is `true`, LVGL deletes the previously active
-    /// screen after the transition — any surviving Rust handle to the
-    /// old screen becomes a dangling pointer. Callers must ensure no
-    /// other references to the old screen are used afterwards.
+    /// As for [`Screen::load`]. Keep the screen alive during the transition.
+    /// With `auto_del`, the outgoing screen must be independently deletable
+    /// on completion. Its views will become invalid.
     pub unsafe fn load_anim(
         self,
         anim: bindings::lv_screen_load_anim_t,
@@ -2879,20 +2633,7 @@ impl Screen {
         delay_ms: u32,
         auto_del: bool,
     ) {
-        unsafe { bindings::lv_screen_load_anim(self.raw, anim, time_ms, delay_ms, auto_del) };
-    }
-}
-
-impl Widget for Screen {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Screen {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Screen as *const Obj) }
+        unsafe { bindings::lv_screen_load_anim(self.live(), anim, time_ms, delay_ms, auto_del) };
     }
 }
 
@@ -2906,15 +2647,13 @@ impl core::ops::Deref for Screen {
 /// symbol strings (`LV_SYMBOL_*`), or filesystem paths if a file system
 /// driver is registered.
 #[derive(Clone, Copy)]
-pub struct Image {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Image(Obj);
 
 impl Image {
     /// Create a new image widget as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_image_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_image_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// **Legacy escape hatch** — prefer [`Image::source`] which takes a typed
@@ -2928,39 +2667,26 @@ impl Image {
     /// the wrong shape and LVGL will misinterpret it.
     #[doc(hidden)]
     pub fn src(self, src: *const core::ffi::c_void) -> Self {
-        unsafe { bindings::lv_image_set_src(self.raw, src) };
+        unsafe { bindings::lv_image_set_src(self.live(), src) };
         self
     }
 
     /// Fluent: set the rotation angle in 0.1-degree units (0–3600).
     pub fn rotation(self, angle: i32) -> Self {
-        unsafe { bindings::lv_image_set_rotation(self.raw, angle) };
+        unsafe { bindings::lv_image_set_rotation(self.live(), angle) };
         self
     }
 
     /// Fluent: set the zoom factor (256 = 1.0x, 512 = 2.0x).
     pub fn scale(self, zoom: u32) -> Self {
-        unsafe { bindings::lv_image_set_scale(self.raw, zoom) };
+        unsafe { bindings::lv_image_set_scale(self.live(), zoom) };
         self
     }
 
     /// Fluent: set the rotation/scale pivot point.
     pub fn pivot(self, x: i32, y: i32) -> Self {
-        unsafe { bindings::lv_image_set_pivot(self.raw, x, y) };
+        unsafe { bindings::lv_image_set_pivot(self.live(), x, y) };
         self
-    }
-}
-
-impl Widget for Image {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Image {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Image as *const Obj) }
     }
 }
 
@@ -2972,8 +2698,8 @@ impl core::ops::Deref for Image {
 pub fn vbox(parent: impl Widget) -> Box {
     let b = Box::create(parent);
     unsafe {
-        bindings::lv_obj_set_flex_flow(b.raw, bindings::LV_FLEX_FLOW_COLUMN);
-        bindings::lv_obj_set_size(b.raw, SIZE_CONTENT, SIZE_CONTENT);
+        bindings::lv_obj_set_flex_flow(b.live(), bindings::LV_FLEX_FLOW_COLUMN);
+        bindings::lv_obj_set_size(b.live(), SIZE_CONTENT, SIZE_CONTENT);
     }
     b
 }
@@ -2982,8 +2708,8 @@ pub fn vbox(parent: impl Widget) -> Box {
 pub fn hbox(parent: impl Widget) -> Box {
     let b = Box::create(parent);
     unsafe {
-        bindings::lv_obj_set_flex_flow(b.raw, bindings::LV_FLEX_FLOW_ROW);
-        bindings::lv_obj_set_size(b.raw, SIZE_CONTENT, SIZE_CONTENT);
+        bindings::lv_obj_set_flex_flow(b.live(), bindings::LV_FLEX_FLOW_ROW);
+        bindings::lv_obj_set_size(b.live(), SIZE_CONTENT, SIZE_CONTENT);
     }
     b
 }
@@ -3024,7 +2750,7 @@ impl Group {
 
     /// Fluent: add a widget to the group's focusable list.
     pub fn add(&self, obj: impl Widget) -> &Self {
-        unsafe { bindings::lv_group_add_obj(self.raw, obj.raw()) };
+        unsafe { bindings::lv_group_add_obj(self.raw, obj.live()) };
         self
     }
 
@@ -3056,11 +2782,8 @@ impl Group {
     /// `None` if the group is empty.
     pub fn focused(&self) -> Option<Obj> {
         let raw = unsafe { bindings::lv_group_get_focused(self.raw) };
-        if raw.is_null() {
-            None
-        } else {
-            Some(unsafe { Obj::from_raw(raw) })
-        }
+        let obj = Obj::capture(raw);
+        obj.is_valid().then_some(obj)
     }
 
     /// Fluent: enable/disable encoder edit mode.
@@ -3081,12 +2804,12 @@ impl Group {
 
     /// Static helper: focus a widget regardless of its group.
     pub fn focus_obj(obj: impl Widget) {
-        unsafe { bindings::lv_group_focus_obj(obj.raw()) };
+        unsafe { bindings::lv_group_focus_obj(obj.live()) };
     }
 
     /// Static helper: remove a widget from whatever group it's in.
     pub fn remove_obj(obj: impl Widget) {
-        unsafe { bindings::lv_group_remove_obj(obj.raw()) };
+        unsafe { bindings::lv_group_remove_obj(obj.live()) };
     }
 }
 
@@ -3346,12 +3069,13 @@ mod selected_str_tests {
 
     #[test]
     fn empty_selected_string_buffers_do_not_reach_lvgl() {
-        let dropdown = Dropdown {
-            raw: core::ptr::null_mut(),
-        };
-        let roller = Roller {
-            raw: core::ptr::null_mut(),
-        };
+        #[unsafe(no_mangle)]
+        extern "C" fn ove_lvgl_object_token(_: *mut core::ffi::c_void, _: bool) -> usize {
+            1
+        }
+        let obj = super::Obj::capture(core::ptr::dangling_mut());
+        let dropdown = Dropdown(obj);
+        let roller = Roller(obj);
         dropdown.get_selected_str(&mut []);
         roller.get_selected_str(&mut []);
         assert_eq!(FFI_CALLS.load(Ordering::Relaxed), 0);
@@ -3384,16 +3108,18 @@ impl Label {
         Ok(self)
     }
 
-    /// Status of the most recent reactive text update, or `NotFound` if unbound.
+    /// Status of the most recent reactive text update. Returns `NotFound` for
+    /// a live, unbound label and `BadHandle` for an invalid view.
     pub fn text_status(self) -> Result<()> {
-        Error::from_code(unsafe { bindings::ove_lvgl_text_status(self.raw.cast()) })
+        let obj = self.checked_ptr()?;
+        Error::from_code(unsafe { bindings::ove_lvgl_text_status(obj.cast()) })
     }
 }
 
 impl Arc {
     /// Bind this arc's value to a reactive state.
     pub fn bind_value<T: Copy + Into<i32> + TryFrom<i32>>(self, state: Pin<&State<T>>) -> Self {
-        unsafe { bindings::lv_arc_bind_value(self.raw(), state.subject_ptr()) };
+        unsafe { bindings::lv_arc_bind_value(self.live(), state.subject_ptr()) };
         self
     }
 }
@@ -3401,7 +3127,7 @@ impl Arc {
 impl Slider {
     /// Bind this slider's value to a reactive state.
     pub fn bind_value<T: Copy + Into<i32> + TryFrom<i32>>(self, state: Pin<&State<T>>) -> Self {
-        unsafe { bindings::lv_slider_bind_value(self.raw(), state.subject_ptr()) };
+        unsafe { bindings::lv_slider_bind_value(self.live(), state.subject_ptr()) };
         self
     }
 }
@@ -3409,7 +3135,7 @@ impl Slider {
 impl Roller {
     /// Bind this roller's selected index to a reactive state.
     pub fn bind_value<T: Copy + Into<i32> + TryFrom<i32>>(self, state: Pin<&State<T>>) -> Self {
-        unsafe { bindings::lv_roller_bind_value(self.raw(), state.subject_ptr()) };
+        unsafe { bindings::lv_roller_bind_value(self.live(), state.subject_ptr()) };
         self
     }
 }
@@ -3417,7 +3143,7 @@ impl Roller {
 impl Dropdown {
     /// Bind this dropdown's selected index to a reactive state.
     pub fn bind_value<T: Copy + Into<i32> + TryFrom<i32>>(self, state: Pin<&State<T>>) -> Self {
-        unsafe { bindings::lv_dropdown_bind_value(self.raw(), state.subject_ptr()) };
+        unsafe { bindings::lv_dropdown_bind_value(self.live(), state.subject_ptr()) };
         self
     }
 }
@@ -3475,6 +3201,7 @@ pub const ANIM_REPEAT_INFINITE: u32 = 0xFFFF_FFFF;
 /// common cases where you just want to tween a single property.
 pub struct Animation {
     inner: bindings::lv_anim_t,
+    widget: Option<Obj>,
 }
 
 impl Animation {
@@ -3482,11 +3209,30 @@ impl Animation {
     pub fn new() -> Self {
         let mut a: bindings::lv_anim_t = unsafe { core::mem::zeroed() };
         unsafe { bindings::lv_anim_init(&mut a) };
-        Self { inner: a }
+        Self {
+            inner: a,
+            widget: None,
+        }
     }
 
-    /// Set the target variable (typically `obj.raw() as *mut c_void`).
-    pub fn target(mut self, var: *mut core::ffi::c_void) -> Self {
+    fn property(
+        obj: impl Widget,
+        path: bindings::lv_anim_path_cb_t,
+        exec: bindings::lv_anim_exec_xcb_t,
+    ) -> Self {
+        // SAFETY: private callers pair built-in paths and property setters
+        // with their matching widget. LVGL removes animations on deletion.
+        let mut animation = unsafe { Self::new().path(path).exec_cb(exec) };
+        animation.widget = Some(obj.object());
+        animation
+    }
+
+    /// Set a raw animation target. Prefer [`Animation::tick_fn`].
+    ///
+    /// # Safety
+    /// Keep the target valid through every callback. A checked tick target
+    /// takes precedence over this pointer.
+    pub unsafe fn target(mut self, var: *mut core::ffi::c_void) -> Self {
         unsafe { bindings::lv_anim_set_var(&mut self.inner, var) };
         self
     }
@@ -3510,7 +3256,11 @@ impl Animation {
     }
 
     /// Set the easing path callback. Use e.g. [`path_ease_out`].
-    pub fn path(mut self, cb: bindings::lv_anim_path_cb_t) -> Self {
+    ///
+    /// # Safety
+    /// The callback must support the final target and preserve LVGL's
+    /// animation fields, widget lifetime and callback context.
+    pub unsafe fn path(mut self, cb: bindings::lv_anim_path_cb_t) -> Self {
         unsafe { bindings::lv_anim_set_path_cb(&mut self.inner, cb) };
         self
     }
@@ -3540,25 +3290,41 @@ impl Animation {
     }
 
     /// Set the exec callback invoked every frame with `(var, value)`.
-    pub fn exec_cb(mut self, cb: bindings::lv_anim_exec_xcb_t) -> Self {
+    ///
+    /// # Safety
+    /// The callback must support the final target and preserve LVGL's
+    /// animation fields, widget lifetime and callback context.
+    pub unsafe fn exec_cb(mut self, cb: bindings::lv_anim_exec_xcb_t) -> Self {
         unsafe { bindings::lv_anim_set_exec_cb(&mut self.inner, cb) };
         self
     }
 
     /// Set the callback invoked when the animation completes (`lv_anim_set_completed_cb`).
-    pub fn completed_cb(mut self, cb: bindings::lv_anim_completed_cb_t) -> Self {
+    ///
+    /// # Safety
+    /// The callback must support the final target and preserve LVGL's
+    /// animation fields, widget lifetime and callback context.
+    pub unsafe fn completed_cb(mut self, cb: bindings::lv_anim_completed_cb_t) -> Self {
         unsafe { bindings::lv_anim_set_completed_cb(&mut self.inner, cb) };
         self
     }
 
     /// Start the animation. LVGL copies internal state, so the builder
-    /// can be dropped immediately after.
-    pub fn start(self) {
+    /// can be dropped immediately after. Skip a stale widget target.
+    pub fn start(mut self) {
+        if let Some(obj) = self.widget {
+            let Ok(ptr) = obj.checked_ptr() else { return };
+            unsafe { bindings::lv_anim_set_var(&mut self.inner, ptr.cast()) };
+        }
         unsafe { bindings::lv_anim_start(&self.inner) };
     }
 
-    /// Stop any animations matching `(var, exec_cb)`.
-    pub fn stop(var: *mut core::ffi::c_void, exec_cb: bindings::lv_anim_exec_xcb_t) -> bool {
+    /// Stop animations matching `(var, exec_cb)`. Prefer [`stop_animations`] for widgets.
+    ///
+    /// # Safety
+    /// Pass a live target or deliberately select all targets with null.
+    /// Ensure every matching animation can be cancelled at this point.
+    pub unsafe fn stop(var: *mut core::ffi::c_void, exec_cb: bindings::lv_anim_exec_xcb_t) -> bool {
         unsafe { bindings::lv_anim_delete(var, exec_cb) }
     }
 }
@@ -3604,57 +3370,67 @@ pub fn path_step() -> bindings::lv_anim_path_cb_t {
     Some(bindings::lv_anim_path_step)
 }
 
+// A validated widget is the animation variable. LVGL cancels its animations
+// in the object destructor, before address reuse. Skip callbacks once deletion
+// has begun, even while the animation is still registered.
+fn animation_target(var: *mut core::ffi::c_void) -> Option<Obj> {
+    let token = unsafe { bindings::ove_lvgl_object_token(var, false) };
+    (token != 0).then_some(Obj {
+        ptr: var.cast(),
+        token,
+    })
+}
+
 // Shims that adapt widget setters (`fn(*mut lv_obj_t, i32)`) to the
 // animation exec callback signature (`fn(*mut c_void, i32)`).
 unsafe extern "C" fn anim_set_x_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe { bindings::lv_obj_set_x(var as *mut bindings::lv_obj_t, v) };
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_obj_set_x(obj.ptr, v) };
+    }
 }
 
 unsafe extern "C" fn anim_set_y_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe { bindings::lv_obj_set_y(var as *mut bindings::lv_obj_t, v) };
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_obj_set_y(obj.ptr, v) };
+    }
 }
 
 unsafe extern "C" fn anim_set_width_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe { bindings::lv_obj_set_width(var as *mut bindings::lv_obj_t, v) };
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_obj_set_width(obj.ptr, v) };
+    }
 }
 
 unsafe extern "C" fn anim_set_opa_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe { bindings::lv_obj_set_style_opa(var as *mut bindings::lv_obj_t, v as u8, PART_MAIN) };
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_obj_set_style_opa(obj.ptr, v as u8, PART_MAIN) };
+    }
 }
 
 /// Animate an object's X position to `to` over `duration_ms` (ease-out).
 pub fn animate_x(obj: impl Widget, to: i32, duration_ms: u32) {
-    let from = unsafe { bindings::lv_obj_get_x(obj.raw()) };
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    let from = unsafe { bindings::lv_obj_get_x(obj.live()) };
+    Animation::property(obj, path_ease_out(), Some(anim_set_x_shim))
         .values(from, to)
         .duration(duration_ms)
-        .path(path_ease_out())
-        .exec_cb(Some(anim_set_x_shim))
         .start();
 }
 
 /// Animate an object's Y position to `to` over `duration_ms` (ease-out).
 pub fn animate_y(obj: impl Widget, to: i32, duration_ms: u32) {
-    let from = unsafe { bindings::lv_obj_get_y(obj.raw()) };
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    let from = unsafe { bindings::lv_obj_get_y(obj.live()) };
+    Animation::property(obj, path_ease_out(), Some(anim_set_y_shim))
         .values(from, to)
         .duration(duration_ms)
-        .path(path_ease_out())
-        .exec_cb(Some(anim_set_y_shim))
         .start();
 }
 
 /// Animate an object's width to `to` over `duration_ms` (ease-out).
 pub fn animate_width(obj: impl Widget, to: i32, duration_ms: u32) {
-    let from = unsafe { bindings::lv_obj_get_width(obj.raw()) };
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    let from = unsafe { bindings::lv_obj_get_width(obj.live()) };
+    Animation::property(obj, path_ease_out(), Some(anim_set_width_shim))
         .values(from, to)
         .duration(duration_ms)
-        .path(path_ease_out())
-        .exec_cb(Some(anim_set_width_shim))
         .start();
 }
 
@@ -3664,12 +3440,9 @@ pub fn animate_width(obj: impl Widget, to: i32, duration_ms: u32) {
 /// starting opacity explicitly because `lv_obj_get_style_opa` is a
 /// static inline that Rust bindgen doesn't expose.
 pub fn animate_opa(obj: impl Widget, from: u8, to: u8, duration_ms: u32) {
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    Animation::property(obj, path_ease_in_out(), Some(anim_set_opa_shim))
         .values(from as i32, to as i32)
         .duration(duration_ms)
-        .path(path_ease_in_out())
-        .exec_cb(Some(anim_set_opa_shim))
         .start();
 }
 
@@ -3791,69 +3564,12 @@ impl Drop for Style {
 // =========================================================================
 //  Send + Sync (same contract as C/C++: all access under LVGL lock)
 //
-// SAFETY: every widget below is a `#[repr(transparent)]` newtype around
-// `*mut bindings::lv_obj_t` (or a phantom alias such as `ObjectView`).
-// LVGL maintains its own internal object registry, and every method that
-// touches an `lv_obj_t` is required by the C library to run with
-// `ove_lvgl_lock()` held (use `LvglGuard` from this module).
-// Cross-thread ownership is therefore safe (Send): the receiving thread
-// can only do anything with the handle after re-acquiring the lock.
-// Shared aliasing is safe (Sync) for the same reason — concurrent
-// readers serialise through the LVGL mutex.  Failing to hold the lock
-// is a contract violation already documented at the LVGL API surface;
-// it would be UB at the C level too.
+// SAFETY: all widget access, including validation, requires serialization
+// through the LVGL lock or its owning task. Typed views embed Obj.
 // =========================================================================
 
 unsafe impl Send for Obj {}
 unsafe impl Sync for Obj {}
-unsafe impl Send for Label {}
-unsafe impl Sync for Label {}
-unsafe impl Send for Bar {}
-unsafe impl Sync for Bar {}
-unsafe impl Send for Box {}
-unsafe impl Sync for Box {}
-unsafe impl Send for Button {}
-unsafe impl Sync for Button {}
-unsafe impl Send for Slider {}
-unsafe impl Sync for Slider {}
-unsafe impl Send for Switch {}
-unsafe impl Sync for Switch {}
-unsafe impl Send for Checkbox {}
-unsafe impl Sync for Checkbox {}
-unsafe impl Send for Arc {}
-unsafe impl Sync for Arc {}
-unsafe impl Send for Image {}
-unsafe impl Sync for Image {}
-unsafe impl Send for Screen {}
-unsafe impl Sync for Screen {}
-unsafe impl Send for Msgbox {}
-unsafe impl Sync for Msgbox {}
-unsafe impl Send for Spinner {}
-unsafe impl Sync for Spinner {}
-unsafe impl Send for Led {}
-unsafe impl Sync for Led {}
-unsafe impl Send for Textarea {}
-unsafe impl Sync for Textarea {}
-unsafe impl Send for Dropdown {}
-unsafe impl Sync for Dropdown {}
-unsafe impl Send for Roller {}
-unsafe impl Sync for Roller {}
-unsafe impl Send for Spinbox {}
-unsafe impl Sync for Spinbox {}
-unsafe impl Send for Keyboard {}
-unsafe impl Sync for Keyboard {}
-unsafe impl Send for Chart {}
-unsafe impl Sync for Chart {}
-unsafe impl Send for Table {}
-unsafe impl Sync for Table {}
-unsafe impl Send for Tabview {}
-unsafe impl Sync for Tabview {}
-unsafe impl Send for List {}
-unsafe impl Sync for List {}
-unsafe impl Send for Canvas {}
-unsafe impl Sync for Canvas {}
-unsafe impl Send for Calendar {}
-unsafe impl Sync for Calendar {}
 
 // =========================================================================
 //  LvglGuard — RAII lock/unlock
@@ -3902,7 +3618,7 @@ pub fn lock() -> LvglGuard {
 /// Get the currently active screen.
 pub fn screen_active() -> Obj {
     let raw = unsafe { bindings::lv_screen_active() };
-    unsafe { Obj::from_raw(raw) }
+    Obj::capture(raw)
 }
 
 // =========================================================================
@@ -3936,7 +3652,7 @@ pub mod display {
 /// Top-most overlay layer of the default display (sits above all screens).
 pub fn layer_top() -> Obj {
     let raw = unsafe { bindings::lv_layer_top() };
-    unsafe { Obj::from_raw(raw) }
+    Obj::capture(raw)
 }
 
 // =========================================================================
@@ -3973,8 +3689,8 @@ impl Animation {
     /// (as [`Obj`]) and the interpolated value. Uses LVGL's custom exec
     /// callback so the `fn` pointer is smuggled through `user_data`.
     pub fn tick_fn<W: Widget>(mut self, obj: W, on_tick: fn(Obj, i32)) -> Self {
+        self.widget = Some(obj.object());
         unsafe {
-            bindings::lv_anim_set_var(&mut self.inner, obj.raw() as *mut _);
             bindings::lv_anim_set_user_data(&mut self.inner, on_tick as *mut _);
             bindings::lv_anim_set_custom_exec_cb(
                 &mut self.inner,
@@ -3995,66 +3711,53 @@ unsafe extern "C" fn anim_custom_tick_trampoline(a: *mut bindings::lv_anim_t, v:
         // custom-tick animation setup. Function pointers round-trip through
         // `*mut c_void` on supported targets.
         let cb: fn(Obj, i32) = core::mem::transmute(ud);
-        let var = (*a).var;
-        cb(
-            Obj {
-                raw: var as *mut bindings::lv_obj_t,
-            },
-            v,
-        );
+        if let Some(obj) = animation_target((*a).var) {
+            cb(obj, v);
+        }
     }
 }
 
 // Internal trampolines for additional convenience animators.
 unsafe extern "C" fn anim_translate_y_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe {
-        bindings::lv_obj_set_style_translate_y(var as *mut bindings::lv_obj_t, v, PART_MAIN);
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_obj_set_style_translate_y(obj.ptr, v, PART_MAIN) };
     }
 }
 
 unsafe extern "C" fn anim_scroll_y_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe {
-        bindings::lv_obj_scroll_to_y(var as *mut bindings::lv_obj_t, v, false);
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_obj_scroll_to_y(obj.ptr, v, false) };
     }
 }
 
 unsafe extern "C" fn anim_arc_value_shim(var: *mut core::ffi::c_void, v: i32) {
-    unsafe {
-        bindings::lv_arc_set_value(var as *mut bindings::lv_obj_t, v);
+    if let Some(obj) = animation_target(var) {
+        unsafe { bindings::lv_arc_set_value(obj.ptr, v) };
     }
 }
 
 /// Animate the `translate_y` style property from `from` to `to` over
 /// `duration_ms` (ease-in-out).
 pub fn animate_translate_y(obj: impl Widget, from: i32, to: i32, duration_ms: u32) {
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    Animation::property(obj, path_ease_in_out(), Some(anim_translate_y_shim))
         .values(from, to)
         .duration(duration_ms)
-        .path(path_ease_in_out())
-        .exec_cb(Some(anim_translate_y_shim))
         .start();
 }
 
 /// Animate the vertical scroll position to `to` (no easing — direct scroll).
 pub fn animate_scroll_y(obj: impl Widget, from: i32, to: i32, duration_ms: u32) {
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    Animation::property(obj, path_linear(), Some(anim_scroll_y_shim))
         .values(from, to)
         .duration(duration_ms)
-        .path(path_linear())
-        .exec_cb(Some(anim_scroll_y_shim))
         .start();
 }
 
 /// Animate an [`Arc`] widget's value from `from` to `to` over `duration_ms`.
 pub fn animate_arc_value(arc: Arc, from: i32, to: i32, duration_ms: u32) {
-    Animation::new()
-        .target(arc.raw() as *mut _)
+    Animation::property(arc, path_ease_in_out(), Some(anim_arc_value_shim))
         .values(from, to)
         .duration(duration_ms)
-        .path(path_ease_in_out())
-        .exec_cb(Some(anim_arc_value_shim))
         .start();
 }
 
@@ -4067,13 +3770,10 @@ pub fn animate_translate_y_playback(
     forward_ms: u32,
     playback_ms: u32,
 ) {
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    Animation::property(obj, path_ease_in_out(), Some(anim_translate_y_shim))
         .values(from, to)
         .duration(forward_ms)
         .playback_duration(playback_ms)
-        .path(path_ease_in_out())
-        .exec_cb(Some(anim_translate_y_shim))
         .repeat_count(ANIM_REPEAT_INFINITE)
         .start();
 }
@@ -4086,26 +3786,20 @@ pub fn animate_scroll_y_playback(
     forward_ms: u32,
     playback_ms: u32,
 ) {
-    Animation::new()
-        .target(obj.raw() as *mut _)
+    Animation::property(obj, path_linear(), Some(anim_scroll_y_shim))
         .values(from, to)
         .duration(forward_ms)
         .playback_duration(playback_ms)
-        .path(path_linear())
-        .exec_cb(Some(anim_scroll_y_shim))
         .repeat_count(ANIM_REPEAT_INFINITE)
         .start();
 }
 
 /// Animate an [`Arc`] value forward then back, looping forever.
 pub fn animate_arc_value_playback(arc: Arc, from: i32, to: i32, forward_ms: u32, playback_ms: u32) {
-    Animation::new()
-        .target(arc.raw() as *mut _)
+    Animation::property(arc, path_ease_in_out(), Some(anim_arc_value_shim))
         .values(from, to)
         .duration(forward_ms)
         .playback_duration(playback_ms)
-        .path(path_ease_in_out())
-        .exec_cb(Some(anim_arc_value_shim))
         .repeat_count(ANIM_REPEAT_INFINITE)
         .start();
 }
@@ -4115,7 +3809,7 @@ pub fn animate_arc_value_playback(arc: Arc, from: i32, to: i32, forward_ms: u32,
 /// LVGL's `lv_anim_delete(var, NULL)` matches all callbacks for the given variable.
 pub fn stop_animations(obj: impl Widget) {
     unsafe {
-        bindings::lv_anim_delete(obj.raw() as *mut _, None);
+        bindings::lv_anim_delete(obj.live() as *mut _, None);
     }
 }
 
@@ -4176,13 +3870,14 @@ impl Image {
     /// Safe replacement for the legacy [`Image::src`] — accepts a typed
     /// [`ImageSrc`]. Borrowed strings are copied by LVGL.
     pub fn source(self, src: ImageSrc<'_>) -> Result<Self> {
-        src.with_ptr(|ptr| unsafe { bindings::lv_image_set_src(self.raw, ptr) })?;
+        let obj = self.checked_ptr()?;
+        src.with_ptr(|ptr| unsafe { bindings::lv_image_set_src(obj, ptr) })?;
         Ok(self)
     }
 
     /// Set the inner alignment of the image content (`LV_IMAGE_ALIGN_*`).
     pub fn inner_align(self, align: u32) -> Self {
-        unsafe { bindings::lv_image_set_inner_align(self.raw, align as _) };
+        unsafe { bindings::lv_image_set_inner_align(self.live(), align as _) };
         self
     }
 }
@@ -4284,11 +3979,12 @@ impl<'a> CanvasBuffer<'a> {
 impl Canvas {
     /// Copy a packed initializer into native-owned, aligned pixel storage.
     pub fn set_buffer(self, buf: CanvasBuffer<'_>) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         // SAFETY: all bytes are initialized and remain borrowed through the
         // synchronous native copy. No pointer to them is retained.
         Error::from_code(unsafe {
             bindings::ove_lvgl_canvas_copy(
-                self.raw.cast(),
+                obj.cast(),
                 buf.bytes.as_ptr(),
                 buf.bytes.len(),
                 buf.w,
@@ -4304,10 +4000,11 @@ impl Canvas {
     /// Allocation failure leaves existing pixels intact. This does not change
     /// upstream widget-creation allocation/assertion behavior.
     pub fn allocate_buffer(self, w: i32, h: i32, cf: ColorFormat) -> Result<Self> {
+        let obj = self.checked_ptr()?;
         // SAFETY: null plus zero requests initialized blank native ownership.
         Error::from_code(unsafe {
             bindings::ove_lvgl_canvas_copy(
-                self.raw.cast(),
+                obj.cast(),
                 core::ptr::null(),
                 0,
                 w,
@@ -4333,69 +4030,70 @@ pub const SCALE_MODE_ROUND_OUTER: u32 = 0x10;
 
 /// LVGL scale widget — linear or radial scale with ticks and labels.
 #[derive(Clone, Copy)]
-pub struct Scale {
-    raw: *mut bindings::lv_obj_t,
-}
+pub struct Scale(Obj);
 
 /// Handle to an `lv_scale_section_t *`.
 #[derive(Clone, Copy)]
 pub struct ScaleSection {
+    owner: Scale,
     raw: *mut bindings::lv_scale_section_t,
 }
 
 impl Scale {
     /// Create a new scale as a child of `parent`.
     pub fn create(parent: impl Widget) -> Self {
-        let raw = unsafe { bindings::lv_scale_create(parent.raw()) };
-        Self { raw }
+        let raw = unsafe { bindings::lv_scale_create(parent.live()) };
+        Self(Obj::capture(raw))
     }
 
     /// Fluent: set the layout mode (use `SCALE_MODE_*`).
     pub fn mode(self, mode: u32) -> Self {
-        unsafe { bindings::lv_scale_set_mode(self.raw, mode as _) };
+        unsafe { bindings::lv_scale_set_mode(self.live(), mode as _) };
         self
     }
 
     /// Fluent: set the value range.
     pub fn range(self, min: i32, max: i32) -> Self {
-        unsafe { bindings::lv_scale_set_range(self.raw, min, max) };
+        unsafe { bindings::lv_scale_set_range(self.live(), min, max) };
         self
     }
 
     /// Fluent: total number of tick marks.
     pub fn total_tick_count(self, count: u32) -> Self {
-        unsafe { bindings::lv_scale_set_total_tick_count(self.raw, count) };
+        unsafe { bindings::lv_scale_set_total_tick_count(self.live(), count) };
         self
     }
 
     /// Fluent: every Nth tick is a major tick.
     pub fn major_tick_every(self, nth: u32) -> Self {
-        unsafe { bindings::lv_scale_set_major_tick_every(self.raw, nth) };
+        unsafe { bindings::lv_scale_set_major_tick_every(self.live(), nth) };
         self
     }
 
     /// Fluent: angle range for round scales.
     pub fn angle_range(self, angle: u32) -> Self {
-        unsafe { bindings::lv_scale_set_angle_range(self.raw, angle) };
+        unsafe { bindings::lv_scale_set_angle_range(self.live(), angle) };
         self
     }
 
     /// Fluent: rotation offset for round scales.
     pub fn rotation(self, rot: i32) -> Self {
-        unsafe { bindings::lv_scale_set_rotation(self.raw, rot as _) };
+        unsafe { bindings::lv_scale_set_rotation(self.live(), rot as _) };
         self
     }
 
     /// Add a coloured/styled section to the scale.
     pub fn add_section(self) -> ScaleSection {
-        let raw = unsafe { bindings::lv_scale_add_section(self.raw) };
-        ScaleSection { raw }
+        let raw = unsafe { bindings::lv_scale_add_section(self.live()) };
+        assert!(!raw.is_null());
+        ScaleSection { raw, owner: self }
     }
 }
 
 impl ScaleSection {
     /// Set the section value range.
     pub fn range(self, min: i32, max: i32) -> Self {
+        self.owner.live();
         unsafe { bindings::lv_scale_section_set_range(self.raw, min, max) };
         self
     }
@@ -4405,28 +4103,11 @@ impl ScaleSection {
     /// Takes `&Style` — the style must outlive the scale (typical use:
     /// store in a `InitCell<Style>` or `&'static`).
     pub fn style(self, part: u32, style: &Style) -> Self {
+        self.owner.live();
         unsafe { bindings::lv_scale_section_set_style(self.raw, part, style.ptr()) };
         self
     }
 }
-
-impl Widget for Scale {
-    fn raw(self) -> *mut bindings::lv_obj_t {
-        self.raw
-    }
-}
-
-impl core::ops::Deref for Scale {
-    type Target = Obj;
-    fn deref(&self) -> &Obj {
-        unsafe { &*(self as *const Scale as *const Obj) }
-    }
-}
-
-// SAFETY: `Scale` wraps an `lv_scale_t` widget; same LVGL-lock contract
-// as the widget block above.
-unsafe impl Send for Scale {}
-unsafe impl Sync for Scale {}
 
 // =========================================================================
 //  LvTimer extension — safe `fn`-callback constructor
@@ -4466,7 +4147,7 @@ impl<T: Copy + Into<i32> + TryFrom<i32>> State<T> {
             bindings::lv_subject_add_observer_obj(
                 self.subject_ptr(),
                 None,
-                obj.raw(),
+                obj.live(),
                 core::ptr::null_mut(),
             );
         }

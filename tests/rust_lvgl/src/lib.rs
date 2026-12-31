@@ -279,7 +279,7 @@ fn reentrant_formatting() -> Result<()> {
         }
     })?;
     state.set(1);
-    assert_eq!(bound.text_status(), Err(Error::NotFound));
+    assert_eq!(bound.text_status(), Err(Error::BadHandle));
     let label = Label::create(root);
     SUBJECT.store(
         (state.get_ref() as *const State<i32>).cast_mut(),
@@ -407,8 +407,10 @@ fn observer_replacement_and_delete_events() -> Result<()> {
     static LIVE: TextStorage<32> = TextStorage::new();
     label.text_buffered(&LIVE, format_args!("live"))?;
     static DELETING: TextStorage<32> = TextStorage::new();
-    label.on_fn(ove::ffi::LV_EVENT_DELETE, |event| {
-        let label = unsafe { Label::from_raw(event.target().raw()) };
+    static DELETING_LABEL: Mutex<Option<Label>> = Mutex::new(None);
+    *DELETING_LABEL.lock().unwrap() = Some(label);
+    label.on_fn(ove::ffi::LV_EVENT_DELETE, |_| {
+        let label = DELETING_LABEL.lock().unwrap().take().unwrap();
         assert!(
             label
                 .text_buffered(&DELETING, format_args!("late"))
@@ -426,4 +428,5 @@ fn observer_replacement_and_delete_events() -> Result<()> {
 }
 
 mod canvas;
+mod object;
 mod timer;

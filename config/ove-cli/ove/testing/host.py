@@ -642,7 +642,7 @@ def _test_rust_lvgl(ove_dir, output_dir, sanitize=False):
             command += ["--", "--test-threads=1"]
             # Legacy text exhaustion checks intentionally depend on the fixed pool.
             if clib:
-                command += ["canvas::", "timer::"]
+                command += ["canvas::", "object::", "timer::"]
             rc = _run_owned_test_process(command, env=env, timeout=300)
             result.passed += int(rc == 0)
             result.failed += int(rc != 0)

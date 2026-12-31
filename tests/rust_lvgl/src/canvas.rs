@@ -71,7 +71,7 @@ fn bytes(canvas: Canvas) -> Vec<u8> {
 fn closed(canvas: Canvas) {
     let ids = layout(canvas);
     unsafe { canvas_test_watch_delete(canvas.raw().cast()) };
-    canvas.del();
+    unsafe { canvas.del() };
     assert_eq!(unsafe { canvas_test_detached() }, 1);
     assert_eq!(unsafe { canvas_test_live(ids[6]) }, 0);
     assert_eq!(unsafe { canvas_test_live(ids[7]) }, 0);
@@ -84,7 +84,7 @@ struct PendingCanvas(Option<Canvas>);
 impl Drop for PendingCanvas {
     fn drop(&mut self) {
         if let Some(canvas) = self.0.take() {
-            canvas.del();
+            unsafe { canvas.del() };
         }
     }
 }
@@ -95,7 +95,7 @@ fn seeded_formats_and_owned_source() -> Result<()> {
     let root = screen();
     let _lock = lvgl::lock();
     let case = Case::new();
-    assert_eq!(size_of::<Canvas>(), size_of::<usize>());
+    assert_eq!(size_of::<Canvas>(), 2 * size_of::<usize>());
     for (format, bits) in [
         (ColorFormat::I1, 1usize),
         (ColorFormat::A8, 8),
@@ -238,7 +238,7 @@ fn bounds_and_input_length() {
             Err(Error::InvalidParam)
         ));
     }
-    canvas.del();
+    unsafe { canvas.del() };
     case.finish();
 }
 
@@ -397,8 +397,9 @@ fn missing_allocator_preserves_canvas() -> Result<()> {
 use ove::lvgl::{EventCtx, EventTarget};
 use std::sync::{
     Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
+static DELETING: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CALLBACK_CANVAS: Mutex<Option<Canvas>> = Mutex::new(None);
 static CALLBACK_GOOD: AtomicUsize = AtomicUsize::new(0);
 static CALLBACK_BAD: AtomicUsize = AtomicUsize::new(0);
@@ -409,13 +410,17 @@ fn during_delete(_: EventCtx<'_>) {
         return;
     };
     let mut data = [0; 10];
-    if unsafe { canvas_test_layout(canvas.raw().cast(), data.as_mut_ptr()) } != 1 {
+    // The Rust view is invalid, but the native pixels must still be
+    // accessible throughout this synchronous delete and its child callbacks.
+    let raw = DELETING.load(Ordering::Relaxed);
+    if canvas.is_valid() || unsafe { canvas_test_layout(raw, data.as_mut_ptr()) } != 1 {
         CALLBACK_BAD.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    canvas
-        .fill_bg(Color::hex(0x102030), 255)
-        .set_pixel(1, 1, Color::white());
+    unsafe {
+        ove::ffi::ove_lvgl_canvas_fill(raw, 0x102030, 255);
+        ove::ffi::ove_lvgl_canvas_pixel(raw, 1, 1, 0xffffff);
+    }
     if !matches!(
         canvas.allocate_buffer(2, 2, ColorFormat::XRGB8888),
         Err(Error::BadHandle)
@@ -439,8 +444,10 @@ fn delete_callbacks_keep_pixels_through_child_deletion() -> Result<()> {
         .allocate_buffer(4, 4, ColorFormat::XRGB8888)?;
     canvas.on_fn(ove::ffi::LV_EVENT_DELETE, during_delete);
     lvgl::Box::create(canvas).on_fn(ove::ffi::LV_EVENT_DELETE, during_delete);
+    DELETING.store(canvas.raw().cast(), Ordering::Relaxed);
     *CALLBACK_CANVAS.lock().unwrap() = Some(canvas);
     closed(canvas);
+    DELETING.store(core::ptr::null_mut(), Ordering::Relaxed);
     *CALLBACK_CANVAS.lock().unwrap() = None;
     assert_eq!(CALLBACK_GOOD.load(Ordering::Relaxed), 3);
     assert_eq!(CALLBACK_BAD.load(Ordering::Relaxed), 0);
@@ -460,18 +467,18 @@ fn native_parent_clean_display_and_async_deletion() -> Result<()> {
         let ids = layout(canvas);
         unsafe { canvas_test_watch_delete(canvas.raw().cast()) };
         match mode {
-            0 => parent.clean(),
+            0 => unsafe { parent.clean() },
             1 => {
                 unsafe { canvas_test_async_delete(canvas.raw().cast()) };
             }
-            2 => parent.del(),
-            _ => root.clean(),
+            2 => unsafe { parent.del() },
+            _ => unsafe { root.clean() },
         }
         assert_eq!(unsafe { canvas_test_detached() }, 1);
         assert_eq!(unsafe { canvas_test_live(ids[6]) }, 0);
         assert_eq!(unsafe { canvas_test_live(ids[7]) }, 0);
         if mode < 2 {
-            parent.del();
+            unsafe { parent.del() };
         }
     }
     let canvas = Canvas::create(root).allocate_buffer(4, 4, ColorFormat::XRGB8888)?;

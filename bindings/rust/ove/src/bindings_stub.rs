@@ -2789,6 +2789,10 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn ove_lvgl_canvas_finish(obj: *mut core::ffi::c_void, layer: *mut core::ffi::c_void);
 }
+unsafe extern "C" {
+    #[doc = " Under the LVGL lock, read (or attach) a lifetime token. Zero means unavailable."]
+    pub fn ove_lvgl_object_token(obj: *mut core::ffi::c_void, attach: bool) -> usize;
+}
 #[doc = " @brief Keypad read callback — the user implements this to deliver\n        key events to LVGL via ove_lvgl_register_keypad().\n\n @param[out] key      Filled with the current LV_KEY_* code if a key\n                      is pressed.\n @param[out] pressed  Filled with @c true if currently pressed,\n                      @c false if released.\n @return @c true if the callback wrote `key` and `pressed` (LVGL\n         should use them), @c false to indicate no new input."]
 pub type ove_lvgl_keypad_read_fn_t =
     Option<unsafe extern "C" fn(key: *mut u32, pressed: *mut bool) -> bool>;

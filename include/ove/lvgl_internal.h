@@ -41,6 +41,9 @@ extern "C" {
 
 #ifdef CONFIG_OVE_LVGL
 
+/** Under the LVGL lock, read (or attach) a lifetime token. Zero means unavailable. */
+uintptr_t ove_lvgl_object_token(void *obj, bool attach);
+
 /**
  * @brief Keypad read callback — the user implements this to deliver
  *        key events to LVGL via ove_lvgl_register_keypad().
@@ -156,6 +159,13 @@ void ove_lvgl_tick(uint32_t ms);
 void ove_lvgl_handler(void);
 
 #else /* !CONFIG_OVE_LVGL */
+
+static inline uintptr_t ove_lvgl_object_token(void *obj, bool attach)
+{
+	(void)obj;
+	(void)attach;
+	return 0;
+}
 
 typedef bool (*ove_lvgl_keypad_read_fn_t)(uint32_t *key, bool *pressed);
 typedef bool (*ove_lvgl_encoder_read_fn_t)(int16_t *diff, bool *pressed);

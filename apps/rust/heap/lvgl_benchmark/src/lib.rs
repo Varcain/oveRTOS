@@ -881,7 +881,12 @@ fn widgets_demo_cb() {
 
 fn load_scene(idx: usize) {
     let scr = lvgl::screen_active();
-    scr.clean();
+    // SAFETY: Only scene widgets live here. The scene timer and overlay
+    // are separate and LVGL cancels the scene's animations on deletion.
+    #[allow(unsafe_code)]
+    unsafe {
+        scr.clean();
+    }
 
     scr.bg_color(Color::palette_lighten(Palette::Grey, 4))
         .text_color(Color::black())
@@ -951,7 +956,12 @@ fn perf_tick(m: PerfMetrics) {
 fn summary_create() {
     let Ok(stats) = STATS.try_get() else { return };
     let scr = lvgl::screen_active();
-    scr.clean();
+    // SAFETY: Only scene widgets live here. The scene timer and overlay
+    // are separate and LVGL cancels the scene's animations on deletion.
+    #[allow(unsafe_code)]
+    unsafe {
+        scr.clean();
+    }
     scr.pad_left(0).pad_right(0);
 
     let table = Table::create(scr);

@@ -76,7 +76,7 @@ static void watch_deleted(lv_event_t *event)
 
 static int usable(lv_obj_t *obj)
 {
-	return obj && lv_obj_is_valid(obj) && !obj->is_deleting;
+	return obj && lv_is_initialized() && lv_obj_is_valid(obj) && !obj->is_deleting;
 }
 
 ove_lvgl_text_watch_t *ove_lvgl_text_watch(void *obj, void *data, ove_lvgl_text_release_fn release)
@@ -114,6 +114,30 @@ void ove_lvgl_text_watch_end(ove_lvgl_text_watch_t *watch)
 static int live_event(lv_event_dsc_t *event)
 {
 	return !(event->filter & LV_EVENT_MARKED_DELETING);
+}
+
+/* The descriptor owns the token and disappears with the object. Leave
+ * application user data untouched, including across nested callbacks. */
+static void object_marker(lv_event_t *event)
+{
+	(void)event;
+}
+
+uintptr_t ove_lvgl_object_token(void *ptr, bool attach)
+{
+	static uintptr_t last;
+	lv_obj_t *obj = ptr;
+	if (!usable(obj))
+		return 0;
+	for (uint32_t i = 0; i < lv_obj_get_event_count(obj); i++) {
+		lv_event_dsc_t *event = lv_obj_get_event_dsc(obj, i);
+		if (live_event(event) && lv_event_dsc_get_cb(event) == object_marker)
+			return (uintptr_t)lv_event_dsc_get_user_data(event);
+	}
+	if (!attach || last == UINTPTR_MAX)
+		return 0;
+	uintptr_t token = ++last;
+	return lv_obj_add_event_cb(obj, object_marker, LV_EVENT_DELETE, (void *)token) ? token : 0;
 }
 
 static lv_observer_t *find_binding(lv_obj_t *obj)

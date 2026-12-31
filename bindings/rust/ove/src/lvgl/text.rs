@@ -117,8 +117,8 @@ pub(super) struct Watch(*mut bindings::ove_lvgl_text_watch_t);
 impl Watch {
     pub(super) fn new(label: impl Widget) -> Result<Self> {
         // SAFETY: synchronous lifetime watch, no user data to release.
-        let raw =
-            unsafe { bindings::ove_lvgl_text_watch(label.raw().cast(), ptr::null_mut(), None) };
+        let obj = label.object().checked_ptr()?;
+        let raw = unsafe { bindings::ove_lvgl_text_watch(obj.cast(), ptr::null_mut(), None) };
         if raw.is_null() {
             Err(Error::NoMemory)
         } else {
@@ -203,12 +203,13 @@ impl<const N: usize> TextStorage<N> {
         self.format(index, args)?;
         watch.check()?;
         self.generation.store(generation, Ordering::Release);
-        self.owner.store(label.raw(), Ordering::Release);
+        let obj = label.checked_ptr()?;
+        self.owner.store(obj, Ordering::Release);
         // SAFETY: static storage remains alive until deletion/replacement, when
         // release invalidates the token. busy protects the staging buffer.
         let result = unsafe {
             bindings::ove_lvgl_text_static(
-                label.raw().cast(),
+                obj.cast(),
                 self.buffers[index].get().cast(),
                 (self as *const Self).cast_mut().cast(),
                 Some(release::<N>),
@@ -300,7 +301,7 @@ impl<const N: usize> BufferedLabel<N> {
     }
 
     fn check(&self) -> Result<()> {
-        if self.storage.owner.load(Ordering::Acquire) != self.label.raw()
+        if self.storage.owner.load(Ordering::Acquire) != self.label.checked_ptr()?
             || self.storage.generation.load(Ordering::Acquire) != self.generation
         {
             Err(Error::BadHandle)
@@ -320,7 +321,7 @@ impl<const N: usize> BufferedLabel<N> {
         // busy protects it until LVGL has consumed the new static pointer.
         unsafe {
             bindings::lv_label_set_text_static(
-                self.label.raw(),
+                self.label.checked_ptr()?,
                 self.storage.buffers[index].get().cast(),
             );
         };
@@ -371,6 +372,7 @@ pub(super) fn bind(
     subject: *mut bindings::lv_subject_t,
     formatter: TextFormatter,
 ) -> Result<()> {
+    let obj = label.checked_ptr()?;
     // SAFETY: LVGL owns and frees this plain context after registration. It has
     // no Rust drop fields; failure paths also release the allocation in C.
     unsafe {
@@ -388,7 +390,7 @@ pub(super) fn bind(
             formatter,
         });
         Error::from_code(bindings::ove_lvgl_text_bind(
-            label.raw().cast(),
+            obj.cast(),
             subject.cast(),
             context.cast(),
         ))

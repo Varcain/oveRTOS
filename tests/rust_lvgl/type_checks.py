@@ -51,6 +51,13 @@ pub fn check() { require_send::<ove::lvgl::LvglGuard>(); }
 fn require_sync<T: Sync>() {}
 pub fn check() { require_sync::<ove::lvgl::LvglGuard>(); }
 """, "E0277")]
+cases.append(("forged_widget", """
+#[derive(Copy, Clone)]
+pub struct Forged;
+impl ove::lvgl::Widget for Forged {
+    fn raw(self) -> *mut ove::ffi::lv_obj_t { core::ptr::null_mut() }
+}
+""", "E0277"))
 rows = []
 for name, source, error in cases:
     path = args.output / (name + ".rs")

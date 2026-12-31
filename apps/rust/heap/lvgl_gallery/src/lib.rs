@@ -246,7 +246,12 @@ fn p_textarea(c: Obj) {
         .expect("LVGL text")
         .max_length(40)
         .width(400);
-    Keyboard::create(c).size(400, 140).attach(ta);
+    // SAFETY: Both belong to this page. No input or keyboard access can
+    // interleave with its synchronous cleanup under the LVGL lock.
+    #[allow(unsafe_code)]
+    unsafe {
+        Keyboard::create(c).size(400, 140).attach(ta);
+    }
 }
 
 fn p_chart(c: Obj) {
@@ -412,7 +417,12 @@ fn clear_live_widgets() {
 fn rebuild_page(nav: NavState) {
     clear_live_widgets();
     if let Some(c) = nav.content {
-        c.clean();
+        // SAFETY: The content container owns the previous page. Navigation
+        // controls and the active callback target are in a sibling subtree.
+        #[allow(unsafe_code)]
+        unsafe {
+            c.clean();
+        }
     }
 
     let page = nav.page as usize;
