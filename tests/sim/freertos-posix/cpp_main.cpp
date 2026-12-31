@@ -8,6 +8,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "heap_check.h"
 #include "ove/thread.h"
 #include "cpp/framework/ove_test.hpp"
 #include <cstdio>
@@ -22,7 +23,14 @@ static void run_mutex_suite(void *)
 {
 	/* During scheduling, only the runner may print or allocate through libc in test code. */
 	std::printf("=== C++ Mutex Tests ===\n");
+#if configSUPPORT_DYNAMIC_ALLOCATION
+	const auto before = heap_baseline();
+#endif
 	int count = test_cpp_mutex_run();
+#if configSUPPORT_DYNAMIC_ALLOCATION
+	if (!heap_restored(&before))
+		count++;
+#endif
 	std::printf("\n=== Summary: %d test group(s) had failures ===\n", count);
 	std::fflush(stdout);
 	/* Exit directly to avoid racing the POSIX scheduler shutdown. */

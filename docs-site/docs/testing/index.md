@@ -84,12 +84,15 @@ Only fixtures that link this target get the wrappers. Keep other host calls
 on the runner, including output, other allocators and calls that allocate
 inside shared libraries.
 
-The C++ command also runs the standalone C allocator test
-(`ove_test_freertos_libc_malloc`) under AddressSanitizer without starting
-the scheduler. Use this test for allocator checks. The heap builds use
-`heap_4`, which manages blocks inside a shared pool. Host leak detection
-cannot track individual blocks in that pool. Check FreeRTOS heap statistics
-before and after cleanup to verify reclamation.
+The C++ command also runs the C allocator test (`ove_test_freertos_libc_malloc`)
+under AddressSanitizer and the C++ aligned allocation test
+(`ove_test_freertos_cxx_new`) without starting the scheduler.
+
+Host leak detection cannot track individual blocks in the FreeRTOS `heap_4`
+pool. In heap builds, the mutex and semaphore suites and both standalone
+allocator tests record free bytes and live blocks before testing. Each run
+fails if either value differs after cleanup. These totals can reveal a leak
+but cannot identify the allocation responsible.
 
 ## Coverage
 

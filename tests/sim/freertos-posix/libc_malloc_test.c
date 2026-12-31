@@ -15,6 +15,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "heap_check.h"
 
 void *__wrap_malloc(size_t size);
 void __wrap_free(void *ptr);
@@ -101,6 +102,7 @@ static void test_aligned_allocations(void)
 int main(void)
 {
 	static void *blocks[configTOTAL_HEAP_SIZE / 32];
+	const HeapStats_t before = heap_baseline();
 	size_t count = 0;
 	/* heap_4's first-fit allocations leave the last block at the end of the heap. */
 	while (count < sizeof(blocks) / sizeof(blocks[0]) &&
@@ -141,6 +143,8 @@ int main(void)
 		__wrap_free(blocks[i]);
 	}
 	test_aligned_allocations();
+	if (!heap_restored(&before))
+		return 1;
 	puts("FreeRTOS libc realloc grow and shrink: PASS");
 	return 0;
 }

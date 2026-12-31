@@ -11,6 +11,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "heap_check.h"
 #include "ove/irq.h"
 
 uint32_t ove_sync_context(void)
@@ -24,7 +25,14 @@ static int (*suite_fn)(void);
 static void run_suite(void *arg)
 {
 	(void)arg;
+#if configSUPPORT_DYNAMIC_ALLOCATION
+	const HeapStats_t before = heap_baseline();
+#endif
 	int rc = suite_fn();
+#if configSUPPORT_DYNAMIC_ALLOCATION
+	if (!heap_restored(&before))
+		rc = 1;
+#endif
 	fflush(stdout);
 	_Exit(rc == 0 ? 0 : 1);
 }

@@ -13,6 +13,7 @@
 extern "C" {
 #include "FreeRTOS.h"
 #include "task.h"
+#include "heap_check.h"
 
 void vTaskSuspendAll(void)
 {
@@ -43,8 +44,9 @@ static void check(const Obj *p, size_t baseline)
 
 int main()
 {
-	::operator delete(::operator new(1)); /* initialise heap_4 */
-	const size_t baseline = xPortGetFreeHeapSize();
+	const auto before = heap_baseline();
+	const size_t baseline = before.xAvailableHeapSpaceInBytes;
+	::operator delete(::operator new(1));
 
 	Obj *one = new Obj;
 	check(one, baseline);
@@ -56,7 +58,8 @@ int main()
 	check(maybe, baseline);
 	delete maybe;
 
-	configASSERT(xPortGetFreeHeapSize() == baseline);
+	if (!heap_restored(&before))
+		return 1;
 	std::puts("FreeRTOS aligned operator new: PASS");
 	return 0;
 }
