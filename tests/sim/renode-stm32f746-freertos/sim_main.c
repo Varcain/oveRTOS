@@ -257,9 +257,11 @@ void SysTick_Handler(void)
 #endif
 }
 
+#define RUNNER_STACK_DEPTH (configMINIMAL_STACK_SIZE * 12)
+
 static StaticTask_t runner_tcb;
 /* Keep the runner in DTCM so the full test heap fits in SRAM. */
-static StackType_t runner_stack[configMINIMAL_STACK_SIZE * 8]
+static StackType_t runner_stack[RUNNER_STACK_DEPTH]
 	__attribute__((section(".host_stacks.runner_stack"), aligned(portBYTE_ALIGNMENT)));
 
 #if defined(OVE_HW) && defined(CONFIG_OVE_ZERO_HEAP)
@@ -318,8 +320,8 @@ int main(void)
 #ifdef CONFIG_OVE_I2C
 	i2c_before_scheduler(); /* before any task exists */
 #endif
-	xTaskCreateStatic(test_runner_task, "tests", configMINIMAL_STACK_SIZE * 8, NULL,
-			  tskIDLE_PRIORITY + 1, runner_stack, &runner_tcb);
+	xTaskCreateStatic(test_runner_task, "tests", RUNNER_STACK_DEPTH, NULL, tskIDLE_PRIORITY + 1,
+			  runner_stack, &runner_tcb);
 	vTaskStartScheduler();
 	return 0;
 }

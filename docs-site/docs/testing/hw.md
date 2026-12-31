@@ -103,7 +103,7 @@ FreeRTOS builds use `-DOVE_HW=ON` to select the hardware fixture.
    FreeRTOS uses this clock for a 1 kHz SysTick (reload 15,999).
    Renode models a 216 MHz SysTick source (reload 215,999).
 
-On hardware and Renode, both FreeRTOS modes place the 8 KiB test
+On hardware and Renode, both FreeRTOS modes place the 12 KiB test
 runner stack in DTCM. This leaves room in SRAM for the 75 KiB
 FreeRTOS heap in the heap build.
 
