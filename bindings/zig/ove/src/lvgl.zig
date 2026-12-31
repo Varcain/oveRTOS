@@ -2857,8 +2857,12 @@ pub const Dropdown = struct {
         return c.lv_dropdown_get_option_count(self.obj);
     }
 
+    /// Copy the selected text with a trailing NUL, truncating to fit.
+    /// Ignore empty buffers and cap the byte capacity at the maximum u32.
     pub fn getSelectedStr(self: Dropdown, buf: []u8) void {
-        c.lv_dropdown_get_selected_str(self.obj, buf.ptr, @intCast(buf.len));
+        if (buf.len == 0) return;
+        const capacity: u32 = @intCast(@min(buf.len, std.math.maxInt(u32)));
+        c.lv_dropdown_get_selected_str(self.obj, buf.ptr, capacity);
     }
 
     pub fn isOpen(self: Dropdown) bool {
@@ -2976,8 +2980,12 @@ pub const Roller = struct {
         return c.lv_roller_get_option_count(self.obj);
     }
 
+    /// Copy the selected text with a trailing NUL, truncating to fit.
+    /// Ignore empty buffers and cap the byte capacity at the maximum u32.
     pub fn getSelectedStr(self: Roller, buf: []u8) void {
-        c.lv_roller_get_selected_str(self.obj, buf.ptr, @intCast(buf.len));
+        if (buf.len == 0) return;
+        const capacity: u32 = @intCast(@min(buf.len, std.math.maxInt(u32)));
+        c.lv_roller_get_selected_str(self.obj, buf.ptr, capacity);
     }
 
     /// Return the newline-separated option string.

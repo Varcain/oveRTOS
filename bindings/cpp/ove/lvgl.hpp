@@ -2404,9 +2404,14 @@ class Dropdown : public ObjectView,
 		return lv_dropdown_get_option_count(obj_);
 	}
 
-	/** @brief Fills `buf` with the currently selected option text. */
+	/**
+	 * @brief Copy the selected text with a trailing NUL, truncating to fit.
+	 * A byte capacity of zero leaves `buf` untouched.
+	 */
 	void get_selected_str(char *buf, uint32_t size) const
 	{
+		if (size == 0)
+			return;
 		lv_dropdown_get_selected_str(obj_, buf, size);
 	}
 
@@ -2495,9 +2500,14 @@ class Roller : public ObjectView,
 		return lv_roller_get_option_count(obj_);
 	}
 
-	/** @brief Fills `buf` with the currently selected option text. */
+	/**
+	 * @brief Copy the selected text with a trailing NUL, truncating to fit.
+	 * A byte capacity of zero leaves `buf` untouched.
+	 */
 	void get_selected_str(char *buf, uint32_t size) const
 	{
+		if (size == 0)
+			return;
 		lv_roller_get_selected_str(obj_, buf, size);
 	}
 

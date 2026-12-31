@@ -9,6 +9,7 @@
 #include <ove/lvgl.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -66,10 +67,25 @@ int main()
 	bool failed = false;
 	auto check = [&](bool ok, int line) {
 		if (!ok) {
-			std::fprintf(stderr, "LVGL style check failed on line %d\n", line);
+			std::fprintf(stderr, "LVGL check failed on line %d\n", line);
 			failed = true;
 		}
 	};
+
+	auto check_selected_str = [&](auto widget) {
+		widget.options("ABC");
+		auto check_buffer = [&](uint32_t capacity, const char *expected, int line) {
+			char backing[] = "######";
+			widget.get_selected_str(backing + 1, capacity);
+			check(std::memcmp(backing, expected, sizeof(backing)) == 0, line);
+		};
+		check_buffer(0, "######", __LINE__);
+		check_buffer(1, "#\0####", __LINE__);
+		check_buffer(2, "#A\0###", __LINE__);
+		check_buffer(4, "#ABC\0#", __LINE__);
+	};
+	check_selected_str(Dropdown(lv_dropdown_create(parent)));
+	check_selected_str(Roller(lv_roller_create(parent)));
 
 	std::optional<Style> slot;
 	slot.emplace().radius(17);

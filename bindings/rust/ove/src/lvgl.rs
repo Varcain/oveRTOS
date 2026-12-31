@@ -2527,9 +2527,8 @@ impl Dropdown {
         unsafe { bindings::lv_dropdown_get_option_count(self.raw) }
     }
 
-    /// Fills `buf` with the currently selected option text, cut to fit
-    /// and NUL-terminated.  Does nothing with an empty `buf` (LVGL would
-    /// take a size of 0 as unlimited).
+    /// Copy the selected text with a trailing NUL, truncating to fit.
+    /// Ignore empty buffers and cap the byte capacity at `u32::MAX`.
     pub fn get_selected_str(self, buf: &mut [u8]) {
         if buf.is_empty() {
             return;
@@ -2538,7 +2537,7 @@ impl Dropdown {
             bindings::lv_dropdown_get_selected_str(
                 self.raw,
                 buf.as_mut_ptr() as *mut _,
-                buf.len() as u32,
+                u32::try_from(buf.len()).unwrap_or(u32::MAX),
             );
         }
     }
@@ -2641,9 +2640,8 @@ impl Roller {
         unsafe { bindings::lv_roller_get_option_count(self.raw) }
     }
 
-    /// Fills `buf` with the currently selected option text, cut to fit
-    /// and NUL-terminated.  Does nothing with an empty `buf` (LVGL would
-    /// take a size of 0 as unlimited).
+    /// Copy the selected text with a trailing NUL, truncating to fit.
+    /// Ignore empty buffers and cap the byte capacity at `u32::MAX`.
     pub fn get_selected_str(self, buf: &mut [u8]) {
         if buf.is_empty() {
             return;
@@ -2652,7 +2650,7 @@ impl Roller {
             bindings::lv_roller_get_selected_str(
                 self.raw,
                 buf.as_mut_ptr() as *mut _,
-                buf.len() as u32,
+                u32::try_from(buf.len()).unwrap_or(u32::MAX),
             );
         }
     }

@@ -38,3 +38,31 @@ test "finite LVGL timers pause at expiry and remain owned until deinit" {
     try testing.expect(timer.raw == null);
     timer.deinit();
 }
+
+fn checkSelectedStr(comptime Widget: type) !void {
+    c.lv_init();
+    defer c.lv_deinit();
+    const display = c.lv_display_create(320, 240).?;
+    defer c.lv_display_delete(display);
+    const widget = Widget.create(ove.lvgl.screenActive());
+    if (Widget == ove.lvgl.Dropdown) {
+        _ = widget.options("ABC");
+    } else {
+        _ = widget.options("ABC", ove.lvgl.ROLLER_MODE_NORMAL);
+    }
+
+    const expected = [_][]const u8{ "######", "#\x00####", "#A\x00###", "#ABC\x00#" };
+    for ([_]usize{ 0, 1, 2, 4 }, expected) |capacity, bytes| {
+        var backing = [_]u8{'#'} ** 6;
+        widget.getSelectedStr(backing[1..][0..capacity]);
+        try testing.expectEqualSlices(u8, bytes, &backing);
+    }
+}
+
+test "dropdown respects selected string capacity" {
+    try checkSelectedStr(ove.lvgl.Dropdown);
+}
+
+test "roller respects selected string capacity" {
+    try checkSelectedStr(ove.lvgl.Roller);
+}
