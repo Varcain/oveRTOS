@@ -56,6 +56,9 @@ if(OVE_RUST_I2C_TEST)
     endforeach()
     target_compile_definitions(ove_test_i2c_stm32 PRIVATE OVE_FREERTOS_IRQ_PORT_SUPPORTED=1)
     target_sources(ove_test_i2c_stm32 PRIVATE ${OVE_ROOT}/src/ove_sync.c
+        ${OVE_ROOT}/src/ove_timer.c
+        ${OVE_ROOT}/backends/freertos/freertos_timer.c
+        ${OVE_ROOT}/backends/freertos/freertos_time_systick.c
         ${OVE_ROOT}/backends/freertos/freertos_irq.c)
     set(OVE_DIR "${OVE_ROOT}")
     set(OVE_I2C ON)
