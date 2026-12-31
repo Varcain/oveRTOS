@@ -236,6 +236,13 @@ from registration through deinit. Stopping retains ownership for restart.
 Deinitializing the graph releases the device (on Zephyr, reuse keeps the
 initial hardware sample rate).
 
+On FreeRTOS STM32F746G-Discovery, both I2S device nodes require
+`OVE_AUDIO_FMT_S16`, mono or stereo, at 8000, 11025, 16000, 22050,
+32000, 44100, 48000 or 96000 Hz. Unsupported formats return
+`OVE_ERR_INVALID_PARAM` before device registration. The WM8994 driver
+falls back to 48000 Hz for 192000 Hz, so only the [raw bus](i2s.md)
+accepts that request.
+
 On FreeRTOS STM32F7, a failed I2S DMA stop returns `OVE_ERR_IO`. If
 cleanup fails during stop or startup rollback, the graph returns to READY.
 App-driven cycles count a `node_errors` entry for each I2S device node

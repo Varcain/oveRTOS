@@ -37,7 +37,9 @@ static int i2s_open(ove_i2s_t *i2s, ove_i2s_storage_t *storage, void *tx_dma_buf
 	size_t bytes = ove_i2s_dma_bytes_(cfg);
 	if (bytes == 0)
 		return OVE_ERR_INVALID_PARAM;
-	int ret;
+	int ret = ove_hal_i2s_validate(cfg, storage, tx_dma_buf, rx_dma_buf);
+	if (ret != OVE_OK)
+		return ret;
 	if (!i2s_reserve(NULL))
 		return OVE_ERR_BUSY;
 

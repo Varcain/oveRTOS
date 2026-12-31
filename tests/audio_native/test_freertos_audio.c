@@ -78,6 +78,16 @@ static void check_competing_open(void)
 	CHECK(handle == NULL && stub_i2s_open_calls == opens);
 }
 
+int ove_hal_i2s_validate(const struct ove_i2s_cfg *cfg, const ove_i2s_storage_t *storage,
+			 const void *tx, const void *rx)
+{
+	(void)cfg;
+	(void)storage;
+	(void)tx;
+	(void)rx;
+	return OVE_OK;
+}
+
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 {
 	check_dma(i2s);
@@ -337,6 +347,25 @@ static void check_codec_failure(struct ove_audio_graph *g, int error)
 	CHECK(g_sink_ctx.i2s == NULL && g_sink_ctx.graph == NULL);
 }
 
+static void test_formats(void)
+{
+	static const struct ove_audio_fmt bad[] = {
+		{16000, 1, OVE_AUDIO_FMT_S32},	{16000, 2, OVE_AUDIO_FMT_F32},
+		{16000, 0, OVE_AUDIO_FMT_S16},	{16000, 257, OVE_AUDIO_FMT_S16},
+		{192000, 2, OVE_AUDIO_FMT_S16}, {8388608, 1, OVE_AUDIO_FMT_S16},
+	};
+	struct ove_audio_graph g;
+	struct ove_audio_device_cfg cfg = base_cfg;
+	for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		cfg.fmt = bad[i];
+		CHECK(ove_audio_graph_init(&g, 128) == OVE_OK);
+		CHECK(ove_audio_device_source(&g, &cfg, "src") == OVE_ERR_INVALID_PARAM);
+		CHECK(ove_audio_device_sink(&g, &cfg, "sink") == OVE_ERR_INVALID_PARAM);
+		CHECK(!g.node_count && !ove_audio_owner && !ove_audio_directions);
+		ove_audio_graph_deinit(&g);
+	}
+}
+
 static void test_freertos_setup_failures(void)
 {
 	struct ove_audio_graph a;
@@ -473,6 +502,7 @@ int main(void)
 	test_i2s_buffers();
 	test_i2s_owner();
 	test_invalid_worker();
+	test_formats();
 #ifdef CONFIG_OVE_ZERO_HEAP
 	check_invalid_worker(0, sizeof(g_sink_ctx.task_stack) + 1);
 #endif

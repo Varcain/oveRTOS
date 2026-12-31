@@ -15,7 +15,7 @@ done
 cp tests/spi_native/sdk/FreeRTOS.h "$h/"
 for mode in heap zero; do
     if [ "$mode" = zero ]; then echo '#define CONFIG_OVE_ZERO_HEAP 1' >>"$h/ove_config.h"; fi
-    ${CC:-cc} ${CFLAGS:-} -UNDEBUG -ffunction-sections -Wl,--gc-sections -DpvPortMalloc=malloc \
+    ${CC:-cc} ${CFLAGS:-} -UNDEBUG -ffunction-sections -Wl,--gc-sections,--wrap=malloc -DpvPortMalloc=malloc \
         -DvPortFree=free -include stdlib.h -DSTM32F746xx=1 -DUSE_HAL_DRIVER=1 \
         -I"$h" -Iinclude -Idrivers/freertos/stm32f7 -Ibackends/freertos/include \
         -Ibackends/common -isystem "$sdk/CMSIS/Include" \

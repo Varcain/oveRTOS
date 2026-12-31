@@ -66,6 +66,13 @@ typedef void (*ove_i2s_cb_t)(ove_i2s_t i2s, void *user_data);
 
 /**
  * @brief I2S bus configuration descriptor.
+ *
+ * FreeRTOS on STM32F746G-Discovery accepts instance 1, TX or TXRX
+ * (RX needs TX clocks), 16 bits and one or two logical channels.
+ * Use a nonzero HAL SAI rate. Each frame has four 16-bit slots even
+ * for mono. Count all slots across both halves, in multiples of eight
+ * from 8 to 65528. Active buffers must be halfword aligned and disjoint
+ * from each other and the handle storage.
  */
 struct ove_i2s_cfg {
 	unsigned int instance;	 /**< I2S / SAI peripheral index (0, 1 ...). */

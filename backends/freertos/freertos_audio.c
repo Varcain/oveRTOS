@@ -348,6 +348,16 @@ static const struct ove_audio_node_ops i2s_sink_ops = {
 	.destroy = i2s_sink_destroy,
 };
 
+/* The graph reads and writes signed halfwords. The WM8994 driver
+ * silently selects 48 kHz for rates outside this list. */
+static int i2s_format_supported(const struct ove_audio_fmt *fmt)
+{
+	unsigned int hz = fmt->sample_rate;
+	return fmt->sample_fmt == OVE_AUDIO_FMT_S16 && (fmt->channels == 1 || fmt->channels == 2) &&
+	       (hz == 8000 || hz == 11025 || hz == 16000 || hz == 22050 || hz == 32000 ||
+		hz == 44100 || hz == 48000 || hz == 96000);
+}
+
 #endif /* CONFIG_OVE_I2S */
 
 /* ========================================================================= */
@@ -362,6 +372,8 @@ int ove_audio_device_source_n(struct ove_audio_graph *g, const struct ove_audio_
 
 #ifdef CONFIG_OVE_I2S
 	if (cfg->transport == OVE_AUDIO_TRANSPORT_I2S) {
+		if (!i2s_format_supported(&cfg->fmt))
+			return OVE_ERR_INVALID_PARAM;
 		struct i2s_source_ctx *ctx = &g_source_ctx;
 		int idx = ove_audio_owner_add(g, &i2s_source_ops, ctx, name, name_len,
 					      OVE_AUDIO_NODE_SOURCE);
@@ -397,6 +409,8 @@ int ove_audio_device_sink_n(struct ove_audio_graph *g, const struct ove_audio_de
 
 #ifdef CONFIG_OVE_I2S
 	if (cfg->transport == OVE_AUDIO_TRANSPORT_I2S) {
+		if (!i2s_format_supported(&cfg->fmt))
+			return OVE_ERR_INVALID_PARAM;
 		/* The DMA buffers below hold board.yaml's buffer_samples frames. */
 		if (g->frames_per_period > OVE_AUDIO_I2S_BUFFER_SAMPLES)
 			return OVE_ERR_INVALID_PARAM;

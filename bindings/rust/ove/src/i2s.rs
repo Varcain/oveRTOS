@@ -17,6 +17,13 @@
 //! `ove_i2s_deinit` returns. Pair heap creation with `ove_i2s_destroy`.
 //! Serialize teardown with all uses of the handle.
 //!
+//! FreeRTOS on STM32F746G-Discovery requires instance 1, [`Direction::Tx`]
+//! or [`Direction::TxRx`] (RX needs TX clocks), a nonzero HAL SAI rate,
+//! 16 bits and one or two logical channels. Each frame has four slots.
+//! Count all slots across both halves, in multiples of eight from 8 to
+//! 65528. Active buffers must be halfword aligned, DMA accessible, cache
+//! coherent and disjoint from each other and the handle storage.
+//!
 //! Requires `CONFIG_OVE_I2S`.
 
 use crate::bindings;
@@ -77,11 +84,10 @@ pub fn resume(i2s: bindings::ove_i2s_t) -> Result<()> {
 }
 
 /// Pointer to the most recently completed RX half-buffer, or `None`
-/// if the handle is invalid / no buffer has been filled yet.
+/// for a null handle or disabled direction.
 ///
-/// Call from within the RX callback.  The pointed-to memory is
-/// `[half_buf_size]` bytes long and remains valid until the next
-/// [`stop`] or destroy on the same handle.  To read the samples:
+/// Read [`half_buf_size`] bytes in the RX callback. Finish before DMA
+/// returns to this half at the next half-buffer boundary.
 ///
 /// ```ignore
 /// if let Some(p) = ove::i2s::rx_buf(i2s) {
@@ -101,8 +107,7 @@ pub fn rx_buf(i2s: bindings::ove_i2s_t) -> Option<*const u8> {
 ///
 /// Returns the half of the DMA TX buffer that DMA is *not* currently
 /// transmitting from.  Fill this buffer before the next TX callback.
-/// The pointed-to memory is `[half_buf_size]` bytes long and remains
-/// valid until the next [`stop`] or destroy on the same handle.
+/// DMA reuses these [`half_buf_size`] bytes at the next half-buffer boundary.
 #[inline]
 pub fn tx_buf(i2s: bindings::ove_i2s_t) -> Option<*mut u8> {
     let p = unsafe { bindings::ove_i2s_tx_buf(i2s) };

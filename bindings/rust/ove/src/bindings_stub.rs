@@ -4744,7 +4744,7 @@ pub type ove_i2s_dir_t = core::ffi::c_uint;
 #[doc = " @brief I2S half-buffer completion callback.\n\n Called from ISR context when a DMA half-transfer or full-transfer\n completes.  The callback should be short — typically it unblocks a\n processing task.\n\n @param[in] i2s       I2S handle.\n @param[in] user_data Opaque pointer supplied at registration time."]
 pub type ove_i2s_cb_t =
     Option<unsafe extern "C" fn(i2s: ove_i2s_t, user_data: *mut core::ffi::c_void)>;
-#[doc = " @brief I2S bus configuration descriptor."]
+#[doc = " @brief I2S bus configuration descriptor.\n\n FreeRTOS on STM32F746G-Discovery accepts instance 1, TX or TXRX\n (RX needs TX clocks), 16 bits and one or two logical channels.\n Use a nonzero HAL SAI rate. Each frame has four 16-bit slots even\n for mono. Count all slots across both halves, in multiples of eight\n from 8 to 65528. Active buffers must be halfword aligned and disjoint\n from each other and the handle storage."]
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct ove_i2s_cfg {

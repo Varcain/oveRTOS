@@ -59,8 +59,23 @@ Pass `NULL` for a disabled direction. Its buffer accessor returns `NULL`
 even if you supplied a pointer.
 
 `OVE_I2S_DEFINE_STATIC` checks each enabled buffer before opening the bus.
-Use one byte for the unused array. For example, an RX-only configuration
-with 1024 samples at 16 bits uses `OVE_I2S_DEFINE_STATIC(mic, 1, 2048, &cfg)`.
+Use one byte for an unused array.
+
+### FreeRTOS on STM32F746G-Discovery
+
+Only instance 1 (SAI2) has DMA connections. Use TX for playback or
+TXRX for capture, since the RX slave needs the TX master clock.
+The raw bus accepts 8000, 11025, 16000, 22050, 32000, 44100, 48000,
+96000 and 192000 Hz. Check the actual board clocks and codec support
+separately. The [audio graph](audio.md) excludes 192000 Hz.
+
+Both mono and stereo use four 16-bit slots per frame. Slots 0 and 2
+carry left and right line input or playback. Slots 1 and 3 carry left
+and right DMIC2 input. Count every slot in both halves, including
+unused slots. Use a multiple of eight from 8 through 65528 so each
+half contains whole frames. Active buffers must be halfword aligned
+and disjoint from one another and the handle storage. The driver
+returns `OVE_ERR_INVALID_PARAM` for unsupported layouts.
 
 ## API
 
@@ -85,47 +100,67 @@ typedef void (*ove_i2s_cb_t)(ove_i2s_t i2s, void *user_data);
 Callbacks run in ISR context. Keep them short — typically they just signal
 a worker thread to process the buffer.
 
-## Example: Capturing Microphone Audio
+## Capture one microphone block
+
+Enable `CONFIG_OVE_SYNC` and supply a function that configures the codec
+for DMIC2 at 16000 Hz once the bus clocks are running. The FreeRTOS
+Discovery linker script places these buffers in non-cacheable memory.
+The default heap is cached. Use the dedicated sections in either heap mode
+and check their capacity if linking other audio buffers.
+
+The ISR copies one half before DMA reuses it. Run one capture at a time
+and read `mono` after a successful return.
 
 ```c
 static ove_event_t buf_ready;
+static int16_t mono[128];
+static int copied;
 
-/* ISR context: only signal the worker. */
 static void rx_ready(ove_i2s_t i2s, void *user_data)
 {
-    (void)i2s;
     (void)user_data;
+    if (copied)
+        return;
+    const int16_t *slots = ove_i2s_rx_buf(i2s);
+    for (size_t i = 0; i < 128; i++)
+        mono[i] = slots[4 * i + 1];  /* DMIC2 left */
+    copied = 1;
     ove_event_signal_from_isr(buf_ready);
 }
 
-void capture_task(void *arg)
+int capture_block(int (*configure_codec)(void))
 {
-    (void)arg;
+    static ove_event_storage_t event;
+    static ove_i2s_storage_t storage;
+    static int16_t tx[1024] __attribute__((section(".TxBUF"), aligned(32)));
+    static int16_t rx[1024] __attribute__((section(".RxBUF"), aligned(32)));
     struct ove_i2s_cfg cfg = {
-        .instance        = 2,
+        .instance        = 1,
         .sample_rate     = 16000,
         .bit_depth       = 16,
         .channels        = 1,
-        .direction       = OVE_I2S_DIR_RX,
+        .direction       = OVE_I2S_DIR_TXRX,
         .dma_buf_samples = 1024,        /* two halves of 512 samples */
     };
 
     ove_i2s_t i2s;
-    if (ove_event_create(&buf_ready) != OVE_OK || ove_i2s_create(&i2s, &cfg) != OVE_OK)
-        return;
-    ove_i2s_set_rx_callback(i2s, rx_ready, NULL);
-    if (ove_i2s_start(i2s) != OVE_OK)
-        return;
-
-    for (;;) {
-        if (ove_event_wait(buf_ready, OVE_WAIT_FOREVER) != OVE_OK)
-            continue;
-        const int16_t *samples = ove_i2s_rx_buf(i2s);
-        size_t bytes           = ove_i2s_half_buf_size(i2s);
-        /* process samples ... */
-        (void)samples;
-        (void)bytes;
+    int rc = ove_event_init(&buf_ready, &event);
+    if (rc != OVE_OK)
+        return rc;
+    copied = 0;
+    rc = ove_i2s_init(&i2s, &storage, tx, rx, &cfg);
+    if (rc == OVE_OK) {
+        rc = configure_codec();
+        if (rc == OVE_OK)
+            rc = ove_i2s_set_rx_callback(i2s, rx_ready, NULL);
+        if (rc == OVE_OK)
+            rc = ove_i2s_start(i2s);
+        if (rc == OVE_OK)
+            rc = ove_event_wait(buf_ready, 1000000000ULL);
+        ove_i2s_deinit(i2s);
     }
+    ove_event_deinit(buf_ready);
+    return rc;
 }
 ```
 

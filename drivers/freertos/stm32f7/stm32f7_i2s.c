@@ -43,36 +43,40 @@ static ove_i2s_t streaming;
 
 /* ── HAL implementation ──────────────────────────────────────── */
 
+static int overlaps(const void *a, size_t a_bytes, const void *b, size_t b_bytes)
+{
+	uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+	return x <= y ? y - x < a_bytes : x - y < b_bytes;
+}
+
+int ove_hal_i2s_validate(const struct ove_i2s_cfg *cfg, const ove_i2s_storage_t *storage,
+			 const void *tx, const void *rx)
+{
+	/* Only SAI2 has DMA links. Synchronous RX needs the TX master.
+	 * Each DMA half must hold whole four-slot frames. */
+	if (cfg->instance != 1 ||
+	    (cfg->direction != OVE_I2S_DIR_TX && cfg->direction != OVE_I2S_DIR_TXRX) ||
+	    cfg->bit_depth != 16 || (cfg->channels != 1 && cfg->channels != 2) ||
+	    cfg->dma_buf_samples < 8 || cfg->dma_buf_samples > UINT16_MAX ||
+	    cfg->dma_buf_samples % 8 || !cfg->sample_rate ||
+	    !IS_SAI_AUDIO_FREQUENCY(cfg->sample_rate))
+		return OVE_ERR_INVALID_PARAM;
+	if (!storage)
+		return OVE_OK;
+
+	size_t bytes = cfg->dma_buf_samples * sizeof(uint16_t);
+	if ((uintptr_t)tx % 2 || overlaps(tx, bytes, storage, sizeof(*storage)))
+		return OVE_ERR_INVALID_PARAM;
+	if (cfg->direction == OVE_I2S_DIR_TXRX &&
+	    ((uintptr_t)rx % 2 || overlaps(rx, bytes, storage, sizeof(*storage)) ||
+	     overlaps(tx, bytes, rx, bytes)))
+		return OVE_ERR_INVALID_PARAM;
+	return OVE_OK;
+}
+
 int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 {
-	/* Only the Discovery SAI2 pair has board DMA links. */
-	if (cfg->instance != 1 || cfg->direction < OVE_I2S_DIR_TX ||
-	    cfg->direction > OVE_I2S_DIR_TXRX)
-		return OVE_ERR_INVALID_PARAM;
-
 	g_i2s_msp = i2s;
-
-	uint32_t data_size;
-	uint32_t frame_length;
-	uint32_t active_frame_length;
-
-	switch (cfg->bit_depth) {
-	case 32:
-		data_size = SAI_DATASIZE_32;
-		frame_length = 64;
-		active_frame_length = 32;
-		break;
-	case 24:
-		data_size = SAI_DATASIZE_24;
-		frame_length = 64;
-		active_frame_length = 32;
-		break;
-	default: /* 16 — 4 slots × 16 bits = 64-bit frame */
-		data_size = SAI_DATASIZE_16;
-		frame_length = 64;
-		active_frame_length = 32;
-		break;
-	}
 
 	/* 4-slot 64-bit frame matches the WM8994's AIF1 layout used by the
 	 * STM32CubeF7 BSP_AUDIO_IN reference (CODEC_AUDIOFRAME_SLOT_0123).
@@ -98,7 +102,7 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 		i2s->sai_tx.Init.AudioMode = SAI_MODEMASTER_TX;
 		i2s->sai_tx.Init.NoDivider = SAI_MASTERDIVIDER_ENABLED;
 		i2s->sai_tx.Init.Protocol = SAI_FREE_PROTOCOL;
-		i2s->sai_tx.Init.DataSize = data_size;
+		i2s->sai_tx.Init.DataSize = SAI_DATASIZE_16;
 		i2s->sai_tx.Init.FirstBit = SAI_FIRSTBIT_MSB;
 		i2s->sai_tx.Init.ClockStrobing = SAI_CLOCKSTROBING_FALLINGEDGE;
 		i2s->sai_tx.Init.Synchro = SAI_ASYNCHRONOUS;
@@ -107,8 +111,8 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 		/* MonoStereoMode left at default SAI_STEREOMODE — see comment
 		 * above; the source/sink rely on a stereo DMA buffer layout. */
 
-		i2s->sai_tx.FrameInit.FrameLength = frame_length;
-		i2s->sai_tx.FrameInit.ActiveFrameLength = active_frame_length;
+		i2s->sai_tx.FrameInit.FrameLength = 64;
+		i2s->sai_tx.FrameInit.ActiveFrameLength = 32;
 		i2s->sai_tx.FrameInit.FSDefinition = SAI_FS_CHANNEL_IDENTIFICATION;
 		i2s->sai_tx.FrameInit.FSPolarity = SAI_FS_ACTIVE_LOW;
 		i2s->sai_tx.FrameInit.FSOffset = SAI_FS_BEFOREFIRSTBIT;
@@ -130,7 +134,7 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 		i2s->sai_rx.Init.AudioMode = SAI_MODESLAVE_RX;
 		i2s->sai_rx.Init.NoDivider = SAI_MASTERDIVIDER_ENABLED;
 		i2s->sai_rx.Init.Protocol = SAI_FREE_PROTOCOL;
-		i2s->sai_rx.Init.DataSize = data_size;
+		i2s->sai_rx.Init.DataSize = SAI_DATASIZE_16;
 		i2s->sai_rx.Init.FirstBit = SAI_FIRSTBIT_MSB;
 		i2s->sai_rx.Init.ClockStrobing = SAI_CLOCKSTROBING_RISINGEDGE;
 		i2s->sai_rx.Init.Synchro = SAI_SYNCHRONOUS;
@@ -138,10 +142,10 @@ int ove_hal_i2s_open(ove_i2s_t i2s, const struct ove_i2s_cfg *cfg)
 		i2s->sai_rx.Init.FIFOThreshold = SAI_FIFOTHRESHOLD_FULL;
 		/* MonoStereoMode left at default SAI_STEREOMODE — see TX-side
 		 * comment above; collapsing to mono here would cause the audio
-		 * source's stride-2 read to skip every other sample. */
+		 * source's four-slot read to skip samples. */
 
-		i2s->sai_rx.FrameInit.FrameLength = frame_length;
-		i2s->sai_rx.FrameInit.ActiveFrameLength = active_frame_length;
+		i2s->sai_rx.FrameInit.FrameLength = 64;
+		i2s->sai_rx.FrameInit.ActiveFrameLength = 32;
 		i2s->sai_rx.FrameInit.FSDefinition = SAI_FS_CHANNEL_IDENTIFICATION;
 		i2s->sai_rx.FrameInit.FSPolarity = SAI_FS_ACTIVE_LOW;
 		i2s->sai_rx.FrameInit.FSOffset = SAI_FS_BEFOREFIRSTBIT;

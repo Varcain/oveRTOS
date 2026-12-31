@@ -32,6 +32,13 @@
 extern "C" {
 #endif
 
+#ifdef CONFIG_OVE_I2S
+/* Check the format and any caller buffers before allocation or setup.
+ * A NULL storage pointer requests heap allocation. */
+int ove_hal_i2s_validate(const struct ove_i2s_cfg *cfg, const ove_i2s_storage_t *storage,
+			 const void *tx, const void *rx);
+#endif
+
 /**
  * @brief Configure and enable the I2S / SAI peripheral.
  *

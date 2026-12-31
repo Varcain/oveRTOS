@@ -28,7 +28,14 @@ static DMA_Stream_TypeDef streams[2];
 static enum { NONE, CLOCK, DMA_RESET, DMA_INIT, SAI_INIT } failure;
 static enum { NORMAL, TX_TIMEOUT, RX_FAIL, ABORT_TIMEOUT } stream_fault;
 static int attempt, fail_at, enabled, pending, irqs, released;
-static int stops, completions;
+static int stops, completions, allocations;
+void *__real_malloc(size_t size);
+void *__wrap_malloc(size_t size)
+{
+	allocations++;
+	return __real_malloc(size);
+}
+
 static void interrupt(void)
 {
 	AUDIO_OUT_SAIx_DMAx_IRQHandler();
@@ -95,6 +102,8 @@ void HAL_DMA_IRQHandler(DMA_HandleTypeDef *dma)
 
 HAL_StatusTypeDef HAL_SAI_Init(SAI_HandleTypeDef *sai)
 {
+	assert(sai->Init.DataSize == SAI_DATASIZE_16);
+	assert(sai->FrameInit.FrameLength == 64 && sai->SlotInit.SlotNumber == 4);
 	sai->State = HAL_SAI_STATE_READY;
 	attempt++;
 	interrupt();
@@ -118,6 +127,7 @@ static void completed(ove_i2s_t bus, void *arg)
 
 HAL_StatusTypeDef HAL_SAI_Transmit_DMA(SAI_HandleTypeDef *sai, uint8_t *data, uint16_t size)
 {
+	assert(size == g_i2s_instance->dma_buf_samples && data == g_i2s_instance->tx_dma_buf);
 	assert(sai->State == HAL_SAI_STATE_READY && sai->hdmatx->State == HAL_DMA_STATE_READY);
 	sai->State = HAL_SAI_STATE_BUSY_TX;
 	sai->hdmatx->State = HAL_DMA_STATE_BUSY;
@@ -128,6 +138,7 @@ HAL_StatusTypeDef HAL_SAI_Transmit_DMA(SAI_HandleTypeDef *sai, uint8_t *data, ui
 
 HAL_StatusTypeDef HAL_SAI_Receive_DMA(SAI_HandleTypeDef *sai, uint8_t *data, uint16_t size)
 {
+	assert(size == g_i2s_instance->dma_buf_samples && data == g_i2s_instance->rx_dma_buf);
 	assert(sai->State == HAL_SAI_STATE_READY && sai->hdmarx->State == HAL_DMA_STATE_READY);
 	sai->State = HAL_SAI_STATE_BUSY_RX;
 	if (stream_fault == RX_FAIL)
@@ -193,36 +204,41 @@ static void stream(ove_i2s_t bus)
 	stops = 0;
 }
 
-static void exercise(unsigned instance, ove_i2s_dir_t direction)
+static void exercise(size_t samples, ove_i2s_dir_t direction)
 {
-	struct ove_i2s_cfg cfg = {instance, 44100, 16, 2, direction, 16};
+	struct ove_i2s_cfg cfg = {1, 44100, 16, samples == 8 ? 1 : 2, direction, samples};
 	ove_i2s_t bus = NULL;
-	int expect_failure = failure != NONE || !instance;
+	int expect_failure = failure != NONE;
 	attempt = released = irqs = 0;
 #ifdef OVE_HEAP_I2S
 	int status = ove_i2s_create(&bus, &cfg);
 #else
 	ove_i2s_storage_t storage;
-	uint16_t tx[16], rx[16];
+	static uint16_t tx[65528], rx[65528];
 	int status = ove_i2s_init(&bus, &storage, tx, rx, &cfg);
 #endif
 	assert(!irqs);
 	if (expect_failure) {
 		assert(status < 0 && !bus);
-		assert(attempt == (instance ? fail_at : 0));
+		assert(attempt == fail_at);
 	} else {
 		assert(status == OVE_OK && enabled == (int)direction);
 		interrupt();
 		assert(irqs == attempt);
 		irqs = 0;
 		stream(bus);
+		assert(ove_i2s_half_buf_size(bus) == samples);
+		assert(ove_i2s_tx_buf(bus) == bus->tx_dma_buf);
+		assert(ove_i2s_rx_buf(bus) == bus->rx_dma_buf);
 		SAI_HandleTypeDef foreign = bus->sai_tx;
 		HAL_SAI_TxCpltCallback(&foreign);
 		HAL_SAI_RxCpltCallback(&bus->sai_tx);
 		assert(!bus->tx_completed_half && !bus->rx_completed_half);
 		HAL_SAI_TxCpltCallback(&bus->sai_tx);
 		HAL_SAI_RxCpltCallback(&bus->sai_rx);
-		assert(bus->tx_completed_half == !!(direction & OVE_I2S_DIR_TX));
+		assert(ove_i2s_tx_buf(bus) == (uint8_t *)bus->tx_dma_buf + samples);
+		if (direction == OVE_I2S_DIR_TXRX)
+			assert(ove_i2s_rx_buf(bus) == (uint8_t *)bus->rx_dma_buf + samples);
 		assert(bus->rx_completed_half == !!(direction & OVE_I2S_DIR_RX));
 #ifdef OVE_HEAP_I2S
 		ove_i2s_destroy(bus);
@@ -237,17 +253,67 @@ static void exercise(unsigned instance, ove_i2s_dir_t direction)
 	assert(released == (attempt == 2 ? 21 : direction == OVE_I2S_DIR_RX ? 2 : attempt));
 }
 
+static void formats(void)
+{
+	static const struct ove_i2s_cfg bad[] = {
+		{0, 44100, 16, 2, OVE_I2S_DIR_TX, 8},
+		{1, 44100, 16, 2, OVE_I2S_DIR_RX, 8},
+		{1, 44100, 16, 2, OVE_I2S_DIR_MAX_ENUM, 8},
+		{1, 44100, 24, 2, OVE_I2S_DIR_TX, 8},
+		{1, 44100, 32, 2, OVE_I2S_DIR_TX, 8},
+		{1, 44100, 16, 0, OVE_I2S_DIR_TX, 8},
+		{1, 44100, 16, 3, OVE_I2S_DIR_TX, 8},
+		{1, 44100, 16, 2, OVE_I2S_DIR_TX, 4},
+		{1, 44100, 16, 2, OVE_I2S_DIR_TX, 12},
+		{1, 44100, 16, 2, OVE_I2S_DIR_TX, 65535},
+		{1, 44100, 16, 2, OVE_I2S_DIR_TX, 65536},
+		{1, 0, 16, 2, OVE_I2S_DIR_TX, 8},
+		{1, 8388608, 16, 2, OVE_I2S_DIR_TX, 8},
+	};
+	ove_i2s_storage_t storage, saved;
+	ove_i2s_t bus = &saved;
+	static uint16_t buf[65536];
+	memset(&storage, 0xa5, sizeof(storage));
+	memcpy(&saved, &storage, sizeof(saved));
+	for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+#ifdef OVE_HEAP_I2S
+		assert(ove_i2s_create(&bus, &bad[i]) == OVE_ERR_INVALID_PARAM);
+		assert(bus == &saved && !allocations);
+#endif
+		assert(ove_i2s_init(&bus, &storage, buf, buf + 8, &bad[i]) ==
+		       OVE_ERR_INVALID_PARAM);
+		assert(bus == &saved && !memcmp(&storage, &saved, sizeof(saved)));
+	}
+	struct ove_i2s_cfg cfg = {1, 16000, 16, 1, OVE_I2S_DIR_TXRX, 8};
+	void *odd = (uint8_t *)buf + 1;
+	void *pairs[][2] = {{odd, buf + 9}, {buf + 9, odd},  {buf, buf + 7},
+			    {buf + 7, buf}, {&storage, buf}, {buf, &storage}};
+	for (size_t i = 0; i < sizeof(pairs) / sizeof(*pairs); i++) {
+		assert(ove_i2s_init(&bus, &storage, pairs[i][0], pairs[i][1], &cfg) ==
+		       OVE_ERR_INVALID_PARAM);
+		assert(bus == &saved && !memcmp(&storage, &saved, sizeof(saved)));
+	}
+	assert(!attempt && !allocations);
+	assert(ove_i2s_init(&bus, &storage, buf, buf + 8, &cfg) == OVE_OK);
+	ove_i2s_deinit(bus);
+	cfg.direction = OVE_I2S_DIR_TX;
+	assert(ove_i2s_init(&bus, &storage, buf, odd, &cfg) == OVE_OK);
+	assert(!ove_i2s_rx_buf(bus));
+	ove_i2s_deinit(bus);
+}
+
 int main(void)
 {
-	exercise(0, OVE_I2S_DIR_TXRX);
+	formats();
 	for (int fault = CLOCK; fault <= SAI_INIT; fault++) {
 		for (fail_at = 1; fail_at <= 2; fail_at++) {
 			failure = fault;
-			exercise(1, OVE_I2S_DIR_TXRX);
+			exercise(16, OVE_I2S_DIR_TXRX);
 			failure = NONE;
-			exercise(1, OVE_I2S_DIR_TXRX);
+			exercise(16, OVE_I2S_DIR_TXRX);
 		}
 	}
-	exercise(1, OVE_I2S_DIR_TX);
-	exercise(1, OVE_I2S_DIR_RX);
+	exercise(16, OVE_I2S_DIR_TX);
+	exercise(8, OVE_I2S_DIR_TXRX);
+	exercise(65528, OVE_I2S_DIR_TXRX);
 }
