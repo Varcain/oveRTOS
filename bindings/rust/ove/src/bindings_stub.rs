@@ -2193,7 +2193,7 @@ unsafe extern "C" {
     pub fn ove_fs_unlink(path: *const core::ffi::c_char) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Rename or move a file.\n\n Renames the file or directory at @p old_path to @p new_path. Both paths\n must reside on the same mounted volume. Use an unused destination name\n for portability. FAT backends reject a distinct existing entry while\n POSIX hosts may replace it. Results for names that refer to the same\n entry depend on the backend. Do not rely on atomic replacement or\n rollback after a media error.\n Never move a directory into its own subtree, even through an alias.\n\n @param[in] old_path  Absolute path of the existing file or directory.\n @param[in] new_path  Absolute path for the new name or location.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Rename or move a file.\n\n Use a destination on the same mounted volume. All backends refuse to\n replace a distinct existing entry, including a directory. If both paths\n name the same entry, the backend may accept or reject the rename.\n Do not rely on rollback after a media error.\n Never move a directory into its own subtree, even through an alias.\n\n @param[in] old_path  Absolute path of the existing file or directory.\n @param[in] new_path  Absolute path for the new name or location.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_fs_rename(
         old_path: *const core::ffi::c_char,
         new_path: *const core::ffi::c_char,

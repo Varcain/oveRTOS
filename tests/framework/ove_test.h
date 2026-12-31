@@ -414,6 +414,9 @@ int test_board_run(void);
 int test_gpio_run(void);
 int test_led_run(void);
 int test_fs_run(void);
+#ifndef CONFIG_OVE_ZERO_HEAP
+int test_fs_rename_run(void);
+#endif
 int test_static_define_run(void);
 int test_init_no_alloc_run(void);
 int test_app_run(void);

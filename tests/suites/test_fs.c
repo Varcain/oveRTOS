@@ -241,6 +241,18 @@ static void test_fs_unlink(void **state)
 	ove_fs_unmount(NULL);
 }
 
+static void check_file_contents(const char *path, const char *expected)
+{
+	ove_file_t f = NULL;
+	char buf[16];
+	size_t n = 0;
+	OVE_TEST_ASSERT_OK(fs_open(&f, path, OVE_FS_O_READ));
+	OVE_TEST_ASSERT_OK(ove_fs_read(f, buf, sizeof(buf), &n));
+	OVE_TEST_ASSERT_OK(fs_close(f));
+	assert_int_equal(n, strlen(expected));
+	assert_memory_equal(buf, expected, n);
+}
+
 static void test_fs_rename(void **state)
 {
 	(void)state;
@@ -248,26 +260,33 @@ static void test_fs_rename(void **state)
 
 	char dstpath[320];
 	snprintf(dstpath, sizeof(dstpath), "%s/dst", s_tmpdir);
-	const char payload[] = "preserve";
 	ove_file_t f = NULL;
 	OVE_TEST_ASSERT_OK(fs_open(&f, s_tmppath, OVE_FS_O_WRITE));
-	OVE_TEST_ASSERT_OK(ove_fs_write(f, payload, sizeof(payload), NULL));
+	OVE_TEST_ASSERT_OK(ove_fs_write(f, "source", 6, NULL));
 	OVE_TEST_ASSERT_OK(fs_close(f));
+	OVE_TEST_ASSERT_OK(fs_open(&f, dstpath, OVE_FS_O_WRITE | OVE_FS_O_CREATE));
+	OVE_TEST_ASSERT_OK(ove_fs_write(f, "keep", 4, NULL));
+	OVE_TEST_ASSERT_OK(fs_close(f));
+
+	assert_int_equal(ove_fs_rename(s_tmppath, dstpath), OVE_ERR_ALREADY_EXISTS);
+	check_file_contents(s_tmppath, "source");
+	check_file_contents(dstpath, "keep");
+	OVE_TEST_ASSERT_OK(ove_fs_unlink(dstpath));
+
+	OVE_TEST_ASSERT_OK(ove_fs_mkdir(dstpath));
+	assert_int_equal(ove_fs_rename(s_tmppath, dstpath), OVE_ERR_ALREADY_EXISTS);
+	check_file_contents(s_tmppath, "source");
+	OVE_TEST_ASSERT_OK(ove_fs_rmdir(dstpath));
 
 	OVE_TEST_ASSERT_OK(ove_fs_rename(s_tmppath, dstpath));
 	struct ove_fs_stat st;
 	assert_int_equal(ove_fs_stat(s_tmppath, &st), OVE_ERR_NOT_FOUND);
 	assert_int_not_equal(ove_fs_rename(s_tmppath, dstpath), OVE_OK);
+	check_file_contents(dstpath, "source");
 
-	/* The POSIX backend treats a same-name rename as a successful no-op. */
-	OVE_TEST_ASSERT_OK(ove_fs_rename(dstpath, dstpath));
-	char buf[sizeof(payload) + 1];
-	size_t n = 0;
-	OVE_TEST_ASSERT_OK(fs_open(&f, dstpath, OVE_FS_O_READ));
-	OVE_TEST_ASSERT_OK(ove_fs_read(f, buf, sizeof(buf), &n));
-	OVE_TEST_ASSERT_OK(fs_close(f));
-	assert_int_equal(n, sizeof(payload));
-	assert_memory_equal(buf, payload, sizeof(payload));
+	int rc = ove_fs_rename(dstpath, dstpath);
+	assert_true(rc == OVE_OK || rc == OVE_ERR_ALREADY_EXISTS);
+	check_file_contents(dstpath, "source");
 
 	ove_fs_unmount(NULL);
 }
@@ -386,6 +405,14 @@ static void test_fs_unmount(void **state)
 }
 
 /* ── runner ──────────────────────────────────────────────────────────── */
+
+int test_fs_rename_run(void)
+{
+	const struct CMUnitTest tests[] = {
+		cmocka_unit_test_setup_teardown(test_fs_rename, fs_setup, fs_teardown),
+	};
+	return cmocka_run_group_tests(tests, NULL, NULL);
+}
 
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 

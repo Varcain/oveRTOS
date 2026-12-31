@@ -244,10 +244,14 @@ int ove_fs_rename(const char *old_path, const char *new_path)
 	if (!old_path || !new_path) {
 		return OVE_ERR_INVALID_PARAM;
 	}
-	if (rename(old_path, new_path) != 0) {
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+	if (renameat2(AT_FDCWD, old_path, AT_FDCWD, new_path, RENAME_NOREPLACE) != 0) {
 		return ove_errno_to_ove(errno);
 	}
 	return OVE_OK;
+#else
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
 }
 
 int ove_fs_stat(const char *path, struct ove_fs_stat *out_stat)

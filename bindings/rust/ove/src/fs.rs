@@ -384,10 +384,10 @@ pub fn unlink_cstr(path: &CStr) -> Result<()> {
 
 /// Rename a file or directory.
 ///
-/// Use an unused name on the same volume. FAT backends reject a distinct
-/// existing entry while POSIX hosts may replace it. Results for aliases
-/// depend on the backend. Do not rely on atomic replacement or rollback
-/// after a media error.
+/// Use a destination on the same mounted volume. All backends refuse to
+/// replace a distinct existing entry, including a directory. If both paths
+/// name the same entry, the backend may accept or reject the rename.
+/// Do not rely on rollback after a media error.
 /// Never move a directory into its own subtree, even through an alias.
 pub fn rename(old_path: impl AsRef<[u8]>, new_path: impl AsRef<[u8]>) -> Result<()> {
     let old = Buffer::<PATH_CAPACITY>::from_bytes(old_path.as_ref())?;

@@ -563,10 +563,7 @@ int ove_fs_rename(const char *old_path, const char *new_path)
 	if (ret != OVE_OK) {
 		return ret;
 	}
-	if (rename(old_full, new_full) != 0) {
-		return ove_errno_to_ove(errno);
-	}
-	return OVE_OK;
+	return ove_errno_to_ove(-nx_rename_noreplace(old_full, new_full));
 }
 
 int ove_fs_stat(const char *path, struct ove_fs_stat *out_stat)

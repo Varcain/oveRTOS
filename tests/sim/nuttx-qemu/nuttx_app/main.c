@@ -11,7 +11,7 @@
 #include "framework/semihosting_exit.h"
 #endif
 #include <stdio.h>
-#if !defined(CONFIG_ARCH_SIM) && !defined(CONFIG_OVE_ZERO_HEAP)
+#ifndef CONFIG_OVE_ZERO_HEAP
 #include <sys/mount.h>
 #endif
 
@@ -27,19 +27,19 @@ int main(int argc, char *argv[])
 	(void)argc;
 	(void)argv;
 
-#ifndef CONFIG_ARCH_SIM
 #ifndef CONFIG_OVE_ZERO_HEAP
-	/* tmpfs at /tmp: the file-backed NVS suite keeps its keys there. The
-	 * NuttX sim already has one. */
+	/* Both runners need a mounted filesystem for rename and file-backed NVS. */
 	if (mount(NULL, "/tmp", "tmpfs", 0, NULL) != 0) {
 		printf("WARN: tmpfs mount at /tmp failed\n");
 	}
-#endif
 #endif
 
 #define OVE_SUITE(name, label)               \
 	printf("=== " label " Tests ===\n"); \
 	failures += test_##name##_run();
+#ifndef CONFIG_OVE_ZERO_HEAP
+#define OVE_SUITE_FS(name, label) OVE_SUITE(fs_rename, "FS Rename")
+#endif
 #include "framework/suites.inc"
 
 	printf("\n=== Summary: %d test group(s) had failures ===\n", failures);

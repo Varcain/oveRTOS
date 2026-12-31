@@ -1,29 +1,145 @@
 --- a/fs/vfs/fs_rename.c
 +++ b/fs/vfs/fs_rename.c
-@@ -53,5 +53,9 @@
- #ifdef FS_HAVE_RENAME
+@@ -51,6 +51,13 @@
+ #endif
 
+ #ifdef FS_HAVE_RENAME
++
 +#ifdef CONFIG_FS_FAT
 +extern const struct mountpt_operations g_fat_operations;
 +#endif
-+
++#ifdef CONFIG_FS_TMPFS
++extern const struct mountpt_operations g_tmpfs_operations;
++#endif
+
  /****************************************************************************
   * Private Functions
-  ****************************************************************************/
-@@ -336,6 +340,15 @@
+@@ -257,7 +264,8 @@
+
+ #ifndef CONFIG_DISABLE_MOUNTPOINT
+ static int mountptrename(FAR const char *oldpath, FAR struct inode *oldinode,
+-                         FAR const char *oldrelpath, FAR const char *newpath)
++                         FAR const char *oldrelpath, FAR const char *newpath,
++                         bool noreplace)
+ {
+   struct inode_search_s newdesc;
+   FAR struct inode *newinode;
+@@ -271,6 +279,20 @@
+
+   DEBUGASSERT(oldinode->u.i_mops);
+
++  /* Only these drivers check the original destination under lock. */
++
++  if (noreplace
++#ifdef CONFIG_FS_FAT
++      && oldinode->u.i_mops != &g_fat_operations
++#endif
++#ifdef CONFIG_FS_TMPFS
++      && oldinode->u.i_mops != &g_tmpfs_operations
++#endif
++     )
++    {
++      return -ENOSYS;
++    }
++
+   /* If the file system does not support the rename() method, then bail now.
+    * As of this writing, only NXFFS does not support the rename method.  A
+    * good fallback might be to copy the oldrelpath to the correct location,
+@@ -306,6 +328,12 @@
+   if (oldinode != newinode)
+     {
+       ret = -EXDEV;
++      goto errout_with_newinode;
++    }
++
++  if (noreplace && *newrelpath == '\0')
++    {
++      ret = -EEXIST;
+       goto errout_with_newinode;
+     }
+
+@@ -335,8 +363,8 @@
+     {
        struct stat buf;
 
-       ret = oldinode->u.i_mops->stat(oldinode, newrelpath, &buf);
+-      ret = oldinode->u.i_mops->stat(oldinode, newrelpath, &buf);
 -      if (ret >= 0)
-+
-+      /* FAT checks the original name under its lock.  A case alias
-+       * could otherwise unlink the source or move it into itself.
-+       */
-+
-+      if (ret >= 0
-+#ifdef CONFIG_FS_FAT
-+          && oldinode->u.i_mops != &g_fat_operations
-+#endif
-+         )
++      if (!noreplace &&
++          oldinode->u.i_mops->stat(oldinode, newrelpath, &buf) >= 0)
          {
            /* Is the directory entry a directory? */
+
+@@ -450,18 +478,15 @@
+ #endif /* CONFIG_DISABLE_MOUNTPOINT */
+
+ /****************************************************************************
+- * Public Functions
+- ****************************************************************************/
+-
+-/****************************************************************************
+- * Name: rename
++ * Name: rename_common
+  *
+  * Description:
+  *   Rename a file or directory.
+  *
+  ****************************************************************************/
+
+-int rename(FAR const char *oldpath, FAR const char *newpath)
++static int rename_common(FAR const char *oldpath, FAR const char *newpath,
++                         bool noreplace)
+ {
+   struct inode_search_s olddesc;
+   FAR struct inode *oldinode;
+@@ -499,13 +524,14 @@
+
+   if (INODE_IS_MOUNTPT(oldinode) && *olddesc.relpath != '\0')
+     {
+-      ret = mountptrename(oldpath, oldinode, olddesc.relpath, newpath);
++      ret = mountptrename(oldpath, oldinode, olddesc.relpath, newpath,
++                          noreplace);
+     }
+   else
+ #endif /* CONFIG_DISABLE_MOUNTPOINT */
+ #ifndef CONFIG_DISABLE_PSEUDOFS_OPERATIONS
+     {
+-      ret = pseudorename(oldpath, oldinode, newpath);
++      ret = noreplace ? -ENOSYS : pseudorename(oldpath, oldinode, newpath);
+     }
+ #else
+     {
+@@ -519,6 +545,21 @@
+   RELEASE_SEARCH(&olddesc);
+
+ errout:
++  return ret;
++}
++
++/****************************************************************************
++ * Public Functions
++ ****************************************************************************/
++
++int nx_rename_noreplace(FAR const char *oldpath, FAR const char *newpath)
++{
++  return rename_common(oldpath, newpath, true);
++}
++
++int rename(FAR const char *oldpath, FAR const char *newpath)
++{
++  int ret = rename_common(oldpath, newpath, false);
+   if (ret < 0)
+     {
+       set_errno(-ret);
+--- a/include/nuttx/fs/fs.h
++++ b/include/nuttx/fs/fs.h
+@@ -1919,6 +1919,10 @@
+
+ int nx_unlink(FAR const char *pathname);
+
++/* Rename without replacing an entry.  Returns zero or a negated errno. */
++
++int nx_rename_noreplace(FAR const char *oldpath, FAR const char *newpath);
++
+ /****************************************************************************
+  * Name: file_pipe
+  *

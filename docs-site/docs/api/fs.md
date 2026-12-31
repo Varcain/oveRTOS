@@ -62,11 +62,11 @@ graph TD
 | `ove_fs_unlink` | `(path) → int` | Delete a file by path |
 | `ove_fs_rename` | `(old_path, new_path) → int` | Rename a file or directory on the same volume |
 
-Use an unused destination name for portable renames. The FAT backends reject
-a distinct existing entry, while POSIX hosts may replace it. Two paths can
-name the same entry, for example `/cfg` and `/CFG` on FAT. The backend may
-accept or reject such a rename. Do not rely on atomic replacement or
-rollback after a media error.
+All backends refuse to replace a distinct existing entry. An existing
+directory at the destination also causes the rename to fail, even if it
+is empty. Two paths can name the same entry, for example `/cfg` and
+`/CFG` on FAT. The backend may accept or reject such a rename.
+Do not rely on rollback after a media error.
 Never move a directory into its own subtree, even through an alias.
 
 ## Directory Operations
