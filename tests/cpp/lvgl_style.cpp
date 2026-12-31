@@ -8,14 +8,54 @@
 
 #include <ove/lvgl.hpp>
 #include <cstdio>
+#include <cstdlib>
 #include <optional>
 #include <utility>
 
 using namespace ove::lvgl;
 
+static bool registered(lv_timer_t *raw)
+{
+	for (auto *t = lv_timer_get_next(nullptr); t; t = lv_timer_get_next(t))
+		if (t == raw)
+			return true;
+	return false;
+}
+
+static bool check_timer()
+{
+	static int fires = 0;
+	lv_timer_t *raw;
+	{
+		Timer timer([](lv_timer_t *) { ++fires; }, 1);
+		if (!timer)
+			return false;
+		raw = timer.get();
+		timer.repeat_count(1);
+		for (int expected = 1; expected <= 2; ++expected) {
+			lv_tick_inc(1);
+			lv_timer_handler();
+			if (!registered(raw)) {
+				// Skip the destructor if LVGL already freed the timer.
+				std::fprintf(stderr, "LVGL deleted the owned timer at expiry\n");
+				std::_Exit(1);
+			}
+			if (fires != expected || !lv_timer_get_paused(raw))
+				return false;
+			if (expected == 1)
+				timer.reset().repeat_count(1).resume();
+		}
+	}
+	return !registered(raw);
+}
+
 int main()
 {
 	lv_init();
+	if (!check_timer()) {
+		std::fprintf(stderr, "LVGL timer lifecycle failed\n");
+		return 1;
+	}
 	auto *display = lv_display_create(320, 240);
 	auto *parent = lv_obj_create(lv_screen_active());
 	auto *raw = lv_button_create(parent);

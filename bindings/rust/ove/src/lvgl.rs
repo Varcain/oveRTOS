@@ -3123,7 +3123,10 @@ unsafe impl Sync for Group {}
 /// not reentrant and you will deadlock. Prefer `Timer` over `ove::Timer`
 /// for UI-update ticks that only touch LVGL state.
 ///
-/// Dropping the `Timer` deletes the underlying `lv_timer_t`.
+/// Finite timers pause after the last callback. Set a new repeat count
+/// and call `resume()` to rearm. Raw pointers are borrowed, including in
+/// callbacks. Never delete the timer directly or change auto-delete.
+/// Drop the owner under the LVGL lock before LVGL shutdown.
 pub struct Timer {
     raw: *mut bindings::lv_timer_t,
 }
@@ -3133,18 +3136,20 @@ impl Timer {
     ///
     /// # Safety
     /// `cb` must be an `extern "C" fn(*mut lv_timer_t)` and `user_data`
-    /// must remain valid until the timer is dropped or its repeat count
-    /// reaches zero.
+    /// must remain valid until the timer is dropped, even while paused.
     pub fn new(
         cb: bindings::lv_timer_cb_t,
         period_ms: u32,
         user_data: *mut core::ffi::c_void,
     ) -> Self {
         let raw = unsafe { bindings::lv_timer_create(cb, period_ms, user_data) };
+        if !raw.is_null() {
+            unsafe { bindings::lv_timer_set_auto_delete(raw, false) };
+        }
         Self { raw }
     }
 
-    /// Returns the raw `lv_timer_t *` for FFI interop.
+    /// Returns the borrowed `lv_timer_t *` for FFI interop.
     pub fn as_raw(&self) -> *mut bindings::lv_timer_t {
         self.raw
     }
@@ -3179,7 +3184,7 @@ impl Timer {
         self
     }
 
-    /// Fluent: make the timer ready to fire on the next handler pass.
+    /// Make the timer ready to fire without resuming a paused timer.
     pub fn ready(&self) -> &Self {
         unsafe { bindings::lv_timer_ready(self.raw) };
         self
@@ -4446,9 +4451,7 @@ impl Timer {
     /// an internal trampoline calls it with no arguments.
     pub fn new_fn(callback: fn(), period_ms: u32) -> Self {
         let ud = callback as *mut core::ffi::c_void;
-        let raw =
-            unsafe { bindings::lv_timer_create(Some(lvgl_timer_trampoline_fn), period_ms, ud) };
-        Self { raw }
+        Self::new(Some(lvgl_timer_trampoline_fn), period_ms, ud)
     }
 }
 

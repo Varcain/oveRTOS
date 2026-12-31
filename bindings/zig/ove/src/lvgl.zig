@@ -3366,13 +3366,20 @@ pub const Group = struct {
 /// reentrant and a recursive acquire will deadlock. Prefer this over
 /// `ove.Timer` for UI updates that only touch LVGL state.
 ///
-/// Call `deinit()` once to free the underlying timer.
+/// Finite timers pause after the last callback. Set a new repeat count
+/// and call `resume_()` to rearm. Raw pointers are borrowed, including in
+/// callbacks. Never delete the timer directly or change auto-delete.
+///
+/// Keep one owning value. Call `deinit()` on that value under the LVGL
+/// lock before LVGL shutdown. Keep callback data valid through cleanup.
 pub const Timer = struct {
     raw: ?*c.lv_timer_t,
 
     /// Create and start an LVGL timer. Returns the wrapper.
     pub fn create(cb: c.lv_timer_cb_t, period_ms: u32, user_data: ?*anyopaque) Timer {
-        return .{ .raw = c.lv_timer_create(cb, period_ms, user_data).? };
+        const timer = c.lv_timer_create(cb, period_ms, user_data).?;
+        c.lv_timer_set_auto_delete(timer, false);
+        return .{ .raw = timer };
     }
 
     /// Delete the underlying `lv_timer_t`. Call once per Timer.
@@ -3417,7 +3424,7 @@ pub const Timer = struct {
         return self;
     }
 
-    /// Make the timer ready to fire on the next handler pass. Returns `self`.
+    /// Make the timer ready to fire without resuming a paused timer. Returns `self`.
     pub fn ready(self: Timer) Timer {
         c.lv_timer_ready(self.raw);
         return self;

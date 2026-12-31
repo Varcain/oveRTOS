@@ -1,0 +1,40 @@
+// Copyright (C) 2026 Kamil Lulko <kamil.lulko@gmail.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+const testing = @import("std").testing;
+const ove = @import("ove");
+const c = ove.ffi;
+
+var fires: usize = 0;
+
+fn fired(_: ?*c.lv_timer_t) callconv(.c) void {
+    fires += 1;
+}
+
+fn registered(raw: *c.lv_timer_t) bool {
+    var next = c.lv_timer_get_next(null);
+    while (next) |timer| : (next = c.lv_timer_get_next(timer)) {
+        if (timer == raw) return true;
+    }
+    return false;
+}
+
+test "finite LVGL timers pause at expiry and remain owned until deinit" {
+    c.lv_init();
+    defer c.lv_deinit();
+    var timer = ove.lvgl.Timer.create(fired, 1, null);
+    const raw = timer.raw.?;
+    _ = timer.repeatCount(1);
+    for (1..3) |expected| {
+        c.lv_tick_inc(1);
+        _ = c.lv_timer_handler();
+        try testing.expect(registered(raw));
+        try testing.expectEqual(expected, fires);
+        try testing.expect(c.lv_timer_get_paused(raw));
+        if (expected == 1) _ = timer.reset().repeatCount(1).resume_();
+    }
+    timer.deinit();
+    try testing.expect(!registered(raw));
+    try testing.expect(timer.raw == null);
+    timer.deinit();
+}

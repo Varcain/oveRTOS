@@ -602,7 +602,7 @@ def test_rust_async_sem_sanitize(ove_dir, output_dir):
 
 
 def _test_rust_lvgl(ove_dir, output_dir, sanitize=False):
-    """Exercise Rust text/Canvas ownership and C++ styles with native LVGL."""
+    """Exercise Rust and C++ ownership with native LVGL."""
     suite = "rust-lvgl-sanitize" if sanitize else "rust-lvgl"
     result = TestResults(suite=suite)
     for clib in ([False, True] if sanitize else [False]):
@@ -639,11 +639,10 @@ def _test_rust_lvgl(ove_dir, output_dir, sanitize=False):
                 [os.path.join(native, "lvgl_style")], env=env, timeout=30)
             result.passed += int(style == 0)
             result.failed += int(style != 0)
-            # Legacy text exhaustion checks intentionally depend on the fixed
-            # pool. The CLIB lane targets Canvas suballocation lifetimes.
-            if clib:
-                command.append("canvas::")
             command += ["--", "--test-threads=1"]
+            # Legacy text exhaustion checks intentionally depend on the fixed pool.
+            if clib:
+                command += ["canvas::", "timer::"]
             rc = _run_owned_test_process(command, env=env, timeout=300)
             result.passed += int(rc == 0)
             result.failed += int(rc != 0)
@@ -1834,6 +1833,25 @@ def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=Fa
         "-I" + os.path.join(ove_dir, "tests", "host", "posix", "include"),
         "-I" + os.path.join(ove_dir, "tests", "host"),
     ]
+    lvgl_dir = os.path.join(ove_dir, "dl", "lvgl")
+    if not os.path.isfile(os.path.join(lvgl_dir, "lvgl.h")):
+        download.ensure_lvgl(ove_dir)
+    native = os.path.join(output_dir, "tests", output_subdir + "_lvgl_c")
+    _cmake_build(os.path.join(ove_dir, "tests", "rust_lvgl"), native,
+                 extra_args=["-DOVE_ZERO_HEAP=" + ("ON" if zero_heap else "OFF")])
+    lvgl = [zig, "test", *flags, "-Mroot=" + os.path.join(zig_test_dir, "lvgl_timer.zig"),
+            "-DLV_CONF_INCLUDE_SIMPLE=1", "-Move=" + zig_bindings,
+            "-I" + os.path.join(native, "generated"), "-I" + gen_dir, *includes, "-I" + lvgl_dir,
+            "-I" + os.path.join(ove_dir, "dl"), "-L" + os.path.join(native, "lvgl", "lib"),
+            "-llvgl", "-L" + native, "-love_lvgl_text_test", "-lpthread", "-lm", "-lc"]
+    rc = _run_owned_test_process(lvgl, env=None, timeout=120)
+    if rc == 0:
+        result.passed += 1
+    else:
+        logger.error("Zig LVGL timer failed with status %d", rc)
+        result.failed += 1
+        result.failed_names.append("lvgl_timer")
+
     # Omit the generated include directory, including its zero-heap config.
     mode = ["-DCONFIG_OVE_ZERO_HEAP=1"] if zero_heap else []
     analysis = ["-DOVE_ZIG_ANALYSIS_ONLY=1"]

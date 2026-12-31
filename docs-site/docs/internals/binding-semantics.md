@@ -1231,9 +1231,8 @@ state it the same way, including where an engine does **not** guarantee it.
 
 ## LVGL
 
-LVGL is a C library; the bindings provide **thin, non-owning** wrappers plus a
-lock for thread safety. The wrappers do not own the underlying `lv_obj_t` — they
-are value-sized views; deleting the widget tree is an explicit `.del()`.
+LVGL widget wrappers are **non-owning** views of an `lv_obj_t`. Delete the
+widget tree explicitly with `.del()`. LVGL timer wrappers own their timers.
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
@@ -1242,7 +1241,8 @@ are value-sized views; deleting the widget tree is an explicit `.del()`.
 | `tick(ms)` / `handler()` | `void` | `void` | `void` |
 | Widget create | `Label::create(parent)` | `Label::create(parent)` | `Label.create(parent)` |
 | Chaining | CRTP mixins | blanket traits (`Layout`/`Styleable`/…) | comptime mixin fns |
-| Ownership | non-owning view | non-owning `Copy` | non-owning value |
+| Widget ownership | non-owning view | non-owning `Copy` | non-owning value |
+| Timer cleanup | `~Timer` | `Drop` | `deinit()` on the single owning value |
 | Delete tree | `.del()` | `.del()` | `.del()` |
 | Canvas pixel backing | borrowed native buffer | copied `CanvasBuffer` or initialized `allocate_buffer`, native widget owns pixels | borrowed native buffer |
 | Typed constants | `LV_ALIGN_*` / `LV_PALETTE_*` (C macros) | `lvgl::ALIGN_*` / `Palette` | `lvgl.ALIGN_*` / `lvgl.PALETTE_*` |
@@ -1250,6 +1250,12 @@ are value-sized views; deleting the widget tree is an explicit `.del()`.
 
 **Contract notes**
 
+- Finite LVGL timers pause after the last callback. To rearm, set a new
+  repeat count and call `resume()` (Zig `resume_()`). Neither `reset()` nor
+  `ready()` resumes a paused timer. Raw timer pointers are borrowed, including
+  in callbacks. Never delete the timer directly or change auto-delete.
+  Keep callback data valid through owner cleanup. Hold the LVGL lock for
+  timer operations, including cleanup before LVGL shutdown.
 - Rust Canvas views are `Copy` and pixel storage belongs to the native widget:
   `set_buffer` copies tightly packed rows, `allocate_buffer` creates zeroed
   pixels, both use LVGL's pool and return `Result` (`InvalidParam` for bad

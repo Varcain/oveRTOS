@@ -3415,7 +3415,12 @@ static_assert(sizeof(Screen) == sizeof(void *), "Screen must be pointer-sized");
  * @warning Do NOT call `lvgl::lock()` / construct `LvglGuard` from inside
  *          a timer callback — the LVGL mutex is not reentrant.
  *
- * @note Non-copyable, movable. Owns the underlying `lv_timer_t *`.
+ * Finite timers pause after the last callback. Set a new repeat count
+ * and call `resume()` to rearm. Raw pointers are borrowed, including
+ * in callbacks. Never delete the timer directly or change auto-delete.
+ *
+ * @note Non-copyable, movable. Destroy the owner under the LVGL lock
+ *       before LVGL shutdown. Keep callback data valid through cleanup.
  */
 class Timer
 {
@@ -3434,6 +3439,8 @@ class Timer
 	Timer(lv_timer_cb_t cb, uint32_t period_ms, void *user_data = nullptr)
 		: timer_(lv_timer_create(cb, period_ms, user_data))
 	{
+		if (timer_)
+			lv_timer_set_auto_delete(timer_, false);
 	}
 
 	~Timer() noexcept
@@ -3463,7 +3470,7 @@ class Timer
 		return *this;
 	}
 
-	/** @brief Returns the raw `lv_timer_t *` for FFI interop. */
+	/** @brief Returns the borrowed `lv_timer_t *` for FFI interop. */
 	lv_timer_t *get() const
 	{
 		return timer_;
@@ -3518,7 +3525,7 @@ class Timer
 		return *this;
 	}
 
-	/** @brief Makes the timer ready to fire on the next `lv_timer_handler()` pass. */
+	/** @brief Makes the timer ready to fire without resuming a paused timer. */
 	Timer &ready()
 	{
 		if (timer_)

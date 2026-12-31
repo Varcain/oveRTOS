@@ -426,3 +426,4 @@ fn observer_replacement_and_delete_events() -> Result<()> {
 }
 
 mod canvas;
+mod timer;
