@@ -44,19 +44,23 @@ class GuestSlotsTest(unittest.TestCase):
                 self.assertIn("LXP_NREG=8 LXP_DYN_POOL_SIZE=0x200000u OVE_LXP_POOL_BYTES=0x580000u", text)
                 self.assertIn("OVE_LXP_POOL_CLASSES={0x200000u, 1u}, {0x80000u, 7u}", text)
 
-    def test_qtmusic_eligibility(self):
+    def _qtmusic_symbols(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Config.in"
             path.write_text("".join(f'config OVE_{name}\n    bool "enable"\n    default n\n'
                                     for name in ("APP_LINUX_INTEROP", "BOARD_QEMU_MPS2_AN500",
                                                  "RTOS_FREERTOS", "RTOS_NUTTX", "RTOS_ZEPHYR",
-                                                 "SIM_WEB"))
+                                                 "BOARD_STM32F746G_DISCO", "SIM_WEB"))
                             + 'config ZEPHYR_FPU\n    bool "fpu"\n    default y\n'
                             + f'source "{ROOT}/config/Config.in.modules"\n')
             syms = kconfiglib.Kconfig(str(path), warn=False).syms
         syms["OVE_APP_LINUX_INTEROP"].set_value(2)
-        syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         syms["OVE_LINUX"].set_value(2)
+        return syms
+
+    def test_qtmusic_eligibility(self):
+        syms = self._qtmusic_symbols()
+        syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         self.assertIn("OVE_LINUX_QTMUSIC", syms)
         qt = syms["OVE_LINUX_QTMUSIC"]
 
@@ -88,6 +92,45 @@ class GuestSlotsTest(unittest.TestCase):
         self.assertEqual(qt.str_value, "n")
         syms["OVE_LINUX_QEMU_PSRAM_256M"].set_value(0)
         self.assertEqual(qt.str_value, "y")
+
+    def test_f746_qtmusic_eligibility(self):
+        syms = self._qtmusic_symbols()
+        for name in ("BOARD_STM32F746G_DISCO", "LINUX_ROOTFS_QSPI", "LINUX_DEV", "LINUX_DEV_FB"):
+            syms["OVE_" + name].set_value(2)
+        qt = syms["OVE_LINUX_QTMUSIC"]
+        for rtos in ("FREERTOS", "NUTTX", "ZEPHYR"):
+            engine = syms["OVE_RTOS_" + rtos]
+            engine.set_value(2)
+            self.assertEqual(syms["OVE_LINUX_GUEST_FLOAT_ABI_HARD"].str_value, "y")
+            self.assertEqual(qt.str_value, "n")
+            qt.set_value(2)
+            self.assertEqual(qt.str_value, "y" if rtos == "FREERTOS" else "n")
+            self.assertFalse(syms["OVE_LINUX_GUEST_SLOTS"].visibility)
+            engine.set_value(0)
+        syms["OVE_RTOS_FREERTOS"].set_value(2)
+        for name in ("APP_LINUX_INTEROP", "LINUX_ROOTFS_QSPI", "LINUX_DEV_FB"):
+            syms["OVE_" + name].set_value(0)
+            self.assertEqual(qt.str_value, "n")
+            syms["OVE_" + name].set_value(2)
+            self.assertEqual(qt.str_value, "y")
+        syms["OVE_LINUX_GUEST_FLOAT_ABI_SOFT"].set_value(2)
+        self.assertEqual(qt.str_value, "n")
+
+    def test_f746_qtmusic_slots(self):
+        for remote in (False, True):
+            config = dict(CONFIG_OVE_BOARD_QEMU_MPS2_AN500=False, CONFIG_OVE_BOARD_STM32F746G_DISCO=True,
+                          CONFIG_OVE_APP_LINUX_INTEROP=True, CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD=True,
+                          CONFIG_OVE_LINUX_ROOTFS_QSPI=True, CONFIG_OVE_LINUX_DEV_FB=True,
+                          CONFIG_OVE_LINUX_NETFS_EXEC=remote)
+            stock = render_cmake(**config)
+            self.assertIn(f"LXP_NREG={9 if remote else 11}", stock)
+            self.assertNotIn("OVE_LXP_POOL", stock)
+            qt = render_cmake(**config, CONFIG_OVE_LINUX_QTMUSIC=True)
+            for definition in ("LXP_NREG=5", "LXP_DYN_POOL_SIZE=0x200000u", "OVE_LXP_POOL_BYTES=0x400000u",
+                               "OVE_LXP_POOL_CLASSES={0x200000u, 1u}, {0x80000u, 4u}"):
+                self.assertEqual(qt.count(definition.split("=")[0] + "="), 1)
+                self.assertIn(definition, qt)
+            self.assertEqual("LXP_PROG_REGION_SIZE=0x20000u" in qt, not remote)
 
     def test_qtmusic_slot_defaults(self):
         for rtos in ("FREERTOS", "NUTTX", "ZEPHYR"):

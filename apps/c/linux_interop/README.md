@@ -46,6 +46,40 @@ Use `curl` or `wget` for downloads because the guest shell cannot run
 `wcurl`. The minimal init omits the unused `rcK` and `S01seedrng` scripts
 and skips remounting the already writable root overlay.
 
+## Qt music player on STM32F746G-Discovery
+
+The FreeRTOS Full profile offers the Qt player as an opt-in. Keep the
+default hard-float guest ABI, QSPI rootfs and framebuffer enabled. In
+`ove menuconfig`, select **Include the Qt music player in linux_interop**
+under **oveRTOS Modules** and save `CONFIG_OVE_LINUX_QTMUSIC=y`.
+
+```sh
+ove defconfig-fragments stm32f746g-discovery.freertos.linux_interop
+ove menuconfig
+ove all
+```
+
+The first build compiles Qt 5 in the separate
+`overtos_fdpic_hardfloat-linux_interop` Buildroot profile. Connect ST-LINK
+and program both the 16 MiB QSPI flash and the internal firmware from
+the repository root.
+
+```sh
+boards/stm32f746g-discovery/freertos/flash-qspi.sh \
+    output/stm32f746g-discovery/freertos/linux_interop/build/rootfs.cpio
+ove flash
+```
+
+Log in over the ST-LINK serial port at 115200 baud with `root` / `root`.
+Run `qtmusic` in the default guest shell to display the player on the LCD.
+The demo animates the controls and spectrum without audio output.
+
+The launcher requests the only 2 MiB slot. Four 512 KiB slots remain for
+init, the shell and other processes, so background jobs and pipelines
+can exhaust the available slots. To restore the standard layout, disable
+Qt, rebuild and flash both images using the `overtos_fdpic_hardfloat`
+rootfs.
+
 ## TCP loopback with iperf3
 
 On AN500 (FreeRTOS, NuttX, and Zephyr), native and Web builds reserve 320 KiB

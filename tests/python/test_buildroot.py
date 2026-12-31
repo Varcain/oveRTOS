@@ -270,6 +270,25 @@ class EnsureRootfsTest(unittest.TestCase):
         ws.config["CONFIG_OVE_LINUX_QTMUSIC"] = False
         self.assertEqual(buildroot._output(ws), str(self.private))
 
+    def test_hardfloat_qtmusic_layer(self):
+        ws = self.ws
+        ws.app_name = "linux_interop"
+        ws.app_dir = str(ROOT / "apps/c/linux_interop")
+        ws.config["CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD"] = True
+        self.assertEqual(buildroot.profile(ws), "overtos_fdpic_hardfloat")
+        ws.config["CONFIG_OVE_LINUX_QTMUSIC"] = True
+        self.assertEqual(buildroot.profile(ws), "overtos_fdpic_hardfloat-linux_interop")
+        app = buildroot._layers(ws)["app"]
+        self.assertIn("BR2_TOOLCHAIN_BUILDROOT_WCHAR=y", app)
+        self.assertIn("BR2_PACKAGE_OVERTOS_QTMUSIC=y", app)
+        hooks = next(line for line in app if line.startswith("BR2_ROOTFS_POST_BUILD_SCRIPT="))
+        self.assertIn("board/overtos/post-build.sh board/overtos/post-build-hardfloat.sh "
+                      "board/overtos/qt/post-build.sh", hooks)
+        ws.config["CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD"] = False
+        soft = buildroot._layers(ws)["app"]
+        self.assertNotIn("BR2_TOOLCHAIN_BUILDROOT_WCHAR=y", soft)
+        self.assertNotIn("post-build-hardfloat.sh", " ".join(soft))
+
     def test_qtmusic_post_build_commands(self):
         target = self.root / "target"
         hook = ROOT / "apps/c/linux_interop/qtmusic/post-build.py"

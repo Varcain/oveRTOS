@@ -158,8 +158,13 @@ def _layers(ws):
     app = _lines(ws.app_dir, "app.yaml")
     if get_bool(ws.config, "CONFIG_OVE_LINUX_QTMUSIC"):
         root = Path(ws.app_dir) / "qtmusic"
-        app.extend(line.replace("@QTMUSIC@", str(root))
-                   for line in _workspace_lines(root / "buildroot.config"))
+        qt = _workspace_lines(root / "buildroot.config")
+        if get_bool(ws.config, "CONFIG_OVE_LINUX_GUEST_FLOAT_ABI_HARD"):
+            # The Qt hook list replaces the base list. Keep the hard-float ABI audit.
+            hook = "board/overtos/qt/post-build.sh"
+            qt = [line.replace(hook, f"board/overtos/post-build-hardfloat.sh {hook}") for line in qt]
+            qt.append("BR2_TOOLCHAIN_BUILDROOT_WCHAR=y")
+        app.extend(line.replace("@QTMUSIC@", str(root)) for line in qt)
     return {"board": _lines(ws.board_dir, "board.yaml"),
             "app": app,
             "workspace": _workspace_lines(_workspace_config(ws))}
