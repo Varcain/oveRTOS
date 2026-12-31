@@ -233,7 +233,9 @@ void SysTick_Handler(void)
 }
 
 static StaticTask_t runner_tcb;
-static StackType_t runner_stack[configMINIMAL_STACK_SIZE * 8];
+/* Keep the runner in DTCM so the full test heap fits in SRAM. */
+static StackType_t runner_stack[configMINIMAL_STACK_SIZE * 8]
+	__attribute__((section(".host_stacks.runner_stack"), aligned(portBYTE_ALIGNMENT)));
 
 #if defined(OVE_HW) && defined(CONFIG_OVE_ZERO_HEAP)
 /* Renode supplies SDRAM directly. On silicon, initialize the FMC for

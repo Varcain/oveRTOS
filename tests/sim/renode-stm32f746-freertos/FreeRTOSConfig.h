@@ -15,7 +15,6 @@
  * core_cm7.h) — do not redefine here; it would fight -Wredefined-macros
  * because CMSIS uses `1U` and we'd use `1`. */
 
-/* Renode runs near wall-clock speed and its NVIC clocks SysTick at 216 MHz. */
 /* Per-task errno through picolibc's TLS (FreeRTOS.h pulls in picolibc-freertos.h). */
 #define configUSE_PICOLIBC_TLS 1
 #define configUSE_PREEMPTION 1
@@ -23,7 +22,12 @@
 #define configUSE_IDLE_HOOK 0
 #define configUSE_TICK_HOOK 1 /* ove_test_run_in_isr(), sim_main.c */
 #define configUSE_DAEMON_TASK_STARTUP_HOOK 0
+/* Hardware keeps the reset HSI. Renode clocks its NVIC at 216 MHz. */
+#ifdef OVE_HW
+#define configCPU_CLOCK_HZ ((unsigned long)16000000)
+#else
 #define configCPU_CLOCK_HZ ((unsigned long)216000000)
+#endif
 #define configTICK_RATE_HZ ((TickType_t)1000)
 #define configMINIMAL_STACK_SIZE ((configSTACK_DEPTH_TYPE)256)
 #define configMAX_TASK_NAME_LEN 16

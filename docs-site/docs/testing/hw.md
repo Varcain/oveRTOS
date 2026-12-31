@@ -1,7 +1,7 @@
 # Hardware-in-the-loop testing
 
-The HW layer flashes the same firmware that the [Renode layer](renode.md)
-emulates onto a real STM32F746G-Discovery board, then captures the
+The HW layer builds firmware from the [Renode fixtures](renode.md),
+flashes it onto a real STM32F746G-Discovery board, then captures the
 on-board ST-LINK VCP (USART1) over `/dev/ttyACMx` to read back the
 CMocka summary.  It catches bugs Renode's models can't represent —
 real PHY autonegotiation, real silicon timing, real watchdog reset.
@@ -70,7 +70,7 @@ flowchart LR
 
 Source: `config/ove-cli/ove/testing/hardware.py::_run_hw_stm32f746` plus six thin
 wrappers (`test_hw_stm32f746_*`).  Build helpers are reused from the
-Renode runner — only the runner step differs.
+Renode runner with hardware options for FreeRTOS.
 
 ### Why the double pre-flash drain
 
@@ -90,7 +90,7 @@ zero of the new firmware — no boot-output loss.
 
 ### `OVE_HW=ON` build switch
 
-FreeRTOS HW builds toggle two things via `-DOVE_HW=ON`:
+FreeRTOS builds use `-DOVE_HW=ON` to select the hardware fixture.
 
 1. `tests/sim/renode-stm32f746-freertos/CMakeLists.txt` switches the
    toolchain shim from `boards/qemu-mps2-an500/cmake/arm-none-eabi.cmake`
@@ -101,6 +101,13 @@ FreeRTOS HW builds toggle two things via `-DOVE_HW=ON`:
 2. `usart1_io.c` is linked instead of `semihosting_io.c`.  The new
    shim re-targets libc's `_write` to a blocking
    `HAL_UART_Transmit` on USART1 (PA9/PB7 @ 115200).
+3. The fixture keeps the 16 MHz internal oscillator selected at reset.
+   FreeRTOS uses this clock for a 1 kHz SysTick (reload 15,999).
+   Renode models a 216 MHz SysTick source (reload 215,999).
+
+On hardware and Renode, both FreeRTOS modes place the 8 KiB test
+runner stack in DTCM. This leaves room in SRAM for the 75 KiB
+FreeRTOS heap in the heap build.
 
 The FreeRTOS zero-heap hardware target also sets `OVE_ZERO_HEAP=ON`.
 It reserves a libc arena for CMocka in SDRAM and initializes the FMC
@@ -168,10 +175,13 @@ unverified.
 
 ### `test_hw_time_sleep_accuracy`
 
-`ove_thread_sleep_ms(1000)` bracketed by `ove_time_get_us`; asserts
-the delta sits in `[990 ms, 1010 ms]` (±1 %).  Catches PLL
-miscompute, AHB prescaler bugs, missing HSE.  Renode's virtual
-clock is fake — these failure modes are invisible there.
+The test checks that `ove_thread_sleep_ms(1000)` takes 990–1010 ms
+according to `ove_time_get_us`. Both calls use SysTick, so a wrong
+reload can pass this check. The test also counts core cycles with
+`DWT->CYCCNT` during the same sleep and expects one second at the
+nominal HCLK reported by `HAL_RCC_GetHCLKFreq()`, within ±1 %.
+This checks tick calibration. Absolute oscillator accuracy requires
+an external time reference.
 
 ### `test_hw_dwt_cycle_counter`
 
@@ -200,16 +210,14 @@ load-bearing on HW.
 ## What HW *can't* test (deferred)
 
 `tests/suites/test_renode_stm32_obs.c` and
-`test_renode_stm32_periph.c` skip three Renode-stimulus tests on
+`test_renode_stm32_periph.c` skip three tests on
 HW (`#ifndef OVE_HW`):
 
+- `test_disabling_exti_line_preserves_shared_vector_peer` — floating
+  PA5 and PA6 can cause an interrupt storm on the shared EXTI vector.
 - `test_external_irq_trigger` — needs host-side stimulus injection
   (`sysbus.gpioPortA OnGPIO 0 true` in test.resc); no equivalent on
   silicon.
-- `test_renode_i2c_ft5336_probe` — works on the real FT5336 chip,
-  but needs I2C3 GPIO MspInit (`PH7`/`PH8`) which the test target
-  doesn't link yet.  Re-enable once `bus_msp_init.c` lands in the
-  HW build.
 - `test_renode_spi_loopback` — `SPI.SPILoopback` is a Renode-only
   peripheral.  No physical loopback wire on the Discovery.
 

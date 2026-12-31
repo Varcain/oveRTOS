@@ -13,10 +13,9 @@
  * ways only when run against actual silicon.
  *
  * Coverage:
- *   1. Wall-clock accuracy of `ove_thread_sleep_ms` — verifies
- *      SysTick @ HCLK/configTICK_RATE_HZ is calibrated correctly.
- *      Renode's virtual time is fake, so PLL/prescaler bugs are
- *      undetectable there.
+ *   1. Sleep duration in kernel time and core cycles — verifies
+ *      SysTick calibration against the nominal HCLK. This cannot
+ *      measure absolute oscillator accuracy.
  *   2. DWT cycle counter actually advances — `freertos_time.c::
  *      ove_time_delay_us` busy-waits on `DWT->CYCCNT`, which
  *      Renode 1.16's STM32F7 model leaves stuck at 0.  Real silicon
@@ -75,7 +74,7 @@ static void test_hw_watchdog_real_reset(void **state)
 	fail_msg("IWDG did not reset MCU within 2.5 s after a 1 s timeout");
 }
 
-/* ── 2. ove_thread_sleep_ms wall-clock accuracy ───────────────────── */
+/* ── 2. ove_thread_sleep_ms tick calibration ──────────────────────── */
 
 static void test_hw_time_sleep_accuracy(void **state)
 {
@@ -84,16 +83,20 @@ static void test_hw_time_sleep_accuracy(void **state)
 
 	int rc = ove_time_get_us(&t0_us);
 	assert_int_equal(rc, OVE_OK);
+	uint32_t start = DWT->CYCCNT;
 	ove_thread_sleep_ms(1000);
+	uint32_t cycles = DWT->CYCCNT - start;
 	rc = ove_time_get_us(&t1_us);
 	assert_int_equal(rc, OVE_OK);
 
 	int64_t delta_us = (int64_t)(t1_us - t0_us);
 
-	/* ±1 % drift = 990–1010 ms.  HCLK=216 MHz / configTICK_RATE_HZ=1 kHz
-	 * gives 216 000 cycles per tick; a real PLL miscompute (e.g. wrong
-	 * HSE, missing PLLM divider) would land far outside this band. */
 	assert_in_range(delta_us, 990000, 1010000);
+
+	/* Sleep and the kernel clock share SysTick. Check the same second
+	 * independently in core cycles, also allowing ±1 %. */
+	uint32_t hclk = HAL_RCC_GetHCLKFreq();
+	assert_in_range(cycles, hclk - hclk / 100U, hclk + hclk / 100U);
 }
 
 /* ── 3. DWT cycle counter advances ────────────────────────────────── */
@@ -111,8 +114,7 @@ static void test_hw_dwt_cycle_counter(void **state)
 	uint32_t cyc1 = DWT->CYCCNT;
 	uint32_t delta = cyc1 - cyc0;
 
-	/* 10 000 NOP iterations on a 216 MHz core cost roughly 30 000
-	 * cycles.  Allow a generous lower bound (5 000) to absorb
+	/* Allow a generous lower bound (5 000 cycles) to absorb
 	 * compiler / pipeline variability; the failure mode we care
 	 * about is `delta == 0`, which is what Renode produces. */
 	assert_int_not_equal(delta, 0);

@@ -232,6 +232,7 @@ target_include_directories(ove_lwip PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${OVE_INCLUDE}
 )
+target_compile_definitions(ove_lwip PRIVATE $<$<BOOL:${OVE_HW}>:OVE_HW>)
 target_compile_options(ove_lwip PRIVATE -w)
 set_target_properties(ove_lwip PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 
