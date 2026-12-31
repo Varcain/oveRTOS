@@ -45,45 +45,33 @@ class TestResults:
 
 
 def _parse_cmocka(stdout: str) -> TestResults:
-    """Parse CMocka test output and return aggregated results.
-
-    Sums every ``[  PASSED  ] N test(s).`` line into the passed total.
-    For failures, CMocka emits a per-suite total in the form
-    ``[  FAILED  ] tests: N test(s), listed below:`` followed by one
-    ``[  FAILED  ] <test_name>`` per failing test — we count via the
-    aggregate line so the count matches CMocka's own bookkeeping, then
-    collect the individual names.  We avoid double-counting by
-    skipping the count regex on lines that begin ``[  FAILED  ] tests:``.
-    """
-    passed = failed = 0
+    """Count aggregate totals and list each failed name once per group."""
+    passed = failed = skipped = 0
     failed_names = []
+    group_names = set()
     for line in stdout.splitlines():
+        # Both start and end have the same marker. Keep names through
+        # the end marker since the failure list follows it.
+        if line.startswith("[==========]") and "Running " in line:
+            group_names.clear()
+            continue
         m = re.match(r'\[\s+PASSED\s+\]\s+(\d+)\s+test', line)
         if m:
             passed += int(m.group(1))
             continue
-        # Aggregate failure line: "[  FAILED  ] <group>: N test(s), listed
-        # below:".  <group> is the cmocka array name (the macro stringifies
-        # it) — almost always "tests", but match ANY name with \w+ so a
-        # suite that renames its array still has its count summed instead of
-        # falling through to the name regex below (which would capture the
-        # group name and leave failed==0 — a silent pass on the sim paths
-        # that can't fall back to a process exit code).
-        m = re.match(r'\[\s+FAILED\s+\]\s+\w+:\s+(\d+)\s+test', line)
+        # Accept both "tests: N test(s)" and the older "N test(s)".
+        m = re.match(r'\[\s+(FAILED|SKIPPED)\s+\]\s+(?:\w+:\s+)?(\d+)\s+test', line)
         if m:
-            failed += int(m.group(1))
+            if m.group(1) == "FAILED":
+                failed += int(m.group(2))
+            else:
+                skipped += int(m.group(2))
             continue
-        # Older / alternative form: "[  FAILED  ] N test(s)" with no group prefix.
-        m = re.match(r'\[\s+FAILED\s+\]\s+(\d+)\s+test', line)
-        if m:
-            failed += int(m.group(1))
-            continue
-        # Individual failure name (e.g. "[  FAILED  ] test_foo" or a
-        # "[  FAILED  ] GROUP SETUP" error line) — no "<group>: N test" prefix.
         m = re.match(r'\[\s+FAILED\s+\]\s+([A-Za-z_]\w*)', line)
-        if m:
+        if m and m.group(1) not in group_names:
+            group_names.add(m.group(1))
             failed_names.append(m.group(1))
-    return TestResults(suite="", passed=passed, failed=failed,
+    return TestResults(suite="", passed=passed, failed=failed, skipped=skipped,
                        failed_names=failed_names)
 
 

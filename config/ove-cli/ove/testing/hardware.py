@@ -28,8 +28,8 @@ logger = logging.getLogger("ove")
 
 # ── Hardware-in-the-loop targets (manual-only) ────────────────────────
 #
-# These flash a real STM32F746G-Discovery board with the same firmware
-# the matching Renode target builds, then read CMocka output back over
+# These reuse the Renode build helpers with board options, flash a
+# real STM32F746G-Discovery board, then read CMocka output back over
 # USART1 (the on-board ST-Link VCP).  They are intentionally NOT in any
 # group list (SIM_TESTS / QEMU_TESTS / RENODE_TESTS) so `make test-all`
 # and the GitHub Actions CI never touch them.  Run them manually with
@@ -79,10 +79,25 @@ def _run_hw_stm32f746(ove_dir, output_dir, *, label, elf):
         return TestResults(suite=label, passed=0, failed=1,
                            failed_names=["<openocd missing>"])
 
-    # Open the serial port BEFORE flashing.  OpenOCD's `reset exit`
-    # releases the CPU; if pyserial isn't already listening we miss the
-    # first lines (early test summary frames have been observed within
-    # ~20 ms of release on this board).
+    def run_openocd(action, command):
+        cmd = [openocd, "-f", "board/stm32f7discovery.cfg", "-c", command]
+        try:
+            subprocess.run(cmd, check=True, timeout=120, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        except subprocess.CalledProcessError as e:
+            logger.error(f"{label}: OpenOCD {action} failed (exit {e.returncode})")
+            if e.stdout:
+                print(e.stdout, end="")
+            return TestResults(suite=label, failed=1,
+                               failed_names=[f"<openocd {action} failed>"])
+        except subprocess.TimeoutExpired:
+            logger.error(f"{label}: OpenOCD {action} timed out")
+            return TestResults(suite=label, failed=1, failed_names=["<openocd timeout>"])
+        except OSError as e:
+            logger.error(f"{label}: OpenOCD {action} failed: {e}")
+            return TestResults(suite=label, failed=1,
+                               failed_names=[f"<openocd {action} failed>"])
+
     try:
         ser = pyserial.Serial(serial_port, 115200, timeout=1)
     except (pyserial.SerialException, OSError) as e:
@@ -91,85 +106,59 @@ def _run_hw_stm32f746(ove_dir, output_dir, *, label, elf):
                            failed_names=[f"<serial open: {e}>"])
 
     try:
-        # Drain BEFORE flashing.  Two passes: the first clears bytes
-        # already in the kernel's tty buffer, then we sleep ~150 ms so
-        # any in-flight bytes still queued in the ST-LINK USB pipeline
-        # land in the kernel buffer, then we drain again.  Without the
-        # second pass, leftover bytes from the previous firmware's
-        # post-summary tail (especially on Zephyr/NuttX, which boot
-        # fast and start printing again) get mixed into the parsed
-        # output and double-count CMocka frames (we saw +11 phantom
-        # tests on FreeRTOS heap with single-pass drain).
-        #
-        # Drain only happens pre-flash — once OpenOCD halts the CPU
-        # for programming, the prior firmware can't emit anything new,
-        # so the buffer stays clean through the reset.  After OpenOCD
-        # exits we read straight away to catch the new firmware's
-        # boot output from the very first byte.
+        logger.info(f"{label}: flashing {os.path.basename(elf)} via OpenOCD")
+        error = run_openocd("flash", f"program {elf} verify exit")
+        if error:
+            return error
+
+        # The old image can print until programming halts the CPU. Drain
+        # while halted, allowing in-flight ST-LINK USB bytes to arrive.
+        # Keep listening from reset onwards, including watchdog reboots.
         ser.reset_input_buffer()
         time.sleep(0.15)
         ser.reset_input_buffer()
-
-        logger.info(f"{label}: flashing {os.path.basename(elf)} via OpenOCD")
-        flash_cmd = [openocd,
-                     "-f", "board/stm32f7discovery.cfg",
-                     "-c", f"program {elf} verify reset exit"]
-        try:
-            subprocess.run(flash_cmd, check=True, timeout=120,
-                           stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True)
-        except subprocess.CalledProcessError as e:
-            logger.error(f"{label}: OpenOCD failed (exit {e.returncode})")
-            if e.stdout:
-                print(e.stdout, end="")
-            return TestResults(suite=label, passed=0, failed=1,
-                               failed_names=["<openocd flash failed>"])
-        except subprocess.TimeoutExpired:
-            logger.error(f"{label}: OpenOCD timed out")
-            return TestResults(suite=label, passed=0, failed=1,
-                               failed_names=["<openocd timeout>"])
+        error = run_openocd("reset", "init; reset run; shutdown")
+        if error:
+            return error
 
         timeout_s = int(os.environ.get("OVE_HW_TIMEOUT", "120"))
         logger.info(f"{label}: reading {serial_port} @ 115200 "
                     f"(up to {timeout_s}s)")
 
-        # Read line-by-line; mirror to stdout for live progress.  Stop
-        # when the firmware emits the CMocka end-of-run sentinel — same
-        # line _parse_cmocka uses to compute pass/fail tallies.
         deadline = time.monotonic() + timeout_s
         captured = []
-        summary_re = re.compile(r"^=== Summary: \d+ test group\(s\)")
+        summary_re = re.compile(r"=== Summary: (\d+) test group\(s\) had failures ===\r?\n")
         seen_frame = False
+        summary = None
         while time.monotonic() < deadline:
             line = ser.readline()
             if not line:
                 continue
-            try:
-                text = line.decode("utf-8", errors="replace")
-            except Exception:
-                text = repr(line)
+            text = line.decode("utf-8", errors="replace")
             print(text, end="")
             captured.append(text)
-            if "[==========]" in text:
+            if text.startswith("[==========]"):
                 seen_frame = True
-            if seen_frame and summary_re.match(text):
-                break
-        else:
-            logger.error(f"{label}: serial read timed out after {timeout_s}s")
-            output = "".join(captured)
-            parsed = _parse_cmocka(output)
-            parsed.suite = label
-            if parsed.failed == 0:
-                parsed.failed = 1
-                parsed.failed_names.append("<hw serial timeout>")
-            return parsed
-
-        output = "".join(captured)
+            if seen_frame:
+                summary = summary_re.fullmatch(text)
+                if summary:
+                    break
+    except (pyserial.SerialException, OSError) as e:
+        logger.error(f"{label}: serial capture failed: {e}")
+        return TestResults(suite=label, failed=1, failed_names=[f"<serial capture: {e}>"])
     finally:
         ser.close()
 
-    parsed = _parse_cmocka(output)
+    parsed = _parse_cmocka("".join(captured))
     parsed.suite = label
+    if summary is None:
+        logger.error(f"{label}: serial read timed out after {timeout_s}s")
+        parsed.failed = max(parsed.failed, 1)
+        parsed.failed_names.append("<hw serial timeout>")
+        return parsed
+
+    # Group setup and teardown errors can be absent from CMocka totals.
+    parsed.failed = max(parsed.failed, int(summary.group(1)))
     if parsed.passed == 0 and parsed.failed == 0:
         parsed.failed = 1
         parsed.failed_names.append("<no cmocka output>")

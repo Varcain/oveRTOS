@@ -44,9 +44,9 @@ make test-hw                                 # all six in sequence
 Without `OVE_HW_SERIAL_PORT` the runner errors out before flashing
 with a clear message — no board interaction, no half-flashed state.
 
-Optional knob: `OVE_HW_TIMEOUT=<seconds>` (default 120) bounds the
-serial read window.  The runner exits as soon as it sees the
-`=== Summary:` line; the timeout is only a guard for runaway boots.
+`OVE_HW_TIMEOUT=<seconds>` (default 120) bounds the serial read window.
+The runner waits for a complete `=== Summary: N test group(s) had failures ===`
+line after a CMocka frame. A timeout or missing CMocka results fails the run.
 
 ## What the runner does
 
@@ -54,12 +54,13 @@ serial read window.  The runner exits as soon as it sees the
 flowchart LR
     A["Resolve OVE_HW_SERIAL_PORT"] --> B["Build firmware<br/>(Renode build helper<br/>plus -DOVE_HW=ON for FreeRTOS)"]
     B --> C["Open serial 115200 8N1"]
-    C --> D["Pre-flash double drain<br/>reset_input_buffer<br/>sleep 150 ms<br/>reset_input_buffer"]
-    D --> E["OpenOCD: program, reset, exit"]
-    E --> F["Read line-by-line<br/>mirror to stdout"]
-    F --> G{"Summary line seen?"}
+    C --> D["OpenOCD program and verify<br/>leave CPU halted"]
+    D --> E["Drain serial, wait 150 ms, drain again"]
+    E --> R["OpenOCD reset run"]
+    R --> F["Read line-by-line<br/>mirror to stdout"]
+    F --> G{"Complete summary after CMocka frame?"}
     G -- no --> F
-    G -- yes --> H["parse_cmocka<br/>pass / fail table"]
+    G -- yes --> H["parse_cmocka<br/>pass / fail / skip table"]
 
     style A fill:#5c6bc0,stroke:#3949ab,color:#fff
     style B fill:#5c6bc0,stroke:#3949ab,color:#fff
@@ -72,21 +73,18 @@ Source: `config/ove-cli/ove/testing/hardware.py::_run_hw_stm32f746` plus six thi
 wrappers (`test_hw_stm32f746_*`).  Build helpers are reused from the
 Renode runner with hardware options for FreeRTOS.
 
-### Why the double pre-flash drain
+### Capturing one image at a time
 
-A single `reset_input_buffer()` was undercounting CMocka frames on
-Zephyr/NuttX zero-heap by ~9 tests because the ST-LINK USB pipeline
-holds bytes in flight for a few hundred milliseconds after the
-previous firmware halts.  Those bytes arrived in the kernel buffer
-*after* the drain but *before* OpenOCD halted the CPU, mixing into
-the new run's capture and double-counting frames.
+The previous firmware can print until OpenOCD halts the CPU. The runner
+uses `program <elf> verify exit` to leave the CPU halted. It drains the
+serial buffer twice, allowing 150 ms for pending ST-LINK USB data to
+arrive. A second OpenOCD invocation runs `init; reset run; shutdown`.
+The port stays open to catch immediate output and any watchdog restart.
 
-The fix: drain → sleep 150 ms → drain again.  The sleep lets
-in-flight bytes land in the kernel buffer so the second drain
-catches them.  After OpenOCD halts the CPU the prior firmware can't
-emit anything new, so by the time `reset exit` releases the new
-firmware the buffer is fully clear.  The new code reads from byte
-zero of the new firmware — no boot-output loss.
+The runner adds CMocka group totals for passes, failures and skips.
+It reports the larger of the aggregate failure count and the firmware
+summary count because group setup or teardown errors can be absent
+from the CMocka failure lists.
 
 ### `OVE_HW=ON` build switch
 
@@ -122,17 +120,17 @@ hardware target selects `_OVE_ZERO_HEAP=ON`.
 
 ## Test matrix
 
-The table shows counts from the last recorded hardware run. For current
-simulator counts, see the [Renode test matrix](renode.md#test-matrix).
+Recorded hardware runs had zero failures. For current simulator
+counts, see the [Renode test matrix](renode.md#test-matrix).
 
-| Target | Tests |
-|---|---|
-| `test-hw-stm32f746-freertos` | 219 |
-| `test-hw-stm32f746-freertos-zeroheap` | 192 |
-| `test-hw-stm32f746-zephyr` | 211 |
-| `test-hw-stm32f746-zephyr-zeroheap` | 184 |
-| `test-hw-stm32f746-nuttx` | 212 |
-| `test-hw-stm32f746-nuttx-zeroheap` | 185 |
+| Target | Passed | Skipped |
+|---|---:|---:|
+| `test-hw-stm32f746-freertos` | 410 | 2 |
+| `test-hw-stm32f746-freertos-zeroheap` | 368 | 2 |
+| `test-hw-stm32f746-zephyr` | 387 | 2 |
+| `test-hw-stm32f746-zephyr-zeroheap` | 347 | 2 |
+| `test-hw-stm32f746-nuttx` | 392 | 1 |
+| `test-hw-stm32f746-nuttx-zeroheap` | 350 | 1 |
 
 ## HW-only tests
 
@@ -235,8 +233,9 @@ requires no jumper. Received bytes are unspecified and go unchecked.
 | `<openocd missing>` | `apt install openocd` |
 | `<pyserial missing>` | Re-run `make setup` |
 | `<openocd flash failed>` | Board not detected — check `lsusb` for `0483:3752 STMicroelectronics ST-LINK/V2.1`, check `dmesg` for `/dev/ttyACMx` enumeration |
-| `<no cmocka output>` after 120 s | Firmware didn't reach `printf` — sometimes a stale `.o` cache (NuttX); try `find tests/suites -name '*.c.*.o' -delete` |
-| Test count off by ~9 from Renode | Should not happen with the current double-drain; if it does, file a bug |
+| `<openocd reset failed>` | Check the ST-LINK connection. The CPU may still be halted after programming. |
+| `<hw serial timeout>` | Check the serial port and the last printed test. The runner needs a complete summary after a CMocka frame. |
+| `<no cmocka output>` | The firmware finished without reporting any passes or failures. |
 
 ## Doctor
 
