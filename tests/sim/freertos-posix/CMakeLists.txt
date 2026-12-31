@@ -68,6 +68,18 @@ add_executable(ove_test_cpp_freertos_posix cpp_main.cpp ${OVE_ROOT}/tests/cpp/su
 target_link_libraries(ove_test_cpp_freertos_posix PRIVATE ove_freertos_posix cmocka-static pthread)
 
 if(NOT OVE_ZERO_HEAP)
+    add_library(ove_posix_alloc_guard INTERFACE)
+    target_sources(ove_posix_alloc_guard INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/posix_alloc.c)
+    target_compile_options(ove_posix_alloc_guard INTERFACE -fno-builtin-malloc -fno-builtin-free)
+    target_link_options(ove_posix_alloc_guard INTERFACE LINKER:--wrap=malloc,--wrap=free)
+
+    add_executable(ove_test_freertos_posix_alloc posix_alloc_test.c)
+    target_link_libraries(ove_test_freertos_posix_alloc PRIVATE
+        ove_freertos_posix ove_posix_alloc_guard pthread)
+    target_compile_options(ove_test_freertos_posix_alloc PRIVATE -fsanitize=address
+        -fno-omit-frame-pointer)
+    target_link_options(ove_test_freertos_posix_alloc PRIVATE -fsanitize=address)
+
     add_executable(ove_test_freertos_libc_malloc libc_malloc_test.c
         ${FREERTOS_PATH}/portable/MemMang/heap_4.c
         ${FREERTOS_BACKEND}/freertos_libc_malloc.c)

@@ -77,6 +77,13 @@ task that tries to print or allocate can then block the scheduler. Keep
 host output and host allocations in one runner task. Have workers, timer
 callbacks and tick hooks publish results for the runner to check and print.
 
+The C++ command includes a two-task AddressSanitizer test
+(`ove_test_freertos_posix_alloc`). It links `ove_posix_alloc_guard` to block
+the scheduler tick (`SIGALRM`) during direct host `malloc` and `free` calls.
+Only fixtures that link this target get the wrappers. Keep other host calls
+on the runner, including output, other allocators and calls that allocate
+inside shared libraries.
+
 The C++ command also runs the standalone C allocator test
 (`ove_test_freertos_libc_malloc`) under AddressSanitizer without starting
 the scheduler. Use this test for allocator checks. The heap builds use
