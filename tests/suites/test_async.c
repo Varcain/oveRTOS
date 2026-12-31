@@ -439,15 +439,15 @@ static SPI_TEST_STATIC int s_async_spi_marker;
 static int s_async_spi_retained;
 static SPI_TEST_STATIC ove_spi_storage_t s_async_spi_storage;
 static SPI_TEST_STATIC uint8_t s_async_spi_tx[4], s_async_spi_rx[4];
-#if defined(OVE_RENODE_STM32F746) && !defined(OVE_HW)
-static const int spi_loopback = 1;
+#ifdef OVE_RENODE_STM32F746
+static const int spi_completion_required = 1;
 #else
-static const int spi_loopback = 0;
+static const int spi_completion_required = 0;
 #endif
 
 static void async_spi_cb(int result, void *user_data)
 {
-	*(int *)user_data = spi_loopback && ove_is_in_isr() ? -1 : 1;
+	*(int *)user_data = spi_completion_required && ove_is_in_isr() ? -1 : 1;
 	s_async_spi_result = result;
 	atomic_fetch_add(&s_async_spi_done, 1);
 }
@@ -456,7 +456,7 @@ static void test_async_spi_transfer_completion_fires(void **state)
 {
 	(void)state;
 	if (s_async_spi_retained) {
-		assert_false(spi_loopback);
+		assert_false(spi_completion_required);
 		skip();
 		return;
 	}
@@ -466,7 +466,7 @@ static void test_async_spi_transfer_completion_fires(void **state)
 
 	ove_spi_t spi = NULL;
 	struct ove_spi_cfg cfg = {
-		.instance = spi_loopback ? 1 : 0,
+		.instance = spi_completion_required ? 1 : 0,
 		.clock_hz = 1000000,
 		.mode = OVE_SPI_MODE_0,
 		.bit_order = OVE_SPI_MSB_FIRST,
@@ -479,15 +479,15 @@ static void test_async_spi_transfer_completion_fires(void **state)
 	memcpy(s_async_spi_tx, initial, sizeof(initial));
 	memset(s_async_spi_rx, 0, sizeof(s_async_spi_rx));
 
-	/* The Renode SPI2 slave is always present. Require IRQ delivery
-	 * and reuse of the same handle after the first callback. */
-	for (int n = 1; n <= (spi_loopback ? 2 : 1); ++n) {
+	/* On F746 require IRQ delivery on SPI2 and reuse of the same
+	 * handle after the first callback. */
+	for (int n = 1; n <= (spi_completion_required ? 2 : 1); ++n) {
 		rc = ove_spi_transfer_async(spi, NULL, s_async_spi_tx, s_async_spi_rx,
 					    sizeof(s_async_spi_tx), async_spi_cb,
 					    &s_async_spi_marker);
 		if (rc != OVE_OK) {
 			ove_spi_deinit(spi);
-			if (!spi_loopback && rc == OVE_ERR_NOT_SUPPORTED)
+			if (!spi_completion_required && rc == OVE_ERR_NOT_SUPPORTED)
 				skip();
 			else
 				assert_int_equal(rc, OVE_OK);
@@ -499,7 +499,7 @@ static void test_async_spi_transfer_completion_fires(void **state)
 		if (done != n) {
 			s_async_spi_retained = 1;
 			ove_spi_deinit(spi);
-			if (!spi_loopback && !done)
+			if (!spi_completion_required && !done)
 				skip();
 			else
 				assert_int_equal(done, n);
@@ -518,7 +518,7 @@ static void test_async_spi_transfer_null_cb_rejected(void **state)
 	ove_spi_storage_t storage;
 	ove_spi_t spi = NULL;
 	struct ove_spi_cfg cfg = {
-		.instance = 0,
+		.instance = spi_completion_required ? 1 : 0,
 		.clock_hz = 1000000,
 		.mode = OVE_SPI_MODE_0,
 		.bit_order = OVE_SPI_MSB_FIRST,

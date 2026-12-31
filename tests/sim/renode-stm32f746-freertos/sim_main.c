@@ -58,6 +58,31 @@ void HAL_ETH_MspInit(ETH_HandleTypeDef *h)
 	HAL_GPIO_Init(GPIOG, &gpio);
 }
 
+#ifdef OVE_HW
+/* PI1 doubles as the LED in earlier tests. Route SCK only while SPI2
+ * is open. The completion test leaves both data pins unconnected. */
+void HAL_SPI_MspInit(SPI_HandleTypeDef *hspi)
+{
+	if (hspi->Instance != SPI2)
+		return;
+
+	GPIO_InitTypeDef gpio = {
+		.Pin = GPIO_PIN_1,
+		.Mode = GPIO_MODE_AF_PP,
+		.Pull = GPIO_NOPULL,
+		.Speed = GPIO_SPEED_FREQ_VERY_HIGH,
+		.Alternate = GPIO_AF5_SPI2,
+	};
+	HAL_GPIO_Init(GPIOI, &gpio);
+}
+
+void HAL_SPI_MspDeInit(SPI_HandleTypeDef *hspi)
+{
+	if (hspi->Instance == SPI2)
+		HAL_GPIO_DeInit(GPIOI, GPIO_PIN_1);
+}
+#endif
+
 /* HAL_I2C_MspInit — the board's lives in bus_msp_init.c, which this image
  * does not link.  I2C3 (PH7 SCL, PH8 SDA) carries the FT5336 touch
  * controller the I2C tests talk to; Renode needs none of this, silicon
@@ -275,12 +300,9 @@ int main(void)
 	__HAL_RCC_GPIOH_CLK_ENABLE();
 	__HAL_RCC_GPIOI_CLK_ENABLE();
 
-	/* The synchronous fixture uses SPI1. The board MSP wires SPI2,
-	 * which we exercise separately with an async loopback in Renode. */
+	/* Synchronous tests use SPI1 and async tests use SPI2. */
 	__HAL_RCC_SPI1_CLK_ENABLE();
-#ifndef OVE_HW
 	__HAL_RCC_SPI2_CLK_ENABLE();
-#endif
 
 	/* Enable the Ethernet clock before HAL_ETH_Init reaches the MAC. */
 	__HAL_RCC_ETH_CLK_ENABLE();

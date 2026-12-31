@@ -221,6 +221,12 @@ HW (`#ifndef OVE_HW`):
 - `test_renode_spi_loopback` — `SPI.SPILoopback` is a Renode-only
   peripheral.  No physical loopback wire on the Discovery.
 
+The FreeRTOS async SPI test checks that two full-duplex transfers on
+the same SPI2 handle complete with callbacks outside interrupt context.
+After the LED tests, the fixture routes SPI2 SCK to the shared LED pin
+PI1 only while SPI2 is open. It leaves PB14 and PB15 undriven and
+requires no jumper. Received bytes are unspecified and go unchecked.
+
 ## Failure modes worth recognizing
 
 | Symptom | Likely cause |
