@@ -1,0 +1,11 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The keyword model expects 16 kHz. With the board's PLLSAI VCO and
+ * post-divider, SAI2 captures at 361 MHz / 11 / 4 / 512 ≈ 16024.5 Hz.
+ * The LTDC clock uses the separate R divider.
+ */
+
+&pllsai {
+	div-q = <11>;
+};
