@@ -43,47 +43,45 @@ static constexpr int TARGET_PEAK = 15000;
 
 static const char *labels[CATEGORY_COUNT] = {"silence", "unknown", "yes", "no"};
 
-// ── Lock-free ring buffer ──────────────────────────────────────────────
-
-static constexpr unsigned RING_BUF_CAPACITY = 32768;
-static constexpr unsigned RING_BUF_MASK = RING_BUF_CAPACITY - 1;
-
-struct RingBuffer {
-	int16_t data[RING_BUF_CAPACITY]{};
-	std::atomic<unsigned> head{0};
-	std::atomic<unsigned> tail{0};
-
-	void write(int16_t sample)
-	{
-		data[head.load(std::memory_order_relaxed) & RING_BUF_MASK] = sample;
-		head.fetch_add(1, std::memory_order_release);
-	}
-
-	unsigned available() const
-	{
-		return head.load(std::memory_order_acquire) - tail.load(std::memory_order_relaxed);
-	}
-
-	void read_last(int16_t *out, unsigned count)
-	{
-		unsigned h = head.load(std::memory_order_acquire);
-		unsigned start = (h >= count) ? h - count : 0;
-		for (unsigned i = 0; i < count; i++)
-			out[i] = data[(start + i) & RING_BUF_MASK];
-		tail.store(h, std::memory_order_relaxed);
-	}
-};
-
 // ── Shared state ───────────────────────────────────────────────────────
 
-static RingBuffer audio_ring;
+static_assert((FEATURE_COUNT - 1) * AUDIO_STRIDE_SAMPLES + AUDIO_DURATION_SAMPLES <=
+		      AUDIO_SAMPLE_FREQ,
+	      "Features must fit in one second of PCM");
+
+// Each thread owns one slot. The third holds the latest unread window or
+// a spare. Exchanges publish completed writes and return read slots for reuse.
+static constexpr unsigned WINDOW_READY = 1u << 2;
+static int16_t windows[3][AUDIO_SAMPLE_FREQ];
+static std::atomic<unsigned> exchange_slot{2};
+
+static void append_sample(int16_t sample)
+{
+	static unsigned writer = 0;
+	static unsigned count;
+
+	windows[writer][count++] = sample;
+	if (count == AUDIO_SAMPLE_FREQ) {
+		writer = exchange_slot.exchange(writer | WINDOW_READY, std::memory_order_acq_rel) &
+			 ~WINDOW_READY;
+		count = 0;
+	}
+}
+
+static const int16_t *take_window()
+{
+	static unsigned reader = 1;
+
+	// Only the consumer clears ready. If another window arrives before the
+	// exchange, we take that newer window instead.
+	if (!(exchange_slot.load(std::memory_order_relaxed) & WINDOW_READY))
+		return nullptr;
+
+	reader = exchange_slot.exchange(reader, std::memory_order_acq_rel) & ~WINDOW_READY;
+	return windows[reader];
+}
+
 static int8_t features[FEATURE_COUNT][FEATURE_SIZE];
-/* Written by the audio callback, read by the inference thread.  Relaxed
- * suffices: it is a monotonic counter used only for rate estimation; the
- * audio samples themselves are published through `audio_ring`'s own
- * acquire/release ordering. */
-static std::atomic<uint32_t> samples_written{0};
-static unsigned g_actual_rate = AUDIO_SAMPLE_FREQ;
 static int32_t g_dc_offset;
 static int32_t g_gain = 1;
 
@@ -99,9 +97,7 @@ struct DmicProcessor {
 		unsigned ch = in->fmt->channels;
 
 		for (unsigned f = 0; f < frames; f++) {
-			int16_t sample = src[f * ch];
-			audio_ring.write(sample);
-			samples_written.fetch_add(1, std::memory_order_relaxed);
+			append_sample(src[f * ch]);
 			for (unsigned c = 0; c < ch; c++)
 				dst[f * ch + c] = src[f * ch + c];
 		}
@@ -116,25 +112,19 @@ struct DmicProcessor {
 // inference thread's stack.
 static ove::ModelStorage<ARENA_SIZE> model_storage;
 
-static int generate_features(const int16_t *audio, unsigned len)
+static int generate_features(const int16_t *audio)
 {
 	auto preproc = model_storage.load(g_audio_preprocessor_int8_model_data,
 					  g_audio_preprocessor_int8_model_data_size);
 	if (!preproc)
 		return static_cast<int>(preproc.error());
 
-	unsigned actual_window = FEATURE_DURATION_MS * g_actual_rate / 1000;
-	unsigned actual_stride = FEATURE_STRIDE_MS * g_actual_rate / 1000;
-
-	unsigned frame = 0, offset = 0;
-	while (offset + actual_window <= len && frame < FEATURE_COUNT) {
+	for (unsigned frame = 0; frame < FEATURE_COUNT; frame++) {
+		unsigned offset = frame * AUDIO_STRIDE_SAMPLES;
 		auto *input = preproc->input_data<int16_t>(0);
 
 		for (unsigned i = 0; i < AUDIO_DURATION_SAMPLES; i++) {
-			unsigned src_idx = offset + (i * g_actual_rate / AUDIO_SAMPLE_FREQ);
-			int32_t s = (src_idx < len) ? audio[src_idx] : 0;
-			s -= g_dc_offset;
-			s *= g_gain;
+			int32_t s = (audio[offset + i] - g_dc_offset) * g_gain;
 			if (s > 32767)
 				s = 32767;
 			if (s < -32768)
@@ -146,8 +136,6 @@ static int generate_features(const int16_t *audio, unsigned len)
 			return static_cast<int>(r.error());
 
 		std::memcpy(features[frame], preproc->output_data<int8_t>(0), FEATURE_SIZE);
-		frame++;
-		offset += actual_stride;
 	}
 	return OVE_OK;
 }
@@ -179,40 +167,27 @@ static int classify_keyword(int &prediction, float &confidence)
 
 // ── Inference thread ───────────────────────────────────────────────────
 
-static int16_t audio_window[AUDIO_SAMPLE_FREQ];
-
 static void infer_thread(void *)
 {
 	OVE_LOG_INF("Inference thread started — listening...");
-	ove_thread_sleep_ms(2000);
-	uint32_t prev_samples = samples_written.load(std::memory_order_relaxed);
 
 	for (;;) {
-		ove_thread_sleep_ms(1000);
-
-		uint32_t cur = samples_written.load(std::memory_order_relaxed);
-		uint32_t actual_rate = cur - prev_samples;
-		prev_samples = cur;
-
-		unsigned read_count = actual_rate > 0 ? actual_rate : AUDIO_SAMPLE_FREQ;
-		if (read_count > AUDIO_SAMPLE_FREQ)
-			read_count = AUDIO_SAMPLE_FREQ;
-
-		if (audio_ring.available() < read_count)
+		const int16_t *audio_window = take_window();
+		if (!audio_window) {
+			ove_thread_sleep_ms(20);
 			continue;
-		audio_ring.read_last(audio_window, read_count);
+		}
 
-		// Audio stats
-		int16_t peak = 0;
-		for (unsigned i = 0; i < read_count; i++) {
-			int16_t s = audio_window[i] < 0 ? -audio_window[i] : audio_window[i];
+		int32_t peak = 0;
+		for (unsigned i = 0; i < AUDIO_SAMPLE_FREQ; i++) {
+			int32_t s = audio_window[i];
+			if (s < 0)
+				s = -s;
 			if (s > peak)
 				peak = s;
 		}
-		OVE_LOG_INF("Audio: peak=%d, rate=%u, read=%u", peak,
-			    static_cast<unsigned int>(actual_rate), read_count);
+		OVE_LOG_INF("Audio: peak=%d, read=%u", static_cast<int>(peak), AUDIO_SAMPLE_FREQ);
 
-		g_actual_rate = actual_rate > 0 ? actual_rate : AUDIO_SAMPLE_FREQ;
 		if (peak < 10) {
 			OVE_LOG_WRN("Audio silent");
 			continue;
@@ -220,13 +195,13 @@ static void infer_thread(void *)
 
 		// DC offset
 		int64_t sum = 0;
-		for (unsigned i = 0; i < read_count; i++)
+		for (unsigned i = 0; i < AUDIO_SAMPLE_FREQ; i++)
 			sum += audio_window[i];
-		g_dc_offset = static_cast<int32_t>(sum / static_cast<int64_t>(read_count));
+		g_dc_offset = static_cast<int32_t>(sum / static_cast<int64_t>(AUDIO_SAMPLE_FREQ));
 
 		// Noise gate + adaptive gain
 		int32_t dc_peak = 0;
-		for (unsigned i = 0; i < read_count; i++) {
+		for (unsigned i = 0; i < AUDIO_SAMPLE_FREQ; i++) {
 			int32_t s = audio_window[i] - g_dc_offset;
 			if (s < 0)
 				s = -s;
@@ -244,14 +219,14 @@ static void infer_thread(void *)
 		OVE_LOG_INF("  dc_peak=%d, gain=%d", (int)dc_peak, (int)g_gain);
 
 		// Inference pipeline
-		int rc = generate_features(audio_window, read_count);
+		int rc = generate_features(audio_window);
 		if (rc != OVE_OK) {
 			OVE_LOG_ERR("Features failed: %d", rc);
 			continue;
 		}
 
-		int prediction;
-		float confidence;
+		int prediction = 0;
+		float confidence = 0.0f;
 		rc = classify_keyword(prediction, confidence);
 		if (rc != OVE_OK) {
 			OVE_LOG_ERR("Classify failed: %d", rc);
@@ -259,8 +234,8 @@ static void infer_thread(void *)
 		}
 
 		if (prediction > 1 && confidence > CONFIDENCE_THRESHOLD) {
-			OVE_LOG_INF(">>> Keyword: \"%s\" (%.0f%%)", labels[prediction],
-				    static_cast<double>(confidence * 100.0f));
+			OVE_LOG_INF(">>> Keyword: \"%s\" (%u%%)", labels[prediction],
+				    static_cast<unsigned>(confidence * 100.0f + 0.5f));
 		}
 	}
 }
@@ -278,7 +253,7 @@ OVE_MAIN()
 	static ove::audio::Graph graph;
 	struct ove_audio_device_cfg dev_cfg = {};
 	dev_cfg.transport = OVE_AUDIO_TRANSPORT_I2S;
-	dev_cfg.fmt.sample_rate = 16000;
+	dev_cfg.fmt.sample_rate = AUDIO_SAMPLE_FREQ;
 	dev_cfg.fmt.channels = 1;
 	dev_cfg.fmt.sample_fmt = OVE_AUDIO_FMT_S16;
 	dev_cfg.i2s.input_device = 1;
