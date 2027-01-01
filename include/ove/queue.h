@@ -264,9 +264,8 @@ OVE_NODISCARD int ove_queue_receive_from_isr(ove_queue_t q, void *buf);
  * one slot per queue; a later call replaces an earlier registration.
  * Pass @c cb=NULL to clear.
  *
- * Designed for async runtimes that need a wake hook (the Rust binding
- * uses it to call @c AtomicWaker::wake on a task awaiting
- * @c AsyncQueue::recv).
+ * The Rust binding uses this callback to wake all registered
+ * @c AsyncQueue::recv waiters.
  *
  * The callback runs in whatever context the originating send used —
  * thread or ISR. Implementations must be non-blocking and ISR-safe.

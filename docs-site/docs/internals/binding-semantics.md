@@ -416,24 +416,31 @@ directly.
   wake callback: initialize at the final address (`StaticCell` works), arm
   once, then publish the reference. `AsyncQueue` needs RESOURCE for this,
   `AsyncSemaphore` PRODUCER. An error still consumes the borrow, so safe code
-  cannot retry or reclaim. `AsyncQueue` has a single waker slot and gives
-  no fairness between waiters.
-- Each `AsyncSemaphore` stores four waiter slots inline. Each pending
-  `acquire()` reserves one, even when futures share a task. A new acquire
-  can still take an available permit at capacity. If it would have to
-  wait, it returns `Error::NoSpace`. Completion and cancellation by drop
-  release the slot. Forgetting a pending future consumes it permanently.
-- Each native give attempt wakes all registered semaphore waiters, even
-  at the permit ceiling. Wakes can coalesce. A notified future keeps its
-  slot until completion or drop and updates its waker when it waits again.
-  An in-flight wake can reach a cancelled or replaced waker. There is no
-  permit reservation or fairness guarantee.
-- Poll and drop in a BLOCKING task. Release from a PRODUCER task. ISR
-  releases have no effect. Every participant must also meet the runtime
+  cannot retry or reclaim.
+
+### Rust async waiters
+
+- Each `AsyncQueue`, `AsyncSemaphore`, `AsyncEventGroup` and `AsyncStream`
+  stores four slots inline. Each pending `recv()`, `acquire()`, `wait_bits()`
+  or `read()` reserves one, even when futures share a task. At capacity a
+  ready operation can still proceed. A new operation that would wait returns
+  `Error::NoSpace`. Completion and cancellation by drop release the slot.
+  Forgetting a pending future consumes it permanently.
+- Each notification wakes all registered waiters. Successful queue sends,
+  semaphore give attempts (even at the ceiling), successful nonzero event
+  sets (regardless of mask) and stream deposits (even below the trigger)
+  all notify. FreeRTOS dispatches ISR event sets in the timer daemon.
+- Wakes can coalesce. A notified future keeps its slot until completion or
+  drop and updates its waker when it waits again. An in-flight wake can
+  reach a cancelled or replaced waker. A wake requests another poll without
+  reserving data, permits or bits. There is no fairness guarantee.
+- Poll and drop in a BLOCKING task. Release semaphores from a PRODUCER task.
+  ISR releases have no effect. Every participant must also meet the runtime
   [critical-section requirements](#irq-and-context-queries). Delivery runs
-  inline after leaving the waiter lock. Wakers must support nonblocking,
-  concurrent and reentrant delivery in every producer context, including
-  any masks the caller holds, and must never unwind through C.
+  inline after leaving the waiter lock. Waker wake and drop must support
+  concurrent and reentrant calls in every delivery context, including
+  permitted ISRs and any masks the caller holds. Neither may block or
+  unwind through C.
 
 ---
 
@@ -643,7 +650,8 @@ Keep callbacks short and nonblocking; the
   RESOURCE permission. Stream and UART need PRODUCER permission, including
   the required task privilege. Share the returned `&'static Self` for async operations
   and use `ready.inner()` for synchronous access. Even a failed attempt
-  consumes the static borrow. Each wrapper has a single waker slot.
+  consumes the static borrow. UART retains a single waker slot. EventGroup
+  and Stream use the [four waiter slots](#rust-async-waiters) described above.
 - Rust `Uart` no longer implements `Copy` or `Clone`. Borrow it for synchronous
   I/O and move it into just one async wrapper per board handle. This prevents
   another wrapper from replacing its RX wake callback.

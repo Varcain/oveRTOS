@@ -9,41 +9,31 @@
 //!
 //! Install the wake callback with [`AsyncStream::arm`] after final
 //! placement. Reads register a waker and recheck the stream for data.
-//! Each deposited chunk can wake the reader before the send returns.
+//! Each deposited chunk can wake readers before the send returns.
 //! A wake below the trigger can leave the read pending.
 
-use core::future::poll_fn;
 use core::task::Poll;
 
-use embassy_sync::waitqueue::AtomicWaker;
-
+use super::waiters::Waiters;
 use crate::error::{Error, Result};
 use crate::stream::Stream;
 
 /// Async wrapper around an [`ove::Stream`](crate::Stream).
 ///
-/// Owns the wrapped stream and the `AtomicWaker` used to bridge the
-/// C-level notify hook into the embassy executor's wake path.
+/// Initialize at its final address and call [`Self::arm`] before sharing it.
 pub struct AsyncStream<const N: usize> {
     inner: Stream<N>,
-    waker: AtomicWaker,
+    waiters: Waiters,
 }
-
-// SAFETY: `Stream<N>` is itself Send+Sync (handle is a kernel-managed
-// pointer); `AtomicWaker` is Sync. The wrapper inherits both.
-unsafe impl<const N: usize> Send for AsyncStream<N> {}
-unsafe impl<const N: usize> Sync for AsyncStream<N> {}
 
 impl<const N: usize> AsyncStream<N> {
     /// Wrap a stream for async use. Does not arm the notify hook yet —
     /// call [`Self::arm`] after the wrapper has reached its final
-    /// 'static location (the C callback retains a pointer to the
-    /// internal `AtomicWaker`, so the wrapper must not move after
-    /// arming).
+    /// static location, since the callback retains the waiter table address.
     pub const fn new(inner: Stream<N>) -> Self {
         Self {
             inner,
-            waker: AtomicWaker::new(),
+            waiters: Waiters::new(),
         }
     }
 
@@ -81,65 +71,45 @@ impl<const N: usize> AsyncStream<N> {
         if !crate::sync::producer_context() {
             return Err(Error::NotSupported);
         }
-        // SAFETY: the static waker survives every outcome. Native producers
-        // snapshot the callback and its data together, even during setup.
+        // SAFETY: exclusive setup keeps the table at its final static address.
+        // Producers capture the callback and its data together.
         unsafe {
-            self.inner.set_notify(
-                Some(notify_trampoline),
-                &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )?;
+            self.inner
+                .set_notify(Some(Waiters::notify), self.waiters.user_data())?;
         }
         Ok(self)
     }
 
-    /// Receive up to `buf.len()` bytes. Awaits until the stream's trigger
-    /// level is buffered, then returns the number of bytes copied.
+    /// Read up to `buf.len()` bytes once the trigger level is buffered.
+    /// A short read returns the actual count. An empty buffer returns
+    /// `Ok(0)` immediately. Each deposit wakes all registered readers, even
+    /// below the trigger. A wake reserves no bytes and gives no priority.
     ///
-    /// Returns `Ok(0)` only if `buf.is_empty()`.
+    /// Up to four pending futures retain slots across wakes until completion
+    /// or drop. Forgetting one leaks its slot. Wakes can coalesce or arrive
+    /// after cancellation. A new wait returns [`Error::NoSpace`] if all
+    /// slots are occupied and the operation would block.
+    ///
+    /// Poll and drop in a running non-idle task with interrupts enabled.
+    /// All participants must support the runtime critical section. Waker
+    /// wake and drop must support concurrent and reentrant calls, including
+    /// from ISRs. Neither may block or unwind through C.
     pub async fn read(&'static self, buf: &mut [u8]) -> Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
-        poll_fn(|cx| {
-            // Fast path — try non-blocking read before touching the
-            // waker. Covers the common case where bytes are already
-            // pending.
-            match self.inner.try_recv(buf) {
-                Ok(n) if n > 0 => return Poll::Ready(Ok(n)),
-                Ok(_) | Err(Error::WouldBlock) | Err(Error::Timeout) => {}
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-            // Register, then re-check. The recheck closes the race where
-            // a producer fires the notify callback (which wakes the
-            // current waker, not ours) between our first try_recv and
-            // the register call.
-            self.waker.register(cx.waker());
-            match self.inner.try_recv(buf) {
-                Ok(n) if n > 0 => Poll::Ready(Ok(n)),
-                Ok(_) | Err(Error::WouldBlock) | Err(Error::Timeout) => Poll::Pending,
-                Err(e) => Poll::Ready(Err(e)),
-            }
-        })
-        .await
+        self.waiters
+            .wait(|| match self.inner.try_recv(buf) {
+                Ok(0) | Err(Error::WouldBlock | Error::Timeout) => Poll::Pending,
+                result => Poll::Ready(result),
+            })
+            .await
     }
 
     /// Borrow the underlying [`Stream`] for synchronous operations
-    /// (`send`, `bytes_available`, …). The async `read` is the only
-    /// path that touches the AtomicWaker; non-blocking access through
-    /// this borrow is independent.
+    /// (`send`, `bytes_available`, …).
     #[inline]
     pub fn inner(&self) -> &Stream<N> {
         &self.inner
     }
-}
-
-/// C-ABI trampoline invoked by `ove_stream_send` / `_send_from_isr`
-/// after a successful write. `user_data` is the address of the
-/// AtomicWaker inside an `AsyncStream` (pinned to 'static by the
-/// `arm()` contract).
-unsafe extern "C" fn notify_trampoline(user_data: *mut core::ffi::c_void) {
-    // SAFETY: the pointer was set up by AsyncStream::arm; the target is
-    // a valid AtomicWaker pinned for 'static.
-    let waker = unsafe { &*(user_data as *const AtomicWaker) };
-    waker.wake();
 }

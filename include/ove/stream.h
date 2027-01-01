@@ -310,13 +310,12 @@ size_t ove_stream_space_available(ove_stream_t stream);
  * after replacement or removal returns. Keep callback code and data alive
  * until all such calls finish.
  *
- * Designed for higher-level async runtimes that need a wake hook:
- * the Rust binding registers a callback that calls
- * @c AtomicWaker::wake on a task suspended in @c AsyncStream::read.
+ * The Rust binding uses this callback to wake all registered
+ * @c AsyncStream::read waiters.
  *
  * The callback runs in whatever context the originating send used
  * (thread or ISR).  Implementations must therefore be ISR-safe and
- * non-blocking — typically a single store + waker poke.
+ * non-blocking.
  *
  * @param[in] stream     Stream handle.
  * @param[in] cb         Callback to invoke after each deposit, or

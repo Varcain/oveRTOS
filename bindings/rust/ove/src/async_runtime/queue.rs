@@ -6,15 +6,13 @@
 
 //! Async wrapper around [`crate::Queue`] using `ove_queue_set_notify`.
 //!
-//! Place the owner and its AtomicWaker at their final address, install the
+//! Place the owner and its waiter table at their final address, install the
 //! callback through exclusive static access, then share the returned ready
 //! reference. Receive registers a waker and rechecks the synchronous queue.
 
-use core::future::poll_fn;
 use core::task::Poll;
 
-use embassy_sync::waitqueue::AtomicWaker;
-
+use super::waiters::Waiters;
 use crate::error::{Error, Result};
 use crate::queue::Queue;
 
@@ -22,15 +20,8 @@ use crate::queue::Queue;
 /// Initialize at its final address and call [`Self::arm`] before sharing it.
 pub struct AsyncQueue<T: Copy, const N: usize> {
     inner: Queue<T, N>,
-    waker: AtomicWaker,
+    waiters: Waiters,
 }
-
-// SAFETY: `AsyncQueue<T, N>` wraps a `Queue<T, N>` whose own Send/Sync
-// impls (see `queue.rs`) reflect the substrate's locking.  The `T: Copy +
-// Send` bound guarantees items can cross thread boundaries. AtomicWaker protects
-// callback state; exclusive setup installs the hook before shared publication.
-unsafe impl<T: Copy + Send, const N: usize> Send for AsyncQueue<T, N> {}
-unsafe impl<T: Copy + Send, const N: usize> Sync for AsyncQueue<T, N> {}
 
 impl<T: Copy, const N: usize> AsyncQueue<T, N> {
     /// Wrap a queue without installing its callback. Place this wrapper in
@@ -38,7 +29,7 @@ impl<T: Copy, const N: usize> AsyncQueue<T, N> {
     pub const fn new(inner: Queue<T, N>) -> Self {
         Self {
             inner,
-            waker: AtomicWaker::new(),
+            waiters: Waiters::new(),
         }
     }
 
@@ -104,37 +95,34 @@ impl<T: Copy, const N: usize> AsyncQueue<T, N> {
     /// }
     /// ```
     pub fn arm(&'static mut self) -> Result<&'static Self> {
-        // SAFETY: exclusive setup excludes safe producers and registration.
-        // The final static address retains the waker on every outcome; its
-        // interior mutability supports callbacks after shared publication.
+        // SAFETY: exclusive setup keeps the table at its final static address.
+        // Producers capture the callback and its data together.
         unsafe {
-            self.inner.set_notify(
-                Some(queue_notify_trampoline::<T, N>),
-                &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )?;
+            self.inner
+                .set_notify(Some(Waiters::notify), self.waiters.user_data())?;
         }
         Ok(self)
     }
 
-    /// Async receive — yields control until an item is available, then
-    /// returns it.
+    /// Receive one item. Each successful send wakes all registered waiters.
+    /// A wake reserves no item and gives no fairness guarantee.
+    ///
+    /// Up to four pending futures retain slots across wakes until completion
+    /// or drop. Forgetting one leaks its slot. Wakes can coalesce or arrive
+    /// after cancellation. A new wait returns [`Error::NoSpace`] if all
+    /// slots are occupied and the operation would block.
+    ///
+    /// Poll and drop in a running non-idle task with interrupts enabled.
+    /// All participants must support the runtime critical section. Waker
+    /// wake and drop must support concurrent and reentrant calls, including
+    /// from ISRs. Neither may block or unwind through C.
     pub async fn recv(&'static self) -> Result<T> {
-        poll_fn(|cx| {
-            // Fast path
-            match self.inner.try_recv() {
-                Ok(v) => return Poll::Ready(Ok(v)),
-                Err(Error::WouldBlock | Error::QueueEmpty | Error::Timeout) => {}
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-            // Register + recheck
-            self.waker.register(cx.waker());
-            match self.inner.try_recv() {
-                Ok(v) => Poll::Ready(Ok(v)),
+        self.waiters
+            .wait(|| match self.inner.try_recv() {
                 Err(Error::WouldBlock | Error::QueueEmpty | Error::Timeout) => Poll::Pending,
-                Err(e) => Poll::Ready(Err(e)),
-            }
-        })
-        .await
+                result => Poll::Ready(result),
+            })
+            .await
     }
 
     /// Borrow the underlying [`Queue`] for synchronous operations
@@ -144,11 +132,4 @@ impl<T: Copy, const N: usize> AsyncQueue<T, N> {
     pub fn inner(&self) -> &Queue<T, N> {
         &self.inner
     }
-}
-
-unsafe extern "C" fn queue_notify_trampoline<T: Copy, const N: usize>(
-    user_data: *mut core::ffi::c_void,
-) {
-    let waker = unsafe { &*(user_data as *const AtomicWaker) };
-    waker.wake();
 }

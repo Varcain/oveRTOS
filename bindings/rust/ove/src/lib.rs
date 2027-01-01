@@ -54,7 +54,9 @@
 //!   [`AsyncUart`](async_runtime::AsyncUart) /
 //!   [`AsyncInput`](async_runtime::AsyncInput) wrap the corresponding
 //!   synchronous primitives and bridge their C-level `_set_notify`
-//!   hooks to task wakers. Each async semaphore has four waiter slots.
+//!   hooks to task wakers. Async queues, event groups, streams and
+//!   semaphores each have four inline waiter slots. An operation that
+//!   would wait when all slots are occupied returns [`Error::NoSpace`].
 //! - Time driver: `embassy_time::Timer::after_*()` runs on a
 //!   re-armable `ove_timer_*_ns` one-shot.
 //! - Critical-section impl: `ove_irq_lock` / `ove_irq_unlock` on every

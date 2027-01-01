@@ -7,31 +7,23 @@
 //! Async wrapper around [`crate::EventGroup`] using
 //! `ove_eventgroup_set_notify`.
 
-use core::future::poll_fn;
 use core::task::Poll;
 
-use embassy_sync::waitqueue::AtomicWaker;
-
+use super::waiters::Waiters;
 use crate::error::{Error, Result};
 use crate::eventgroup::{EventGroup, WaitFlags};
 
 /// Async wrapper around an [`ove::EventGroup`](crate::EventGroup).
 pub struct AsyncEventGroup {
     inner: EventGroup,
-    waker: AtomicWaker,
+    waiters: Waiters,
 }
-
-// SAFETY: `AsyncEventGroup` wraps an `ove_event_group_t` FFI handle.  The
-// substrate serialises concurrent waiters via its own internal lock, so
-// cross-thread `&self` access is sound.
-unsafe impl Send for AsyncEventGroup {}
-unsafe impl Sync for AsyncEventGroup {}
 
 impl AsyncEventGroup {
     pub const fn new(inner: EventGroup) -> Self {
         Self {
             inner,
-            waker: AtomicWaker::new(),
+            waiters: Waiters::new(),
         }
     }
 
@@ -66,43 +58,39 @@ impl AsyncEventGroup {
     /// }
     /// ```
     pub fn arm(&'static mut self) -> Result<&'static Self> {
-        // SAFETY: the static waker survives every outcome. Native producers
-        // snapshot the callback and its data together, even during setup.
+        // SAFETY: exclusive setup keeps the table at its final static address.
+        // Producers capture the callback and its data together.
         unsafe {
-            self.inner.set_notify(
-                Some(eg_notify_trampoline),
-                &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )?;
+            self.inner
+                .set_notify(Some(Waiters::notify), self.waiters.user_data())?;
         }
         Ok(self)
     }
 
-    /// Await one or more of the bits in `mask`. Returns the bit pattern
-    /// that satisfied the wait.
+    /// Return the bit pattern that satisfied the wait. A successful nonzero
+    /// set wakes all registered waiters regardless of mask. Another waiter
+    /// can clear bits before repoll. No bits or poll order are reserved.
+    ///
+    /// Up to four pending futures retain slots across wakes until completion
+    /// or drop. Forgetting one leaks its slot. Wakes can coalesce or arrive
+    /// after cancellation. A new wait returns [`Error::NoSpace`] if all
+    /// slots are occupied and the operation would block.
+    ///
+    /// Poll and drop in a running non-idle task with interrupts enabled.
+    /// All participants must support the runtime critical section. Waker
+    /// wake and drop must support concurrent and reentrant calls, including
+    /// from ISRs. Neither may block or unwind through C.
     pub async fn wait_bits(&'static self, mask: u32, flags: WaitFlags) -> Result<u32> {
-        poll_fn(|cx| {
-            match self.inner.try_wait_bits(mask, flags) {
-                Ok(v) => return Poll::Ready(Ok(v)),
-                Err(Error::WouldBlock) | Err(Error::Timeout) => {}
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-            self.waker.register(cx.waker());
-            match self.inner.try_wait_bits(mask, flags) {
-                Ok(v) => Poll::Ready(Ok(v)),
-                Err(Error::WouldBlock) | Err(Error::Timeout) => Poll::Pending,
-                Err(e) => Poll::Ready(Err(e)),
-            }
-        })
-        .await
+        self.waiters
+            .wait(|| match self.inner.try_wait_bits(mask, flags) {
+                Err(Error::WouldBlock | Error::Timeout) => Poll::Pending,
+                result => Poll::Ready(result),
+            })
+            .await
     }
 
     #[inline]
     pub fn inner(&self) -> &EventGroup {
         &self.inner
     }
-}
-
-unsafe extern "C" fn eg_notify_trampoline(user_data: *mut core::ffi::c_void) {
-    let waker = unsafe { &*(user_data as *const AtomicWaker) };
-    waker.wake();
 }
