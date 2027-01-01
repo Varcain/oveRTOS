@@ -1,6 +1,7 @@
 /* Copyright (C) 2027 Kamil Lulko <kamil.lulko@gmail.com>
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
+#include <stdio.h>
 #include "stm32f7xx_hal.h"
 #include "stm32746g_discovery_audio.h"
 
@@ -94,13 +95,31 @@ void HAL_NVIC_ClearPendingIRQ(IRQn_Type irq)
 {
 	pending &= ~mask(irq);
 }
+static uint32_t dma_error;
+static SAI_HandleTypeDef *error_parent;
+
+void HAL_SAI_ErrorCallback(SAI_HandleTypeDef *sai)
+{
+	assert(!error_parent);
+	error_parent = sai;
+}
+
 void HAL_DMA_IRQHandler(DMA_HandleTypeDef *dma)
 {
 	assert(dma && dma->Parent);
 	irqs++;
+	if (dma_error) {
+		dma->ErrorCode = dma_error;
+		if (dma_error & HAL_DMA_ERROR_TE) {
+			dma->Instance->CR &= ~DMA_SxCR_EN;
+			dma->State = HAL_DMA_STATE_READY;
+		}
+		assert(dma->XferErrorCallback);
+		dma->XferErrorCallback(dma);
+	}
 }
 
-HAL_StatusTypeDef HAL_SAI_Init(SAI_HandleTypeDef *sai)
+HAL_StatusTypeDef __wrap_HAL_SAI_Init(SAI_HandleTypeDef *sai)
 {
 	assert(sai->Init.DataSize == SAI_DATASIZE_16);
 	assert(sai->FrameInit.FrameLength == 64 && sai->SlotInit.SlotNumber == 4);
@@ -112,7 +131,7 @@ HAL_StatusTypeDef HAL_SAI_Init(SAI_HandleTypeDef *sai)
 	return failure == SAI_INIT && attempt == fail_at ? HAL_ERROR : HAL_OK;
 }
 
-HAL_StatusTypeDef HAL_SAI_DeInit(SAI_HandleTypeDef *sai)
+HAL_StatusTypeDef __wrap_HAL_SAI_DeInit(SAI_HandleTypeDef *sai)
 {
 	interrupt();
 	released = released * 10 + (sai->Instance == AUDIO_OUT_SAIx ? 1 : 2);
@@ -125,41 +144,49 @@ static void completed(ove_i2s_t bus, void *arg)
 	completions++;
 }
 
-HAL_StatusTypeDef HAL_SAI_Transmit_DMA(SAI_HandleTypeDef *sai, uint8_t *data, uint16_t size)
+uint32_t SystemCoreClock = 216000000;
+uint32_t HAL_GetTick(void)
 {
-	assert(size == g_i2s_instance->dma_buf_samples && data == g_i2s_instance->tx_dma_buf);
-	assert(sai->State == HAL_SAI_STATE_READY && sai->hdmatx->State == HAL_DMA_STATE_READY);
-	sai->State = HAL_SAI_STATE_BUSY_TX;
-	sai->hdmatx->State = HAL_DMA_STATE_BUSY;
-	sai->hdmatx->Instance->CR |= DMA_SxCR_EN;
-	HAL_SAI_TxHalfCpltCallback(sai);
-	return stream_fault == TX_TIMEOUT ? HAL_TIMEOUT : HAL_OK;
+	static uint32_t tick;
+	return tick++;
 }
 
-HAL_StatusTypeDef HAL_SAI_Receive_DMA(SAI_HandleTypeDef *sai, uint8_t *data, uint16_t size)
+HAL_StatusTypeDef HAL_DMA_Start_IT(DMA_HandleTypeDef *dma, uint32_t src, uint32_t dst,
+				   uint32_t size)
 {
-	assert(size == g_i2s_instance->dma_buf_samples && data == g_i2s_instance->rx_dma_buf);
-	assert(sai->State == HAL_SAI_STATE_READY && sai->hdmarx->State == HAL_DMA_STATE_READY);
-	sai->State = HAL_SAI_STATE_BUSY_RX;
-	if (stream_fault == RX_FAIL)
-		return HAL_ERROR;
-	sai->hdmarx->State = HAL_DMA_STATE_BUSY;
-	sai->hdmarx->Instance->CR |= DMA_SxCR_EN;
-	HAL_SAI_RxHalfCpltCallback(sai);
+	SAI_HandleTypeDef *sai = dma->Parent;
+	ove_i2s_t bus = g_i2s_instance;
+	assert(size == bus->dma_buf_samples && dma->State == HAL_DMA_STATE_READY);
+	if (sai == &bus->sai_tx) {
+		assert(sai->pBuffPtr == bus->tx_dma_buf &&
+		       src == (uint32_t)(uintptr_t)sai->pBuffPtr);
+		sai->Instance->SR = stream_fault == TX_TIMEOUT ? SAI_FIFOSTATUS_EMPTY
+							       : SAI_FIFOSTATUS_FULL;
+	} else {
+		assert(sai == &bus->sai_rx && sai->pBuffPtr == bus->rx_dma_buf);
+		assert(dst == (uint32_t)(uintptr_t)sai->pBuffPtr);
+		if (stream_fault == RX_FAIL)
+			return HAL_ERROR;
+	}
+	dma->ErrorCode = HAL_DMA_ERROR_NONE;
+	dma->State = HAL_DMA_STATE_BUSY;
+	dma->Instance->CR |= DMA_SxCR_EN;
+	dma->XferHalfCpltCallback(dma);
 	return HAL_OK;
 }
 
-HAL_StatusTypeDef HAL_SAI_DMAStop(SAI_HandleTypeDef *sai)
+HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *dma)
 {
-	DMA_HandleTypeDef *dma = sai->hdmatx ? sai->hdmatx : sai->hdmarx;
-	if (sai->State == HAL_SAI_STATE_READY)
-		return HAL_OK;
-	stops = stops * 10 + (sai->hdmatx ? 1 : 2);
-	HAL_SAI_TxCpltCallback(sai);
-	HAL_SAI_RxCpltCallback(sai);
-	sai->State = HAL_SAI_STATE_READY;
-	if (stream_fault == ABORT_TIMEOUT && sai->hdmarx) {
+	int tx = dma == &g_i2s_instance->dma_tx;
+	stops = stops * 10 + (tx ? 1 : 2);
+	dma->XferCpltCallback(dma);
+	if (stream_fault == ABORT_TIMEOUT && !tx) {
 		dma->State = HAL_DMA_STATE_TIMEOUT;
+		dma->ErrorCode = HAL_DMA_ERROR_TIMEOUT;
+		return HAL_ERROR;
+	}
+	if (dma->State != HAL_DMA_STATE_BUSY) {
+		dma->ErrorCode = HAL_DMA_ERROR_NO_XFER;
 		return HAL_ERROR;
 	}
 	dma->Instance->CR &= ~DMA_SxCR_EN;
@@ -167,10 +194,43 @@ HAL_StatusTypeDef HAL_SAI_DMAStop(SAI_HandleTypeDef *sai)
 	return HAL_OK;
 }
 
-HAL_StatusTypeDef HAL_SAI_DMAResume(SAI_HandleTypeDef *sai)
+HAL_StatusTypeDef __wrap_HAL_SAI_DMAResume(SAI_HandleTypeDef *sai)
 {
 	assert(0);
 	return HAL_ERROR;
+}
+
+static void fault_and_restart(ove_i2s_t bus, int tx, uint32_t error)
+{
+	SAI_HandleTypeDef *sai = tx ? &bus->sai_tx : &bus->sai_rx;
+	SAI_HandleTypeDef *peer = tx ? &bus->sai_rx : &bus->sai_tx;
+	uint32_t active = SAI_xCR1_DMAEN | SAI_xCR1_SAIEN;
+	error_parent = NULL;
+	dma_error = error;
+	if (tx)
+		AUDIO_OUT_SAIx_DMAx_IRQHandler();
+	else
+		AUDIO_IN_SAIx_DMAx_IRQHandler();
+	dma_error = 0;
+	assert(irqs == 1 && !completions);
+	irqs = 0;
+	assert(error_parent == sai && sai->ErrorCode == HAL_SAI_ERROR_DMA);
+	assert(!peer->ErrorCode && (peer->Instance->CR1 & active) == active);
+	assert(peer->State == (tx ? HAL_SAI_STATE_BUSY_RX : HAL_SAI_STATE_BUSY_TX));
+	if (error == HAL_DMA_ERROR_TE) {
+		assert(sai->State == HAL_SAI_STATE_READY && !sai->XferCount);
+		assert(!(sai->Instance->CR1 & active));
+	} else {
+		assert(sai->State == (tx ? HAL_SAI_STATE_BUSY_TX : HAL_SAI_STATE_BUSY_RX));
+		assert((sai->Instance->CR1 & active) == active);
+	}
+	assert(ove_i2s_start(bus) == OVE_ERR_BUSY);
+	assert(ove_i2s_stop(bus) == OVE_OK);
+	assert(!dma_enabled(&bus->dma_tx) && !dma_enabled(&bus->dma_rx));
+	stops = 0;
+	assert(ove_i2s_start(bus) == OVE_OK);
+	assert(!bus->sai_tx.ErrorCode && !bus->sai_rx.ErrorCode);
+	assert(!completions);
 }
 
 static void stream(ove_i2s_t bus)
@@ -202,6 +262,19 @@ static void stream(ove_i2s_t bus)
 	assert(ove_i2s_start(bus) == OVE_OK);
 	assert(!completions);
 	stops = 0;
+	if (bus->direction == OVE_I2S_DIR_TXRX) {
+		/* Cube's SAI_DMAError can read both links on either block. */
+		int tx_ok = bus->sai_tx.hdmarx == &bus->dma_tx;
+		int rx_ok = bus->sai_rx.hdmatx == &bus->dma_rx;
+		if (!tx_ok)
+			fprintf(stderr, "TX DME would read invalid hdmarx\n");
+		if (!rx_ok)
+			fprintf(stderr, "RX TE would read invalid hdmatx\n");
+		assert(tx_ok && rx_ok);
+		fault_and_restart(bus, 0, HAL_DMA_ERROR_TE);
+		fault_and_restart(bus, 1, HAL_DMA_ERROR_DME);
+		fault_and_restart(bus, 1, HAL_DMA_ERROR_TE | HAL_DMA_ERROR_DME);
+	}
 }
 
 static void exercise(size_t samples, ove_i2s_dir_t direction)
@@ -234,8 +307,9 @@ static void exercise(size_t samples, ove_i2s_dir_t direction)
 		HAL_SAI_TxCpltCallback(&foreign);
 		HAL_SAI_RxCpltCallback(&bus->sai_tx);
 		assert(!bus->tx_completed_half && !bus->rx_completed_half);
-		HAL_SAI_TxCpltCallback(&bus->sai_tx);
-		HAL_SAI_RxCpltCallback(&bus->sai_rx);
+		bus->dma_tx.XferCpltCallback(&bus->dma_tx);
+		if (direction == OVE_I2S_DIR_TXRX)
+			bus->dma_rx.XferCpltCallback(&bus->dma_rx);
 		assert(ove_i2s_tx_buf(bus) == (uint8_t *)bus->tx_dma_buf + samples);
 		if (direction == OVE_I2S_DIR_TXRX)
 			assert(ove_i2s_rx_buf(bus) == (uint8_t *)bus->rx_dma_buf + samples);

@@ -16,12 +16,14 @@ cp tests/spi_native/sdk/FreeRTOS.h "$h/"
 for mode in heap zero; do
     if [ "$mode" = zero ]; then echo '#define CONFIG_OVE_ZERO_HEAP 1' >>"$h/ove_config.h"; fi
     ${CC:-cc} ${CFLAGS:-} -UNDEBUG -ffunction-sections -Wl,--gc-sections,--wrap=malloc -DpvPortMalloc=malloc \
+        -Wl,--wrap=HAL_SAI_Init,--wrap=HAL_SAI_DeInit,--wrap=HAL_SAI_DMAResume \
         -DvPortFree=free -include stdlib.h -DSTM32F746xx=1 -DUSE_HAL_DRIVER=1 \
         -I"$h" -Iinclude -Idrivers/freertos/stm32f7 -Ibackends/freertos/include \
         -Ibackends/common -isystem "$sdk/CMSIS/Include" \
         -isystem "$sdk/CMSIS/Device/ST/STM32F7xx/Include" \
         -isystem "$sdk/STM32F7xx_HAL_Driver/Inc" -isystem "$sdk/BSP/STM32746G-Discovery" \
         -isystem "$sdk/BSP/Components/wm8994" tests/i2s_native/setup.c src/ove_i2s.c \
+        -Wno-pointer-to-int-cast "$sdk/STM32F7xx_HAL_Driver/Src/stm32f7xx_hal_sai.c" \
         -o "$h/$mode"
     "$h/$mode"
 done

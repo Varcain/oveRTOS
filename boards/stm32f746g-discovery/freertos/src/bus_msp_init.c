@@ -273,6 +273,9 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 	if (HAL_RCCEx_PeriphCLKConfig(&rcc) != HAL_OK)
 		return;
 
+	/* CubeF7's SAI_DMAError reads both DMA links even on a unidirectional
+	 * block. Point both links at that block's own stream. */
+
 	/* DMA for TX (SAI2 Block A) */
 	if (hsai == &bus->sai_tx) {
 		DMA_HandleTypeDef *dma_tx = &bus->dma_tx;
@@ -291,6 +294,7 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 		if (HAL_DMA_DeInit(dma_tx) != HAL_OK || HAL_DMA_Init(dma_tx) != HAL_OK)
 			return;
 		__HAL_LINKDMA(hsai, hdmatx, *dma_tx);
+		hsai->hdmarx = dma_tx;
 		HAL_NVIC_ClearPendingIRQ(AUDIO_OUT_SAIx_DMAx_IRQ);
 		HAL_NVIC_SetPriority(AUDIO_OUT_SAIx_DMAx_IRQ, 6, 0);
 		HAL_NVIC_EnableIRQ(AUDIO_OUT_SAIx_DMAx_IRQ);
@@ -314,6 +318,7 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 		if (HAL_DMA_DeInit(dma_rx) != HAL_OK || HAL_DMA_Init(dma_rx) != HAL_OK)
 			return;
 		__HAL_LINKDMA(hsai, hdmarx, *dma_rx);
+		hsai->hdmatx = dma_rx;
 		HAL_NVIC_ClearPendingIRQ(AUDIO_IN_SAIx_DMAx_IRQ);
 		HAL_NVIC_SetPriority(AUDIO_IN_SAIx_DMAx_IRQ, 6, 0);
 		HAL_NVIC_EnableIRQ(AUDIO_IN_SAIx_DMAx_IRQ);
