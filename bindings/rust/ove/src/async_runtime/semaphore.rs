@@ -7,11 +7,9 @@
 //! Async wrapper around [`crate::Semaphore`] using
 //! `ove_sem_set_notify`.
 
-use core::future::poll_fn;
 use core::task::Poll;
 
-use embassy_sync::waitqueue::AtomicWaker;
-
+use super::waiters::Waiters;
 use crate::error::{Error, Result};
 use crate::sync::Semaphore;
 
@@ -21,15 +19,8 @@ use crate::sync::Semaphore;
 /// access, then share the returned reference with producers and async waiters.
 pub struct AsyncSemaphore {
     inner: Semaphore,
-    waker: AtomicWaker,
+    waiters: Waiters,
 }
-
-// SAFETY: `AsyncSemaphore` wraps a `Semaphore` (whose own Send/Sync
-// reflects the substrate's atomic counter + waiter list).  The
-// `AtomicWaker` is `Sync` by construction. Exclusive setup installs its
-// callback before the returned shared reference can be published.
-unsafe impl Send for AsyncSemaphore {}
-unsafe impl Sync for AsyncSemaphore {}
 
 impl AsyncSemaphore {
     /// Wrap a semaphore without installing its callback. Place this wrapper in
@@ -37,7 +28,7 @@ impl AsyncSemaphore {
     pub const fn new(inner: Semaphore) -> Self {
         Self {
             inner,
-            waker: AtomicWaker::new(),
+            waiters: Waiters::new(),
         }
     }
 
@@ -95,32 +86,38 @@ impl AsyncSemaphore {
     pub fn arm(&'static mut self) -> Result<&'static Self> {
         // SAFETY: exclusive setup excludes safe producers and registrations.
         // The final static address keeps callback data live on every outcome;
-        // AtomicWaker supports concurrent callbacks after shared publication.
+        // the table serializes access across concurrent notifications.
         unsafe {
-            self.inner.set_notify(
-                Some(sem_notify_trampoline),
-                &self.waker as *const AtomicWaker as *mut core::ffi::c_void,
-            )?;
+            self.inner
+                .set_notify(Some(Waiters::notify), self.waiters.user_data())?;
         }
         Ok(self)
     }
 
-    /// Acquire one permit. Awaits until the count is non-zero.
+    /// Acquire one permit. Up to four pending futures can wait at once,
+    /// even if they share a waker. Each give attempt wakes all registered
+    /// waiters. Wakes can coalesce and confer no permit or fairness.
+    ///
+    /// Completion or cancellation by drop frees the slot. An in-flight
+    /// notification may still wake the old task. Forgetting a pending
+    /// future permanently consumes its slot.
+    ///
+    /// Poll and drop in a running non-idle task with interrupts enabled.
+    /// Release from an admitted task producer. ISR releases have no effect.
+    /// All participants must support the runtime critical section. Wakers
+    /// must be nonblocking and safe for concurrent or reentrant use in
+    /// every producer context, and must never unwind through C.
+    ///
+    /// # Errors
+    /// Returns [`Error::NoSpace`] if the operation would wait with all four
+    /// slots occupied. Propagates other native errors from [`Semaphore::try_acquire`].
     pub async fn acquire(&'static self) -> Result<()> {
-        poll_fn(|cx| {
-            match self.inner.try_acquire() {
-                Ok(()) => return Poll::Ready(Ok(())),
-                Err(Error::WouldBlock | Error::Timeout) => {}
-                Err(e) => return Poll::Ready(Err(e)),
-            }
-            self.waker.register(cx.waker());
-            match self.inner.try_acquire() {
-                Ok(()) => Poll::Ready(Ok(())),
+        self.waiters
+            .wait(|| match self.inner.try_acquire() {
                 Err(Error::WouldBlock | Error::Timeout) => Poll::Pending,
-                Err(e) => Poll::Ready(Err(e)),
-            }
-        })
-        .await
+                result => Poll::Ready(result),
+            })
+            .await
     }
 
     /// Borrow the synchronous semaphore. After setup, producers use this
@@ -129,9 +126,4 @@ impl AsyncSemaphore {
     pub fn inner(&self) -> &Semaphore {
         &self.inner
     }
-}
-
-unsafe extern "C" fn sem_notify_trampoline(user_data: *mut core::ffi::c_void) {
-    let waker = unsafe { &*(user_data as *const AtomicWaker) };
-    waker.wake();
 }

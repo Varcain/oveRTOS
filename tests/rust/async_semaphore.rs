@@ -53,6 +53,83 @@ impl Wake for WakeCount {
     }
 }
 
+fn concurrent_waiters(sem: &'static AsyncSemaphore) {
+    let counts = [(); 4].map(|_| Arc::new(WakeCount(AtomicU32::new(0))));
+    let wakers = counts
+        .each_ref()
+        .map(|count| Waker::from(Arc::clone(count)));
+    let wakes = || {
+        counts
+            .each_ref()
+            .map(|count| count.0.load(Ordering::Acquire))
+    };
+    let wait = || Box::pin(sem.acquire());
+    let mut a = wait();
+    let mut b = wait();
+    let mut cancelled = wait();
+    let [mut old, mut current, mut other, mut gone] = wakers.each_ref().map(Context::from_waker);
+    check(a.as_mut().poll(&mut old).is_pending(), "register_a");
+    check(b.as_mut().poll(&mut other).is_pending(), "register_b");
+    check(a.as_mut().poll(&mut current).is_pending(), "replace_a");
+    check(
+        cancelled.as_mut().poll(&mut gone).is_pending(),
+        "register_cancelled",
+    );
+    drop(cancelled);
+    sem.inner().release();
+    check(wakes() == [0, 1, 1, 0], "wake_live_waiters_only");
+    check(
+        a.as_mut().poll(&mut current) == Poll::Ready(Ok(())),
+        "consume_a",
+    );
+    check(b.as_mut().poll(&mut other).is_pending(), "rearm_b");
+    sem.inner().release();
+    check(wakes() == [0, 1, 2, 0], "wake_rearmed_b_only");
+    check(
+        b.as_mut().poll(&mut other) == Poll::Ready(Ok(())),
+        "consume_b",
+    );
+
+    let mut pending = [(); 4].map(|_| wait());
+    for future in &mut pending {
+        check(
+            future.as_mut().poll(&mut current).is_pending(),
+            "shared_waker",
+        );
+    }
+    let full = Poll::Ready(Err(Error::NoSpace));
+    check(wait().as_mut().poll(&mut current) == full, "reject_fifth");
+    sem.inner().release();
+    check(
+        wait().as_mut().poll(&mut current) == Poll::Ready(Ok(())),
+        "ready_bypasses_limit",
+    );
+    check(
+        wait().as_mut().poll(&mut current) == full,
+        "notified_slots_retained",
+    );
+    let [mut first, _second, _third, fourth] = pending;
+    drop(fourth);
+    let mut replacement = wait();
+    check(
+        replacement.as_mut().poll(&mut current).is_pending(),
+        "reuse_cancelled_slot",
+    );
+    check(
+        first.as_mut().poll(&mut current).is_pending(),
+        "repoll_at_limit",
+    );
+    sem.inner().release();
+    check(
+        first.as_mut().poll(&mut current) == Poll::Ready(Ok(())),
+        "finish_at_limit",
+    );
+    check(
+        wait().as_mut().poll(&mut current).is_pending(),
+        "reuse_completed_slot",
+    );
+}
+
 fn main() -> std::process::ExitCode {
     let Ok(inner) = semaphore(&PRIMARY) else {
         eprintln!("semaphore setup failed");
@@ -118,6 +195,7 @@ fn main() -> std::process::ExitCode {
     check(reused, "ordinary_reused");
     // Only the two deliveries above may wake the armed semaphore.
     check(count.0.load(Ordering::Acquire) == 2, "no_extra_wake");
+    concurrent_waiters(ready);
     let failures = FAILURES.load(Ordering::Acquire);
     let mode = if cfg!(zero_heap) { "zero" } else { "heap" };
     println!(

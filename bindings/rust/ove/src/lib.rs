@@ -54,7 +54,7 @@
 //!   [`AsyncUart`](async_runtime::AsyncUart) /
 //!   [`AsyncInput`](async_runtime::AsyncInput) wrap the corresponding
 //!   synchronous primitives and bridge their C-level `_set_notify`
-//!   hooks into `embassy_sync::waitqueue::AtomicWaker`.
+//!   hooks to task wakers. Each async semaphore has four waiter slots.
 //! - Time driver: `embassy_time::Timer::after_*()` runs on a
 //!   re-armable `ove_timer_*_ns` one-shot.
 //! - Critical-section impl: `ove_irq_lock` / `ove_irq_unlock` on every

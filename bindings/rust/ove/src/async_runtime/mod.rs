@@ -49,6 +49,8 @@ pub mod stream;
 pub(crate) mod time_driver;
 #[cfg(has_uart)]
 pub mod uart;
+#[cfg(has_sync)]
+mod waiters;
 
 #[cfg(has_eventgroup)]
 pub use eventgroup::AsyncEventGroup;

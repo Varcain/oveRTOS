@@ -67,7 +67,7 @@ pub enum Error {
     NotFound,
     /// A filesystem entry already exists (`OVE_ERR_ALREADY_EXISTS`).
     AlreadyExists,
-    /// A storage device has no space remaining (`OVE_ERR_NO_SPACE`).
+    /// Storage or bounded waiter capacity is exhausted (`OVE_ERR_NO_SPACE`).
     NoSpace,
     /// A required path component is not a directory (`OVE_ERR_NOT_DIR`).
     NotDir,

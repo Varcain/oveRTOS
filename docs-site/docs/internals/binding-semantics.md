@@ -416,8 +416,24 @@ directly.
   wake callback: initialize at the final address (`StaticCell` works), arm
   once, then publish the reference. `AsyncQueue` needs RESOURCE for this,
   `AsyncSemaphore` PRODUCER. An error still consumes the borrow, so safe code
-  cannot retry or reclaim. The single waker slot gives no fairness between
-  waiters.
+  cannot retry or reclaim. `AsyncQueue` has a single waker slot and gives
+  no fairness between waiters.
+- Each `AsyncSemaphore` stores four waiter slots inline. Each pending
+  `acquire()` reserves one, even when futures share a task. A new acquire
+  can still take an available permit at capacity. If it would have to
+  wait, it returns `Error::NoSpace`. Completion and cancellation by drop
+  release the slot. Forgetting a pending future consumes it permanently.
+- Each native give attempt wakes all registered semaphore waiters, even
+  at the permit ceiling. Wakes can coalesce. A notified future keeps its
+  slot until completion or drop and updates its waker when it waits again.
+  An in-flight wake can reach a cancelled or replaced waker. There is no
+  permit reservation or fairness guarantee.
+- Poll and drop in a BLOCKING task. Release from a PRODUCER task. ISR
+  releases have no effect. Every participant must also meet the runtime
+  [critical-section requirements](#irq-and-context-queries). Delivery runs
+  inline after leaving the waiter lock. Wakers must support nonblocking,
+  concurrent and reentrant delivery in every producer context, including
+  any masks the caller holds, and must never unwind through C.
 
 ---
 
