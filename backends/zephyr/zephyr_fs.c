@@ -13,6 +13,7 @@
 #include <zephyr/fs/fs.h>
 #include <ff.h>
 #include <string.h>
+#include <stdbool.h>
 #include <stdio.h>
 static FATFS fat_fs;
 #if FF_MULTI_PARTITION
@@ -450,38 +451,10 @@ long ove_fs_tell(ove_file_t file)
 	return (long)file->position;
 }
 
-int ove_fs_unlink(const char *path)
+#if !FF_FS_READONLY
+static int fatfs_result(FRESULT result)
 {
-	char fullpath[NATIVE_PATH_MAX];
-	int ret = build_path(fullpath, sizeof(fullpath), path);
-	if (ret != OVE_OK) {
-		return ret;
-	}
-	int res = fs_unlink(fullpath);
-	return (res == 0) ? OVE_OK : ove_errno_to_ove(-res);
-}
-
-int ove_fs_rename(const char *old_path, const char *new_path)
-{
-	char old_full[NATIVE_PATH_MAX], new_full[NATIVE_PATH_MAX];
-	int ret = build_path(old_full, sizeof(old_full), old_path);
-	if (ret == OVE_OK) {
-		ret = build_path(new_full, sizeof(new_full), new_path);
-	}
-	if (ret != OVE_OK) {
-		return ret;
-	}
-	if (mp.flags & FS_MOUNT_FLAG_READ_ONLY) {
-		return OVE_ERR_READ_ONLY;
-	}
-#if FF_FS_READONLY
-	return OVE_ERR_NOT_SUPPORTED;
-#else
-	/* Zephyr's FatFs wrapper unlinks the destination first, even when it
-	 * aliases the source. Pass both paths directly without the leading
-	 * slash and mirror the wrapper's error translation.
-	 */
-	switch (f_rename(old_full + 1, new_full + 1)) {
+	switch (result) {
 	case FR_OK:
 		return OVE_OK;
 	case FR_NO_FILE:
@@ -508,6 +481,73 @@ int ove_fs_rename(const char *old_path, const char *new_path)
 	default:
 		return OVE_ERR_IO;
 	}
+}
+#endif
+
+static int remove_entry(const char *path, bool directory)
+{
+	char fullpath[NATIVE_PATH_MAX];
+	int ret = build_path(fullpath, sizeof(fullpath), path);
+	if (ret != OVE_OK) {
+		return ret;
+	}
+	if (mp.flags & FS_MOUNT_FLAG_READ_ONLY) {
+		return OVE_ERR_READ_ONLY;
+	}
+#if FF_FS_READONLY
+	(void)directory;
+	return OVE_ERR_NOT_SUPPORTED;
+#else
+	/* Stay below the VFS while holding the recursive FatFs volume lock. */
+	const char *native_path = fullpath + 1;
+#if FF_FS_REENTRANT
+	if (!ff_mutex_take(fat_fs.ldrv)) {
+		return fatfs_result(FR_TIMEOUT);
+	}
+#endif
+	FILINFO info;
+	ret = fatfs_result(f_stat(native_path, &info));
+	if (ret == OVE_OK) {
+		bool is_dir = (info.fattrib & AM_DIR) != 0;
+		if (is_dir != directory) {
+			ret = directory ? OVE_ERR_NOT_DIR : OVE_ERR_IS_DIR;
+		} else {
+			ret = fatfs_result(f_unlink(native_path));
+		}
+	}
+#if FF_FS_REENTRANT
+	ff_mutex_give(fat_fs.ldrv);
+#endif
+	return ret;
+#endif
+}
+
+int ove_fs_unlink(const char *path)
+{
+	return remove_entry(path, false);
+}
+
+int ove_fs_rename(const char *old_path, const char *new_path)
+{
+	char old_full[NATIVE_PATH_MAX], new_full[NATIVE_PATH_MAX];
+	int ret = build_path(old_full, sizeof(old_full), old_path);
+	if (ret == OVE_OK) {
+		ret = build_path(new_full, sizeof(new_full), new_path);
+	}
+	if (ret != OVE_OK) {
+		return ret;
+	}
+	if (mp.flags & FS_MOUNT_FLAG_READ_ONLY) {
+		return OVE_ERR_READ_ONLY;
+	}
+#if FF_FS_READONLY
+	return OVE_ERR_NOT_SUPPORTED;
+#else
+	/* Zephyr's FatFs wrapper unlinks the destination first, even when it
+	 * aliases the source. Pass both paths directly without the leading
+	 * slash and mirror the wrapper's error translation.
+	 */
+	return fatfs_result(f_rename(old_full + 1, new_full + 1));
 #endif
 }
 
@@ -576,17 +616,7 @@ int ove_fs_mkdir(const char *path)
 
 int ove_fs_rmdir(const char *path)
 {
-	char fullpath[NATIVE_PATH_MAX];
-
-	if (path == NULL) {
-		return OVE_ERR_INVALID_PARAM;
-	}
-	int ret = build_path(fullpath, sizeof(fullpath), path);
-	if (ret != OVE_OK) {
-		return ret;
-	}
-	int res = fs_unlink(fullpath);
-	return (res == 0) ? OVE_OK : ove_errno_to_ove(-res);
+	return path == NULL ? OVE_ERR_INVALID_PARAM : remove_entry(path, true);
 }
 
 int ove_fs_truncate(ove_file_t file, uint64_t length)

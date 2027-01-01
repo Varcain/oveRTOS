@@ -23,7 +23,7 @@ int ff_cre_syncobj(BYTE volume, _SYNC_t *sync)
 	if (sync == NULL || volume >= _VOLUMES || sync_handles[volume] != NULL) {
 		return 0;
 	}
-	sync_handles[volume] = xSemaphoreCreateMutexStatic(&sync_storage[volume]);
+	sync_handles[volume] = xSemaphoreCreateRecursiveMutexStatic(&sync_storage[volume]);
 	*sync = sync_handles[volume];
 	return *sync != NULL;
 }
@@ -42,10 +42,10 @@ int ff_del_syncobj(_SYNC_t sync)
 
 int ff_req_grant(_SYNC_t sync)
 {
-	return xSemaphoreTake(sync, _FS_TIMEOUT) == pdTRUE;
+	return xSemaphoreTakeRecursive(sync, _FS_TIMEOUT) == pdTRUE;
 }
 
 void ff_rel_grant(_SYNC_t sync)
 {
-	(void)xSemaphoreGive(sync);
+	(void)xSemaphoreGiveRecursive(sync);
 }

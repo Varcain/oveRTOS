@@ -16,6 +16,7 @@
 #include "ove/storage.h"
 #include "ove/log.h"
 #include "ove_backend_common.h"
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 /* Static path buffer for FatFS driver linking */
@@ -492,18 +493,41 @@ long ove_fs_tell(ove_file_t file)
 	return (long)file->position;
 }
 
-int ove_fs_unlink(const char *path)
+static int remove_entry(const char *path, bool directory)
 {
 	char native_path[OVE_FS_PATH_MAX + 4];
 	int ret = build_path(native_path, sizeof(native_path), path);
 	if (ret != OVE_OK) {
 		return ret;
 	}
-	FRESULT fres = f_unlink(native_path);
-	if (fres != FR_OK) {
-		return fatfs_result(fres);
+	if (!driver_linked) {
+		return OVE_ERR_NOT_REGISTERED;
 	}
-	return OVE_OK;
+#if _FS_REENTRANT
+	/* Keep the entry stable while both FatFs calls retake the volume lock. */
+	if (!ff_req_grant(fatfs.sobj)) {
+		return fatfs_result(FR_TIMEOUT);
+	}
+#endif
+	FILINFO info;
+	ret = fatfs_result(f_stat(native_path, &info));
+	if (ret == OVE_OK) {
+		bool is_dir = (info.fattrib & AM_DIR) != 0;
+		if (is_dir != directory) {
+			ret = directory ? OVE_ERR_NOT_DIR : OVE_ERR_IS_DIR;
+		} else {
+			ret = fatfs_result(f_unlink(native_path));
+		}
+	}
+#if _FS_REENTRANT
+	ff_rel_grant(fatfs.sobj);
+#endif
+	return ret;
+}
+
+int ove_fs_unlink(const char *path)
+{
+	return remove_entry(path, false);
 }
 
 int ove_fs_rename(const char *old_path, const char *new_path)
@@ -603,12 +627,7 @@ int ove_fs_mkdir(const char *path)
 
 int ove_fs_rmdir(const char *path)
 {
-	char native_path[OVE_FS_PATH_MAX + 4];
-	int ret = build_path(native_path, sizeof(native_path), path);
-	if (ret != OVE_OK) {
-		return ret;
-	}
-	return fatfs_result(f_unlink(native_path));
+	return remove_entry(path, true);
 }
 
 int ove_fs_truncate(ove_file_t file, uint64_t length)

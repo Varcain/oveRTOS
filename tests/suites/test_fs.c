@@ -253,6 +253,52 @@ static void check_file_contents(const char *path, const char *expected)
 	assert_memory_equal(buf, expected, n);
 }
 
+static void test_fs_rmdir_file(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(ove_fs_mount(NULL, NULL));
+	ove_file_t f = NULL;
+	OVE_TEST_ASSERT_OK(fs_open(&f, s_tmppath, OVE_FS_O_WRITE));
+	OVE_TEST_ASSERT_OK(ove_fs_write(f, "keep", 4, NULL));
+	OVE_TEST_ASSERT_OK(fs_close(f));
+
+	assert_int_equal(ove_fs_rmdir(s_tmppath), OVE_ERR_NOT_DIR);
+	struct ove_fs_stat st;
+	OVE_TEST_ASSERT_OK(ove_fs_stat(s_tmppath, &st));
+	assert_int_equal(st.type, OVE_FS_TYPE_FILE);
+	check_file_contents(s_tmppath, "keep");
+	OVE_TEST_ASSERT_OK(ove_fs_unlink(s_tmppath));
+	assert_int_equal(ove_fs_stat(s_tmppath, &st), OVE_ERR_NOT_FOUND);
+	ove_fs_unmount(NULL);
+}
+
+static void test_fs_unlink_dir(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(ove_fs_mount(NULL, NULL));
+	char dirpath[320];
+	char childpath[352];
+	snprintf(dirpath, sizeof(dirpath), "%s/subdir", s_tmpdir);
+	snprintf(childpath, sizeof(childpath), "%s/child", dirpath);
+	OVE_TEST_ASSERT_OK(ove_fs_mkdir(dirpath));
+
+	assert_int_equal(ove_fs_unlink(dirpath), OVE_ERR_IS_DIR);
+	struct ove_fs_stat st;
+	OVE_TEST_ASSERT_OK(ove_fs_stat(dirpath, &st));
+	assert_int_equal(st.type, OVE_FS_TYPE_DIR);
+
+	ove_file_t f = NULL;
+	OVE_TEST_ASSERT_OK(fs_open(&f, childpath, OVE_FS_O_WRITE | OVE_FS_O_CREATE));
+	OVE_TEST_ASSERT_OK(ove_fs_write(f, "child", 5, NULL));
+	OVE_TEST_ASSERT_OK(fs_close(f));
+	assert_true(ove_fs_rmdir(dirpath) < 0);
+	check_file_contents(childpath, "child");
+	OVE_TEST_ASSERT_OK(ove_fs_unlink(childpath));
+	OVE_TEST_ASSERT_OK(ove_fs_rmdir(dirpath));
+	assert_int_equal(ove_fs_stat(dirpath, &st), OVE_ERR_NOT_FOUND);
+	ove_fs_unmount(NULL);
+}
+
 static void test_fs_rename(void **state)
 {
 	(void)state;
@@ -409,6 +455,8 @@ static void test_fs_unmount(void **state)
 int test_fs_rename_run(void)
 {
 	const struct CMUnitTest tests[] = {
+		cmocka_unit_test_setup_teardown(test_fs_rmdir_file, fs_setup, fs_teardown),
+		cmocka_unit_test_setup_teardown(test_fs_unlink_dir, fs_setup, fs_teardown),
 		cmocka_unit_test_setup_teardown(test_fs_rename, fs_setup, fs_teardown),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);
@@ -432,6 +480,8 @@ int test_fs_run(void)
 		cmocka_unit_test_setup_teardown(test_fs_opendir_readdir_closedir, fs_setup,
 						fs_teardown),
 		cmocka_unit_test_setup_teardown(test_fs_unlink, fs_setup, fs_teardown),
+		cmocka_unit_test_setup_teardown(test_fs_rmdir_file, fs_setup, fs_teardown),
+		cmocka_unit_test_setup_teardown(test_fs_unlink_dir, fs_setup, fs_teardown),
 		cmocka_unit_test_setup_teardown(test_fs_rename, fs_setup, fs_teardown),
 		cmocka_unit_test_setup_teardown(test_fs_open_nonexistent, fs_setup, fs_teardown),
 		cmocka_unit_test_setup_teardown(test_fs_open_creation_semantics, fs_setup,
