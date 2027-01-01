@@ -89,7 +89,12 @@ void ove_main(void)
 
 ## Feeding live audio
 
-`fill_window()` is where your samples arrive. For microphone input, build an audio graph (`ove_audio_device_source()` into a processor node) that copies frames into a ring buffer, and let `fill_window()` take the newest window from it. `example_keyword_live` does exactly that, including the feature-extraction model that runs in front of the classifier.
+Use `fill_window()` to supply the scaled int8 input expected by your model.
+For a two-stage example, see [live keyword detection](../examples/example_keyword_live/index.md).
+Its audio processor collects 16,000 mono PCM samples per window. Three
+static buffers let a delayed inference thread take the latest complete
+window while capture continues. The thread skips quiet windows and runs
+the feature model before passing its int8 output to the classifier.
 
 ## Tensor arena sizing
 
@@ -109,5 +114,5 @@ Re-measure after model/provider/TFLM changes. The keyword application configures
 ## Where else in the tree
 
 - [API: ML Inference](../api/infer.md) — full surface, lifecycle, quantization handling.
-- [`apps/c/heap/example_keyword_live/`](https://github.com/Varcain/oveRTOS/tree/main/apps/c/heap/example_keyword_live) — the canonical "yes" / "no" classifier with DMIC capture and LVGL visualisation.
+- [`apps/c/heap/example_keyword_live/`](https://github.com/Varcain/oveRTOS/tree/main/apps/c/heap/example_keyword_live) — DMIC capture and console logging of keyword detections and confidence percentages.
 - [`models/`](https://github.com/Varcain/oveRTOS/tree/main/models) — where models go; the keyword-spotting pair ships there.

@@ -173,11 +173,15 @@ if (ove_model_create(&model, &cfg) == OVE_OK) {
 
 ## Example: Keyword Detection with Audio Preprocessor and Classifier
 
-The `example_keyword_live` application runs a two-stage inference pipeline on live DMIC audio. Stage 1 converts 30ms audio windows into log-mel spectral features; stage 2 classifies the 49-frame spectrogram as silence, unknown, "yes", or "no".
+The [live keyword example](../examples/example_keyword_live/index.md)
+takes the latest complete window of 16,000 mono PCM samples. For windows
+that pass the noise gate, the preprocessor computes 49 fresh feature rows
+using 480-sample frames at a stride of 320 samples. The classifier scores
+silence, unknown, “yes” and “no”.
 
 ```mermaid
 graph LR
-    AUDIO["1 second of<br/>16kHz PCM audio<br/><small>from ring buffer</small>"]
+    AUDIO["16,000 samples<br/>16 kHz mono PCM"]
     PREPROC["Audio Preprocessor<br/><small>int8 model<br/>480-sample windows x 49<br/>produces 49 x 40 spectral features</small>"]
     FEATS["int8 feature map<br/><small>49 x 40 bytes</small>"]
     CLASSIFY["Keyword Classifier<br/><small>micro_speech int8 model<br/>outputs: silence, unknown, yes, no</small>"]
@@ -210,10 +214,13 @@ extern const unsigned int  g_micro_speech_quantized_model_data_len;
 static ove_model_storage_t model_storage;
 static uint8_t __attribute__((aligned(16))) arena[ARENA_SIZE];
 
-/* Stage 1: raw audio → spectral features (int8) */
+/* Stage 1: raw audio (len in samples) → spectral features (int8) */
 static int generate_features(const int16_t *audio, unsigned int len,
                               int8_t *features_out)
 {
+    if (len < (49 - 1) * 320 + 480)
+        return OVE_ERR_INVALID_PARAM;
+
     struct ove_model_config cfg = {
         .model_data = g_audio_preprocessor_int8_model_data,
         .model_size = g_audio_preprocessor_int8_model_data_len,

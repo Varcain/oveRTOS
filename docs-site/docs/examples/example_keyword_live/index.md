@@ -1,6 +1,19 @@
 # Keyword Detection (Live Audio + ML)
 
-Real-time 'yes'/'no' keyword detection using on-board microphones and the TensorFlow Lite Micro micro_speech model. Audio is captured via I2S DMA, spectral features are extracted, and a neural network classifier runs inference every ~1 second.
+The TensorFlow Lite Micro `micro_speech` model listens for “yes” and “no”.
+The audio processor passes 16 kHz mono PCM to the output and publishes a
+complete window every 16,000 samples.
+
+Three static buffers hold the window being written, the window being read
+and a spare or the newest unread window. The threads atomically exchange
+buffer indices. A slow reader skips older windows while retaining exclusive
+access to the one it is processing.
+
+The inference thread skips quiet windows. For each classification it builds
+49 fresh feature rows from 480-sample frames spaced 320 samples apart.
+If feature extraction fails, the thread skips classification for that window.
+It logs “yes” or “no” only when that class wins with confidence strictly
+above 60%. It rounds the percentage for display after this check.
 
 ## Language implementations
 

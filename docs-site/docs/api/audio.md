@@ -419,15 +419,18 @@ void app_shutdown(void)
 
 ## Example: Keyword Detection with DMIC
 
-The example_keyword_live app extracts DMIC audio from a TDM stream, feeds a ring buffer for ML inference, and passes audio to headphones:
+In [example_keyword_live](../examples/example_keyword_live/index.md), the
+processor receives signed 16-bit mono PCM from the source and passes it to
+the sink. It publishes each complete 16,000-sample window by exchanging
+one of three static buffers with the inference thread.
 
 ```mermaid
 graph LR
-    DMIC["I2S Source<br/><small>DMIC, 16kHz, 4-slot TDM</small>"]
-    PROC["DMIC Processor<br/><small>Extract slot 1 (left mic)<br/>Feed ring buffer<br/>Passthrough to headphones</small>"]
+    DMIC["I2S Source<br/><small>DMIC, 16 kHz mono</small>"]
+    PROC["DMIC Processor<br/><small>Collect PCM windows<br/>Pass audio through</small>"]
     HP["I2S Sink<br/><small>Headphone output</small>"]
     DMIC --> PROC --> HP
-    PROC -.->|"ring buffer"| INFER["Inference Thread<br/><small>Audio features + classifier</small>"]
+    PROC -.->|"latest complete window"| INFER["Inference Thread<br/><small>Audio features + classifier</small>"]
 
     style DMIC fill:#4a9,stroke:#333,color:#fff
     style PROC fill:#48b,stroke:#333,color:#fff
