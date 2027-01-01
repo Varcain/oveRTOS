@@ -126,6 +126,12 @@ ove_add_stm32cube_bsp(
         stm32746g_discovery_lcd.c
         stm32746g_discovery_sdram.c
 )
+# The heap may already hold constructor allocations when BSP_LCD_Init runs.
+# Tell only the LCD driver that the board has already initialized SDRAM.
+set_property(SOURCE
+    "${OVE_STM32CUBE_PATH}/Drivers/BSP/STM32746G-Discovery/stm32746g_discovery_lcd.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS DATA_IN_ExtSDRAM)
+
 if(OVE_AUDIO)
     # The board adapter includes the component with private I/O callbacks.
     ove_add_include_directories(${OVE_STM32CUBE_PATH}/Drivers/BSP/Components/wm8994)

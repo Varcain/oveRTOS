@@ -22,7 +22,6 @@
 #include "board_desc.h"
 
 #include "stm32746g_discovery_lcd.h" /* BSP_LCD_*, LCD_FB_START_ADDRESS */
-#include "bsp.h"		     /* bsp_sdram_fixup */
 
 #include <string.h>
 
@@ -38,19 +37,10 @@ _Static_assert(LCD_FB_START_ADDRESS == OVE_MEMORY_SDRAM_START,
 
 int ove_hal_fb_init(void)
 {
-	/* BSP_LCD_Init brings up the LTDC + its PLLSAI pixel clock + the panel GPIO
-	 * and (re)runs BSP_SDRAM_Init. The framebuffer is LCD_FB_START_ADDRESS, a
-	 * region the linker reserves (.lcd_framebuffer) ahead of the personality's
-	 * SDRAM pools. This runs at device autoreg, before any program loads, so the
-	 * second SDRAM bring-up is harmless (it re-programs the same FMC controller
-	 * and keeps refresh alive — no data is live there yet). */
+	/* The linker reserves the framebuffer ahead of the live SDRAM pools.
+	 * BSP_LCD_Init leaves the board's FMC configuration intact. */
 	if (BSP_LCD_Init() != LCD_OK)
 		return OVE_ERR_NOT_SUPPORTED;
-	/* BSP_LCD_Init re-ran BSP_SDRAM_Init, which reset the FMC SDCR (clearing the
-	 * read-pipe delay). Re-apply it now — the LTDC is about to start DMAing the
-	 * framebuffer out of this SDRAM, and without the read-pipe margin that
-	 * contention corrupts cache-line fills and other accesses to the guest pool. */
-	bsp_sdram_fixup();
 	BSP_LCD_LayerRgb565Init(0, LCD_FB_START_ADDRESS);
 	BSP_LCD_SelectLayer(0);
 	BSP_LCD_SetLayerVisible(0, ENABLE);

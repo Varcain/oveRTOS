@@ -54,6 +54,7 @@ ove_reset_cause_t ove_reset_cause(void)
 
 static void SystemClock_Config(void);
 static void MPU_Config_SDRAM(void);
+static void bsp_sdram_fixup(void);
 static int sdram_selftest(void);
 #if defined(CONFIG_OVE_QSPI)
 static void bsp_qspi_init(void);
@@ -83,8 +84,15 @@ __attribute__((no_stack_protector)) static void stack_guard_seed(void)
 #define BSP_BOARDINIT_ATTR
 #endif
 
-BSP_BOARDINIT_ATTR int bsp_boardInit(void)
+/* Called during single-threaded startup. Keep this path allocation-free until
+ * SDRAM passes the destructive test. Repeating it would destroy live objects
+ * allocated by constructors before bsp_boardInit runs. */
+void bsp_sdram_preinit(void)
 {
+	static int ready;
+	if (ready)
+		return;
+
 #if defined(CONFIG_OVE_WATCHDOG)
 	/* Before anything else, so the reset flags reflect the reset that started
 	 * THIS boot (nothing here clears RCC->CSR, but read-then-clear early leaves
@@ -115,6 +123,20 @@ BSP_BOARDINIT_ATTR int bsp_boardInit(void)
 	/* Board-specific clock: 25 MHz HSE → 216 MHz SYSCLK */
 	SystemClock_Config();
 
+	if (BSP_SDRAM_Init() != SDRAM_OK)
+		for (;;) { /* FMC setup failed */
+		}
+	bsp_sdram_fixup();
+	if (sdram_selftest() != 0)
+		for (;;) { /* SDRAM read/write/verify failed */
+		}
+	ready = 1;
+}
+
+BSP_BOARDINIT_ATTR int bsp_boardInit(void)
+{
+	bsp_sdram_preinit();
+
 	/* The guest entropy source uses PLL48CLK (432 MHz / PLLQ=9 = 48 MHz).
 	 * Failure is deliberately non-fatal to the host RTOS: guest process launch
 	 * and random syscalls fail closed through the LXP port instead. */
@@ -125,17 +147,6 @@ BSP_BOARDINIT_ATTR int bsp_boardInit(void)
 	 * unpredictable for every guest-input path that runs later. */
 	stack_guard_seed();
 #endif
-
-	/* Bring up the FMC controller + the external 8 MB SDRAM at 0xC0000000.  On QEMU/Renode
-	 * the SDRAM is modeled as always-present so this step was never needed; on real silicon
-	 * the controller MUST be initialized or the first access to 0xC0000000 faults.  The Linux
-	 * personality's program/dynamic pools and cold coordinator storage live here, so this
-	 * runs at board init before anything touches them.  Validate the array before trusting it. */
-	(void)BSP_SDRAM_Init();
-	bsp_sdram_fixup();
-	if (sdram_selftest() != 0)
-		for (;;) { /* SDRAM read/write/verify failed — halt here (GDB-findable) */
-		}
 
 #if defined(CONFIG_OVE_QSPI)
 	bsp_qspi_init();
@@ -189,10 +200,9 @@ static void bsp_qspi_init(void)
  * cycle restores the
  * capture margin.  Verified on silicon: lvbench renders to completion with the
  * LTDC scanning the panel only with RPIPE>=1 (AC timing + refresh were ruled out
- * — neither relaxing SDTR nor doubling the refresh rate helped).  SDCR is honored
- * live (no re-init needed), but BSP_SDRAM_Init resets it, so this must be
- * re-applied after anything that re-runs it — notably BSP_LCD_Init. */
-void bsp_sdram_fixup(void)
+ * — neither relaxing SDTR nor doubling the refresh rate helped).  The LCD driver leaves
+ * this configuration intact when built with DATA_IN_ExtSDRAM. */
+static void bsp_sdram_fixup(void)
 {
 	MODIFY_REG(FMC_Bank5_6->SDCR[0], FMC_SDCR1_RPIPE, FMC_SDCR1_RPIPE_0);
 }

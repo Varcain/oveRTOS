@@ -125,6 +125,8 @@ SECTIONS
         . = ALIGN(4);
         PROVIDE_HIDDEN(__bothinit_array_start = .);
         PROVIDE_HIDDEN(__preinit_array_start = .);
+        /* The board must prepare external memory before any allocator runs. */
+        KEEP(*(.preinit_array.bsp))
         KEEP(*(.preinit_array*))
         PROVIDE_HIDDEN(__preinit_array_end = .);
 

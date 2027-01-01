@@ -34,6 +34,7 @@
 BaseType_t xTaskGetSchedulerState(void);
 #endif
 
+#include "bsp.h"
 #include "serial_wrapper.h"
 #include "stm32f7xx_hal.h"
 
@@ -48,6 +49,10 @@ BaseType_t xTaskGetSchedulerState(void);
  * SDRAM) both far exceed the 320 KB internal SRAM, so the FreeRTOS heap rides the external
  * 8 MB SDRAM too — otherwise a 128 KB ucHeap overflows the RAM region. */
 uint8_t ucHeap[configTOTAL_HEAP_SIZE] __attribute__((aligned(8), section(".sdram_bss")));
+
+/* C++ runtime constructors can call malloc before main, even in C apps. */
+static void (*const sdram_init_hook)(void)
+	__attribute__((used, section(".preinit_array.bsp"))) = bsp_sdram_preinit;
 #elif defined(HAL_ETH_MODULE_ENABLED) || configTOTAL_HEAP_SIZE > 0x10000
 uint8_t ucHeap[configTOTAL_HEAP_SIZE] __attribute__((aligned(8)));
 #else
@@ -59,6 +64,10 @@ extern void xPortSysTickHandler(void);
 
 int main(void)
 {
+#if defined(CONFIG_OVE_FB) && !defined(CONFIG_OVE_BOARD)
+	/* The raw framebuffer can be enabled independently of ove_board_init. */
+	bsp_sdram_preinit();
+#endif
 	ove_app_run();
 	return 0;
 }

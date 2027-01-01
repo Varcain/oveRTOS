@@ -14,9 +14,9 @@ extern "C" {
 #endif
 
 /**
- * @brief Initialize LCD hardware (SDRAM, LTDC, GPIO, clocks)
+ * @brief Initialize LCD hardware (LTDC, GPIO, clocks)
  *
- * Must be called early in main(), before SD card or other FMC-sensitive init.
+ * Call after bsp_boardInit() has prepared SDRAM.
  */
 void lv_port_disp_hw_init(void);
 
