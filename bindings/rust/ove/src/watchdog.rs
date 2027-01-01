@@ -33,10 +33,14 @@ impl Watchdog {
     /// with all callers of `ove_watchdog_take` and lasts through native
     /// cleanup. Forgetting the owner keeps the claim forever.
     ///
+    /// On STM32F746 with FreeRTOS or NuttX, the IWDG accepts 1 to 32768 ms.
+    /// It rounds up to whole counts at the nominal 32 kHz LSI frequency.
+    /// Clock tolerance can make the actual period shorter or longer.
+    ///
     /// # Errors
-    /// Returns [`Error::InvalidParam`] for a zero timeout or [`Error::Busy`]
-    /// while claimed. Failed initialisation releases the claim and returns
-    /// the driver error.
+    /// Returns [`Error::InvalidParam`] for an out-of-range timeout or
+    /// [`Error::Busy`] while claimed. Failed initialisation releases the
+    /// claim and returns the driver error.
     pub fn take(id: WatchdogId, timeout_ms: u32) -> Result<Self> {
         let id = match id {
             WatchdogId::Wdt0 => bindings::OVE_WATCHDOG_0,

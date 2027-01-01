@@ -20,6 +20,7 @@
 #include "ove/reset.h"
 #include "ove/watchdog.h"
 #include "ove_watchdog_internal.h"
+#include "ove_stm32_iwdg.h"
 
 #define IWDG_BASE 0x40003000u
 #define IWDG_KR (*(volatile uint32_t *)(IWDG_BASE + 0x00u))
@@ -30,9 +31,6 @@
 #define IWDG_KEY_RELOAD 0xaaaau
 #define IWDG_KEY_ACCESS 0x5555u
 #define IWDG_KEY_START 0xccccu
-#define IWDG_PR_DIV64 4u  /* 500 Hz from the LSI: 2 ms a count */
-#define IWDG_PR_DIV256 6u /* 125 Hz: 8 ms a count */
-#define IWDG_RLR_MAX 4095u
 
 #define RCC_CSR (*(volatile uint32_t *)0x40023874u)
 #define RCC_CSR_RMVF (1u << 24)
@@ -78,6 +76,9 @@ ove_reset_cause_t ove_reset_cause(void)
 
 int ove_backend_watchdog_setup(struct ove_watchdog *w, uint32_t timeout_ms)
 {
+	if (!timeout_ms || timeout_ms > OVE_STM32_IWDG_MAX_MS)
+		return OVE_ERR_INVALID_PARAM;
+
 	w->timeout_ms = timeout_ms;
 	w->started = 0;
 	/* Latch the reset cause before the dog can add a reset of its own. */
@@ -95,16 +96,8 @@ int ove_watchdog_start(ove_watchdog_t wdt)
 	if (wdt == NULL)
 		return OVE_ERR_INVALID_PARAM;
 
-	uint32_t prescaler = IWDG_PR_DIV64;
-	uint32_t reload = wdt->timeout_ms / 2u;
-	if (reload > IWDG_RLR_MAX) {
-		prescaler = IWDG_PR_DIV256;
-		reload = wdt->timeout_ms / 8u;
-	}
-	if (reload > IWDG_RLR_MAX)
-		reload = IWDG_RLR_MAX;
-	if (reload == 0)
-		reload = 1;
+	uint32_t prescaler, reload;
+	ove_stm32_iwdg_config(wdt->timeout_ms, &prescaler, &reload);
 
 	IWDG_KR = IWDG_KEY_START;
 	IWDG_KR = IWDG_KEY_ACCESS;

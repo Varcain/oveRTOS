@@ -3087,7 +3087,7 @@ pub type ove_watchdog_id = core::ffi::c_uint;
 #[doc = " Watchdog device selector."]
 pub use self::ove_watchdog_id as ove_watchdog_id_t;
 unsafe extern "C" {
-    #[doc = " @brief Claim and configure a watchdog using internal static storage.\n\n Call @ref ove_watchdog_start separately to arm the device.\n\n @param[out] wdt Receives the exclusive handle on success only.\n @param[in] id Watchdog device to claim.\n @param[in] timeout_ms Nonzero watchdog period in milliseconds.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for a null output,\n invalid selector or zero timeout, OVE_ERR_BUSY while claimed, or a\n backend error. Failed setup relinquishes the claim."]
+    #[doc = " @brief Claim and configure a watchdog using internal static storage.\n\n Call @ref ove_watchdog_start separately to arm the device.\n\n On STM32F746 with FreeRTOS or NuttX, the IWDG accepts 1 to 32768 ms.\n It rounds up to whole counts at the nominal 32 kHz LSI frequency.\n Clock tolerance can make the actual period shorter or longer.\n\n @param[out] wdt Receives the exclusive handle on success only.\n @param[in] id Watchdog device to claim.\n @param[in] timeout_ms Nonzero watchdog period in milliseconds.\n @return OVE_OK on success, OVE_ERR_INVALID_PARAM for a null output,\n invalid selector or out-of-range timeout, OVE_ERR_BUSY while claimed, or a\n backend error. Failed setup relinquishes the claim."]
     pub fn ove_watchdog_take(
         wdt: *mut ove_watchdog_t,
         id: ove_watchdog_id_t,
@@ -3099,7 +3099,7 @@ unsafe extern "C" {
     pub fn ove_watchdog_release(wdt: ove_watchdog_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Start (arm) the watchdog timer.\n\n Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed\n at intervals shorter than the configured timeout, or the system will reset.\n A failed start can leave the watchdog armed.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Start (arm) the watchdog timer.\n\n Begins the countdown. Call @ref ove_watchdog_feed before it expires.\n A failed start can leave the watchdog armed.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_start(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -3107,7 +3107,7 @@ unsafe extern "C" {
     pub fn ove_watchdog_stop(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Feed (pet) the watchdog to prevent a system reset.\n\n Resets the watchdog countdown to the configured timeout. Must be called\n periodically while the watchdog is running, with an interval shorter than\n the timeout configured when acquiring the handle.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
+    #[doc = " @brief Feed (pet) the watchdog to prevent a system reset.\n\n Restarts the countdown. Call periodically while the watchdog is running,\n allowing for the shortest possible expiry time.\n\n @param[in] wdt  Watchdog handle.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_WATCHDOG."]
     pub fn ove_watchdog_feed(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {

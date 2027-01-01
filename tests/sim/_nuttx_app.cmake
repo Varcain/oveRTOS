@@ -135,9 +135,10 @@ endif()
 # tests of the EXTI lines that pin N of every port shares.
 if(CONFIG_ARCH_BOARD_STM32F746G_DISCO)
   set(_ove_stm32f746 ON)
-  list(REMOVE_ITEM _srcs ${_stub_dir}/stub_gpio.c)
+  list(REMOVE_ITEM _srcs ${_stub_dir}/stub_gpio.c ${_stub_dir}/stub_watchdog.c)
   list(APPEND _srcs
     ${OVE_DIR}/boards/stm32f746g-discovery/nuttx/src/gpio.c
+    ${OVE_DIR}/boards/stm32f746g-discovery/nuttx/src/watchdog.c
     ${_tests_root}/backends/stm32f7/stm32f7_exti_gpio_hooks.c)
 else()
   set(_ove_stm32f746 OFF)
@@ -168,7 +169,7 @@ endif()
 set(_definitions "")
 
 if(_ove_stm32f746)
-  list(APPEND _definitions OVE_TEST_STM32_EXTI=1)
+  list(APPEND _definitions OVE_TEST_STM32_EXTI=1 OVE_TEST_STM32_IWDG=1)
 endif()
 
 # Set by the hardware runners (hw-stm32f746-nuttx*): the app runs on silicon.

@@ -147,6 +147,12 @@ internal storage. A competing take returns `OVE_ERR_BUSY` during setup,
 use and cleanup. Failed setup releases the claim. Serialize all access
 to the handle and release it exactly once when finished.
 
+On STM32F746 with FreeRTOS or NuttX, the IWDG accepts 1 to 32,768 ms.
+Setup rejects other timeouts with `OVE_ERR_INVALID_PARAM`. The driver
+rounds up to whole counts at the nominal 32 kHz LSI frequency. Clock
+tolerance can make the actual period shorter or longer. Schedule feeds
+with enough margin for the fastest clock.
+
 ```mermaid
 stateDiagram-v2
     [*] --> READY: take() succeeds
@@ -176,7 +182,7 @@ backend installs a timeout during setup and leaves it installed on release.
 | `ove_watchdog_release` | `(wdt) → void` | Release the claim after cleanup |
 | `ove_watchdog_start` | `(wdt) → int` | Arm the watchdog; begin countdown |
 | `ove_watchdog_stop` | `(wdt) → int` | Disarm the watchdog if supported |
-| `ove_watchdog_feed` | `(wdt) → int` | Reset the countdown to `timeout_ms`; must be called periodically |
+| `ove_watchdog_feed` | `(wdt) → int` | Call periodically to restart the countdown |
 
 ### Example: Feeding the Watchdog from a Heartbeat Thread
 

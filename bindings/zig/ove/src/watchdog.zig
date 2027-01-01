@@ -35,6 +35,11 @@ pub const Watchdog = enum(u32) {
 
     /// Configure the selected device with a nonzero timeout. Start separately.
     /// Returns `error.NoSpace` if no fresh generation remains.
+    ///
+    /// On STM32F746 with FreeRTOS or NuttX, the IWDG accepts 1 to 32768 ms
+    /// and rejects other timeouts with `error.InvalidParam`. It rounds up to
+    /// whole counts at the nominal 32 kHz LSI frequency. Clock tolerance
+    /// can make the actual period shorter or longer.
     pub fn take(id: WatchdogId, timeout_ms: u32) Error!Watchdog {
         if (!@hasDecl(c, "CONFIG_OVE_WATCHDOG")) return error.NotSupported;
         if (timeout_ms == 0) return error.InvalidParam;

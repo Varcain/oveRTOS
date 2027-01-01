@@ -9,36 +9,16 @@
 #include "ove/watchdog.h"
 #include "ove_watchdog_internal.h"
 #include "FreeRTOS.h"
-static void compute_prescaler_reload(uint32_t timeout_ms, uint32_t *prescaler, uint32_t *reload)
-{
-	/* LSI ~32 kHz.
-	 * PR=4 (IWDG_PRESCALER_64): reload = timeout_ms / 2
-	 * PR=6 (IWDG_PRESCALER_256): reload = timeout_ms / 8
-	 */
-	*prescaler = IWDG_PRESCALER_64;
-	*reload = timeout_ms / 2;
-	if (*reload > 4095) {
-		*prescaler = IWDG_PRESCALER_256;
-		*reload = timeout_ms / 8;
-	}
-	if (*reload > 4095) {
-		*reload = 4095;
-	}
-	if (*reload == 0) {
-		*reload = 1;
-	}
-}
+#include "ove_stm32_iwdg.h"
 
 int ove_backend_watchdog_setup(struct ove_watchdog *fw, uint32_t timeout_ms)
 {
-	uint32_t prescaler, reload;
+	if (!timeout_ms || timeout_ms > OVE_STM32_IWDG_MAX_MS)
+		return OVE_ERR_INVALID_PARAM;
 
 	fw->timeout_ms = timeout_ms;
-	compute_prescaler_reload(timeout_ms, &prescaler, &reload);
-
 	fw->hiwdg.Instance = IWDG;
-	fw->hiwdg.Init.Prescaler = prescaler;
-	fw->hiwdg.Init.Reload = reload;
+	ove_stm32_iwdg_config(timeout_ms, &fw->hiwdg.Init.Prescaler, &fw->hiwdg.Init.Reload);
 	fw->hiwdg.Init.Window = IWDG_WINDOW_DISABLE;
 
 	return OVE_OK;

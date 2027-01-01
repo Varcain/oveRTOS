@@ -13,9 +13,9 @@
  * @brief Hardware or software watchdog timer control.
  *
  * Provides a portable interface for arming, servicing, and disarming a
- * watchdog timer. If the watchdog is not fed within @p timeout_ms milliseconds
- * after being started, the system will reset (or invoke the backend's
- * expiry action).
+ * watchdog timer. If the countdown expires, the system will reset or
+ * invoke the backend's expiry action. Allow for clock tolerance when
+ * scheduling feeds.
  *
  * Select a device explicitly with @ref ove_watchdog_take in either heap
  * mode. Serialize all access to the live handle, including release.
@@ -47,11 +47,15 @@ typedef enum ove_watchdog_id {
  *
  * Call @ref ove_watchdog_start separately to arm the device.
  *
+ * On STM32F746 with FreeRTOS or NuttX, the IWDG accepts 1 to 32768 ms.
+ * It rounds up to whole counts at the nominal 32 kHz LSI frequency.
+ * Clock tolerance can make the actual period shorter or longer.
+ *
  * @param[out] wdt Receives the exclusive handle on success only.
  * @param[in] id Watchdog device to claim.
  * @param[in] timeout_ms Nonzero watchdog period in milliseconds.
  * @return OVE_OK on success, OVE_ERR_INVALID_PARAM for a null output,
- * invalid selector or zero timeout, OVE_ERR_BUSY while claimed, or a
+ * invalid selector or out-of-range timeout, OVE_ERR_BUSY while claimed, or a
  * backend error. Failed setup relinquishes the claim.
  */
 OVE_NODISCARD int ove_watchdog_take(ove_watchdog_t *wdt, ove_watchdog_id_t id, uint32_t timeout_ms);
@@ -70,8 +74,7 @@ void ove_watchdog_release(ove_watchdog_t wdt);
 /**
  * @brief Start (arm) the watchdog timer.
  *
- * Begins the countdown. The watchdog must be fed with @ref ove_watchdog_feed
- * at intervals shorter than the configured timeout, or the system will reset.
+ * Begins the countdown. Call @ref ove_watchdog_feed before it expires.
  * A failed start can leave the watchdog armed.
  *
  * @param[in] wdt  Watchdog handle.
@@ -96,9 +99,8 @@ int ove_watchdog_stop(ove_watchdog_t wdt);
 /**
  * @brief Feed (pet) the watchdog to prevent a system reset.
  *
- * Resets the watchdog countdown to the configured timeout. Must be called
- * periodically while the watchdog is running, with an interval shorter than
- * the timeout configured when acquiring the handle.
+ * Restarts the countdown. Call periodically while the watchdog is running,
+ * allowing for the shortest possible expiry time.
  *
  * @param[in] wdt  Watchdog handle.
  * @return OVE_OK on success, negative error code on failure.

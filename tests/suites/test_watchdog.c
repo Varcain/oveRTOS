@@ -20,6 +20,26 @@ static void test_watchdog_invalid_args(void **state)
 	assert_ptr_equal(wd, &wd);
 }
 
+#if defined(OVE_RENODE_STM32F746) || defined(OVE_TEST_STM32_IWDG)
+static void test_watchdog_iwdg_range(void **state)
+{
+	(void)state;
+	const uint32_t invalid[] = {32769, 60000, UINT32_MAX};
+
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		ove_watchdog_t wd = (ove_watchdog_t)&wd;
+		int rc = ove_watchdog_take(&wd, OVE_WATCHDOG_0, invalid[i]);
+		if (rc == OVE_OK)
+			ove_watchdog_release(wd);
+		assert_int_equal(rc, OVE_ERR_INVALID_PARAM);
+		assert_ptr_equal(wd, &wd);
+		OVE_TEST_ASSERT_OK(ove_watchdog_take(&wd, OVE_WATCHDOG_0, 32768));
+		assert_non_null(wd);
+		ove_watchdog_release(wd);
+	}
+}
+#endif
+
 static void test_watchdog_exclusive(void **state)
 {
 	(void)state;
@@ -86,10 +106,12 @@ int test_watchdog_run(void)
 {
 	const struct CMUnitTest tests[] = {
 		cmocka_unit_test(test_watchdog_invalid_args),
+#if defined(OVE_RENODE_STM32F746) || defined(OVE_TEST_STM32_IWDG)
+		cmocka_unit_test(test_watchdog_iwdg_range),
+#endif
 		cmocka_unit_test(test_watchdog_exclusive),
 #ifndef OVE_HW
-		cmocka_unit_test(test_watchdog_start),
-		cmocka_unit_test(test_watchdog_feed),
+		cmocka_unit_test(test_watchdog_start),	      cmocka_unit_test(test_watchdog_feed),
 		cmocka_unit_test(test_watchdog_stop),
 #endif
 	};

@@ -43,10 +43,15 @@ class Watchdog
       public:
 	/**
 	 * @brief Claim and configure a watchdog. Call start() separately to arm it.
+	 *
+	 * On STM32F746 with FreeRTOS or NuttX, the IWDG accepts 1 to 32768 ms.
+	 * It rounds up to whole counts at the nominal 32 kHz LSI frequency.
+	 * Clock tolerance can make the actual period shorter or longer.
+	 *
 	 * @param id Board watchdog to claim.
 	 * @param timeout_ms Nonzero watchdog timeout in milliseconds.
 	 * @return An owner, Error::Busy if claimed, Error::InvalidParam for an
-	 *         invalid selector or zero timeout, or the backend error.
+	 *         invalid selector or out-of-range timeout, or the backend error.
 	 */
 	[[nodiscard]] static Result<Watchdog> try_acquire(WatchdogId id,
 							  uint32_t timeout_ms) noexcept
@@ -105,7 +110,7 @@ class Watchdog
 	/**
 	 * @brief Resets the watchdog countdown, preventing a system reset.
 	 *
-	 * Must be called within the configured timeout period.
+	 * Call before the earliest possible expiry, allowing for clock tolerance.
 	 *
 	 * @return Empty `Result<void>` on success; `unexpected`
 	 *         @ref Error on failure.
