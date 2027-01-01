@@ -191,21 +191,26 @@ static uint64_t welford_stddev_q1000(const struct welford *w)
 	if (w->n < 2)
 		return 0;
 	double var = w->m2 / (double)(w->n - 1);
-	double sd = 0.0;
-	if (var > 0.0) {
-		/* Newton-Raphson sqrt — picolibc/newlib's sqrt() pulls in
-		 * fenv on bare-metal targets and is overkill for a stddev
-		 * report. ~6 iterations converges to sub-ppm accuracy from
-		 * any positive seed.
-		 */
-		double x = var;
-		for (int i = 0; i < 8; i++)
-			x = 0.5 * (x + var / x);
-		sd = x;
+	if (var <= 0.0)
+		return 0;
+
+	/* Keep the root in [1, 2) so Newton's method converges in a fixed
+	 * number of steps without pulling in libm on bare-metal targets. */
+	double scale = 1.0;
+	while (var >= 4.0) {
+		var *= 0.25;
+		scale *= 2.0;
 	}
-	if (sd < 0.0)
-		sd = 0.0;
-	return (uint64_t)(sd * 1000.0 + 0.5);
+	while (var < 1.0) {
+		var *= 4.0;
+		scale *= 0.5;
+	}
+	double root = 1.5;
+	for (int i = 0; i < 6; i++)
+		root = 0.5 * (root + var / root);
+
+	double rounded = root * scale * 1000.0 + 0.5;
+	return rounded >= 0x1p64 ? UINT64_MAX : (uint64_t)rounded;
 }
 #endif /* PERCENTILES || NOISE_AUDIT */
 

@@ -8,6 +8,7 @@
 
 #include "benchmark.h"
 #include "ove/ove.h"
+#include <inttypes.h>
 #include <stdio.h>
 
 /*
@@ -87,13 +88,13 @@ void bench_print_footer(void)
 #if CONFIG_OVE_BENCHMARK_OUTPUT_JSON
 
 /* Per-case JSON gets composed into a single stack buffer and emitted via
- * one OVE_LOG call.  Splitting it across many small OVE_LOG calls (the
+ * one ove_console_write call.  Splitting it across many small OVE_LOG calls (the
  * old shape) tickles a race on Zephyr's deferred logger and on NuttX's
  * line-buffered console where back-to-back writes can interleave or
  * resurface stale buffer content as duplicate JSON keys.  See
  * `grep -lE '"trimmed_mean_ns":[0-9]+.*"trimmed_mean_ns"' output/...`
- * for the symptom.  768 bytes covers the longest case (~280 chars with
- * percentiles + stddev, +6 audit checkpoints when audit mode is on). */
+ * for the symptom.  The 768-byte buffer includes room for percentiles
+ * and six audit checkpoints with full-width standard deviations. */
 static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const bench_result_t *r)
 {
 	const char *type_str = bc->type == BENCH_TYPE_LATENCY	   ? "latency"
@@ -114,11 +115,11 @@ static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const
 		     "\"min_ns\":%u,\"max_ns\":%u,\"avg_ns\":%u,"
 		     "\"count\":%u,\"ops_per_sec\":%u,"
 		     "\"p50_ns\":%u,\"p95_ns\":%u,\"p99_ns\":%u,"
-		     "\"trimmed_mean_ns\":%u,\"stddev_ns_q1000\":%u",
+		     "\"trimmed_mean_ns\":%u,\"stddev_ns_q1000\":%" PRIu64,
 		     bc->name, type_str, (unsigned int)r->min_ns, (unsigned int)r->max_ns,
 		     (unsigned int)avg_ns, (unsigned int)r->count, (unsigned int)r->ops_per_sec,
 		     (unsigned int)r->p50_ns, (unsigned int)r->p95_ns, (unsigned int)r->p99_ns,
-		     (unsigned int)r->trimmed_mean_ns, (unsigned int)r->stddev_ns_q);
+		     (unsigned int)r->trimmed_mean_ns, r->stddev_ns_q);
 #else
 	n = snprintf(buf, cap,
 		     "{\"name\":\"%s\",\"type\":\"%s\","
@@ -140,10 +141,10 @@ static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const
 		n += m;
 		for (uint8_t i = 0; i < r->audit_count; i++) {
 			m = snprintf(buf + n, cap - (size_t)n,
-				     "%s{\"n\":%u,\"mean_ns\":%u,\"stddev_ns_q1000\":%u}",
+				     "%s{\"n\":%u,\"mean_ns\":%u,\"stddev_ns_q1000\":%" PRIu64 "}",
 				     i ? "," : "", (unsigned int)r->audit_points[i].n,
 				     (unsigned int)r->audit_points[i].mean_ns,
-				     (unsigned int)r->audit_points[i].stddev_ns_q);
+				     r->audit_points[i].stddev_ns_q);
 			if (m <= 0 || (size_t)(n + m) >= cap)
 				return n + m;
 			n += m;
@@ -160,7 +161,7 @@ static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const
 	return n + m;
 }
 
-/* Each per-case JSON is composed in a single 512-byte stack buffer and
+/* Each per-case JSON is composed in a single 768-byte stack buffer and
  * pushed atomically to ove_console_write — bypassing the 256-byte
  * `OVE_LOG`/`_OVE_LOG_RAW` buffer that would truncate longer cases. */
 void bench_emit_suite_json(const bench_suite_t *suite, const bench_case_t *cases,

@@ -30,7 +30,11 @@ Two configurations are benchmarked separately:
 - **Iterations**: 1000 per latency case, 100 per long-running case (e.g. `delay_1ms`), 500 per context-switch / event-signal case. Settled by the calibrate-then-lock procedure below.
 - **Warmup**: 100 iterations dropped before measurement starts.
 - **Timing**: on ARMv7-M targets the harness reads the DWT cycle counter (`DWT->CYCCNT` at `0xE0001004`) directly via a single volatile load — uniform across FreeRTOS / NuttX / Zephyr, so no per-RTOS counter-read overhead leaks into the per-call deltas. Per-measurement floor ≈ 50 ns (two LDRs at 216 MHz). Elsewhere the harness falls back to `ove_time_get_ns`. Source: `tests/benchmarks/c/include/bench_cyccnt.h`.
-- **Statistics**: min, p50, p95, p99, max, trimmed mean (top 1% dropped), per-op nanoseconds, Welford running stddev; ops/sec computed from the trimmed mean.
+- **Statistics** include minimum, p50, p95, p99, maximum and trimmed mean in nanoseconds per operation. The harness divides the sample count by the total measured time in seconds to compute operations per second.
+- **Sample standard deviation** uses Welford’s algorithm over all timed samples with divisor `n − 1` and is zero for fewer than two samples. In case results and audit checkpoints, JSON reports `stddev_ns_q1000` in thousandths of a nanosecond, rounded to the nearest integer and capped at `UINT64_MAX`. Divide by 1000 to obtain nanoseconds.
+
+!!! warning "Historical noise measurements"
+    Earlier harnesses could miscalculate standard deviation and truncate it to 32 bits in JSON. Rerun measurements with the corrected harness before relying on historical standard deviations, coefficients of variation (CV) or iteration counts calibrated from those CVs.
 
 ## Hot-path audit
 

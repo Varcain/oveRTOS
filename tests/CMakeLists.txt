@@ -237,6 +237,20 @@ target_include_directories(ove_test_arm_backtrace PRIVATE ${OVE_INCLUDE})
 # Division-free Q32 scaling of the SysTick time sources vs exact division.
 add_executable(ove_test_systick_q32 ${CMAKE_CURRENT_SOURCE_DIR}/obs/test_systick_q32.c)
 target_include_directories(ove_test_systick_q32 PRIVATE ${OVE_ROOT}/backends/common)
+# Synthetic timestamps exercise the shared statistics and JSON code on the host.
+add_executable(ove_test_bench_stats
+    benchmarks/test_stats.c
+    benchmarks/c/src/bench_harness.c
+    benchmarks/c/src/bench_output.c
+)
+target_include_directories(ove_test_bench_stats PRIVATE
+    ${OVE_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${POSIX_CORE_DIR}/include
+    ${OVE_ROOT}/backends/common benchmarks/c/include
+)
+target_compile_definitions(ove_test_bench_stats PRIVATE
+    _GNU_SOURCE CONFIG_OVE_BENCHMARK_WARMUP=0 CONFIG_OVE_BENCHMARK_PERCENTILES=1
+    CONFIG_OVE_BENCHMARK_NOISE_AUDIT=1 CONFIG_OVE_BENCHMARK_OUTPUT_JSON=1
+)
 # Per-state snapshot the RTOS backends report from ove_thread_list().
 add_executable(ove_test_state_track_read ${CMAKE_CURRENT_SOURCE_DIR}/obs/test_state_track_read.c)
 target_include_directories(ove_test_state_track_read PRIVATE ${OVE_INCLUDE})
@@ -580,6 +594,7 @@ add_test(NAME ove_trace_ring COMMAND ove_test_trace_ring)
 add_test(NAME ove_trace_ring_preempt COMMAND ove_test_trace_ring_preempt)
 add_test(NAME ove_arm_backtrace COMMAND ove_test_arm_backtrace)
 add_test(NAME ove_systick_q32 COMMAND ove_test_systick_q32)
+add_test(NAME ove_bench_stats COMMAND ove_test_bench_stats)
 add_test(NAME ove_state_track_read COMMAND ove_test_state_track_read)
 add_test(NAME ove_sim_shm_backpressure COMMAND ove_test_sim_shm_backpressure)
 add_test(NAME ove_qemu_audio COMMAND ove_test_qemu_audio)
