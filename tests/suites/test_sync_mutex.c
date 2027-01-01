@@ -106,6 +106,84 @@ static void test_mutex_contention_timeout(void **state)
 	ove_test_mutex_destroy(mtx);
 }
 
+struct retry_ctx {
+	ove_mutex_t mutex;
+	int (*lock)(ove_mutex_t, uint64_t);
+	void (*unlock)(ove_mutex_t);
+	volatile int attempted;
+	volatile int released;
+	bool saw_release;
+	int first;
+	int retry;
+};
+
+static void retry_entry(void *arg)
+{
+	struct retry_ctx *ctx = arg;
+	ctx->first = ctx->lock(ctx->mutex, OVE_MS(50));
+	if (ctx->first == OVE_OK)
+		ctx->unlock(ctx->mutex);
+	TEST_FLAG_SET(ctx->attempted, 1);
+	ctx->saw_release = wait_for_flag(&ctx->released, 1, 2000);
+	if (!ctx->saw_release)
+		return;
+
+	ctx->retry = ctx->lock(ctx->mutex, OVE_MS(100));
+	if (ctx->retry == OVE_OK)
+		ctx->unlock(ctx->mutex);
+}
+
+static void check_retry_after_timeout(bool recursive)
+{
+	struct retry_ctx ctx = {
+		.lock = recursive ? ove_recursive_mutex_lock : ove_mutex_lock,
+		.unlock = recursive ? ove_recursive_mutex_unlock : ove_mutex_unlock,
+	};
+	int rc = recursive ? ove_test_recursive_mutex_create(&ctx.mutex, &s_mtx_storage)
+			   : ove_test_mutex_create(&ctx.mutex, &s_mtx_storage);
+	assert_int_equal(rc, OVE_OK);
+
+	/* Keep the original owner alive through the retry to exclude owner-death recovery. */
+	ove_thread_t th = NULL;
+	bool attempted = false;
+	int joined = OVE_ERR_TIMEOUT;
+	rc = ctx.lock(ctx.mutex, 0);
+	if (rc == OVE_OK) {
+		rc = ove_test_thread_run(&th, &s_th_storage, "retry", retry_entry, &ctx, s_th_stack,
+					 4096);
+		if (rc == OVE_OK)
+			attempted = wait_for_flag(&ctx.attempted, 1, 2000);
+		ctx.unlock(ctx.mutex);
+		if (rc == OVE_OK) {
+			TEST_FLAG_SET(ctx.released, 1);
+			joined = ove_test_thread_destroy(th);
+		}
+	}
+	if (recursive)
+		ove_test_recursive_mutex_destroy(ctx.mutex);
+	else
+		ove_test_mutex_destroy(ctx.mutex);
+
+	assert_int_equal(rc, OVE_OK);
+	assert_true(attempted);
+	assert_int_equal(joined, OVE_OK);
+	assert_int_equal(ctx.first, OVE_ERR_TIMEOUT);
+	assert_true(ctx.saw_release);
+	assert_int_equal(ctx.retry, OVE_OK);
+}
+
+static void test_mutex_retry_after_timeout(void **state)
+{
+	(void)state;
+	check_retry_after_timeout(false);
+}
+
+static void test_recursive_retry_after_timeout(void **state)
+{
+	(void)state;
+	check_retry_after_timeout(true);
+}
+
 static void test_mutex_contention_success(void **state)
 {
 	(void)state;
@@ -255,6 +333,8 @@ int test_sync_mutex_run(void)
 		cmocka_unit_test(test_mutex_lock_unlock),
 		cmocka_unit_test(test_mutex_lock_wait_forever),
 		cmocka_unit_test(test_mutex_contention_timeout),
+		cmocka_unit_test(test_mutex_retry_after_timeout),
+		cmocka_unit_test(test_recursive_retry_after_timeout),
 		cmocka_unit_test(test_mutex_contention_success),
 		cmocka_unit_test(test_mutex_repeated_reacquire),
 		cmocka_unit_test(test_mutex_zero_timeout_free),
