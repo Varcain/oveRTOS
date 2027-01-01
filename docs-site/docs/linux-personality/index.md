@@ -78,9 +78,11 @@ available for [debugging Linux programs with `ove-fdpic-gdb`](debugging.md).
 Once a frame is visible, LCD clicks and drags feed `/dev/input/event0`.
 Use `make run HEADLESS=1` for a terminal-only console.
 
-Swap `freertos` for `nuttx` or `zephyr` — the same demo runs on each. At the
-shell: `uname -a`, `ls -l /`, `ps`, `top`, `cat`, a pipe (`seq 5 | wc -l`), a
-background job, `vi`, then `poweroff`.
+Swap `freertos` for `nuttx` or `zephyr` — the same demo runs on each. Try
+`uname -a`, `ls -l /` and `ps` at the shell. With two free ordinary guest
+slots, try `seq 5 | wc -l`. Check for a count of `5` and no launch errors
+even if the [pipeline returns 0](capabilities.md#limitations). Run
+`poweroff` to finish.
 
 Try it in the browser:
 [FreeRTOS dashboard](demo:freertos/linux_interop){:target="_blank"} ·

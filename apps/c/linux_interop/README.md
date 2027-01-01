@@ -78,7 +78,8 @@ The demo animates the controls and spectrum without audio output.
 
 The launcher requests the only 2 MiB slot. Four 512 KiB slots remain for
 init, the shell and other processes, so background jobs and pipelines
-can exhaust the available slots. To restore the standard layout and
+can exhaust the available slots. Use the [sequential shell examples](#phase-2--interactive-shell)
+when slots are scarce. To restore the standard layout and
 `overtos_fdpic_hardfloat` rootfs, disable `CONFIG_OVE_LINUX_QTMUSIC` in
 `ove menuconfig`, rebuild and flash both images.
 
@@ -126,14 +127,44 @@ UART RX readiness as a run-scoped coordinator event; NuttX and QEMU retain the
 bounded polling fallback because their current console transports expose no
 native readiness subscription.
 
-If you start a background command inside a loop, BusyBox hush can reap it
-before `wait` runs. In that case, `wait` can return 0 even if the command
-failed. To preserve the exit status, run the command and `wait` together
-at the top level of a fresh `sh -c` on each iteration. Use the status of
-`sh -c`. This example prints `CHILD_EXIT=1` twice.
+**Input redirection.** In interactive BusyBox hush, a builtin such as `:`
+can restore console input partway through a group redirected with
+`{ ...; } < token`. Redirect the file directly into the command that reads
+it. In a fresh directory under `/tmp`, this should print `abc` within a second.
 
 ```sh
-for i in 1 2; do sh -c 'false & P=$!; sleep 1; wait $P'; echo CHILD_EXIT=$?; done
+echo abc > token
+: && read -t 1 value < token && echo "$value"
+```
+
+**Pipelines.** On the STM32F746 FreeRTOS Qt layout, even
+`echo 'quoted text' | tee note` can return 0 when the last stage fails
+to start. Check for `[lxp] no-slot` and `vfork` errors and verify both
+the printed text and the contents of a newly created `note`. To use one
+slot at a time, pass data through a file. With the same `token`, expect `ABC`.
+
+```sh
+tr a-z A-Z < token > result
+cat result
+```
+
+**Background jobs.** Inside a loop, hush can reap a child before `wait`
+runs and return 0 for a failed child. On a constrained layout, run the
+command in the foreground and check its status immediately. This prints
+`CHILD_EXIT=1` twice.
+
+```sh
+for i in 1 2; do false; echo CHILD_EXIT=$?; done
+```
+
+With spare slots for a shell, child and delay, start the job and wait
+for it at the top level of a fresh shell per iteration. In this one-iteration
+example, check for `delay=0`, a positive PID and no launch errors before
+interpreting the final `1` as the exit status of `false`.
+
+```sh
+for i in 1; do sh -c 'false & p=$!; sleep 1; echo delay=$? pid=$p; wait "$p"'; done
+echo $?
 ```
 
 ## Writable storage

@@ -1,8 +1,8 @@
 # Capabilities & limitations
 
-What the Linux personality can run today, and the simplifications to be aware of.
-All items below are verified on QEMU **and** real STM32F746, across FreeRTOS,
-NuttX, and Zephyr unless noted.
+The Linux personality runs on QEMU and STM32F746 across FreeRTOS, NuttX
+and Zephyr. Available programs and concurrency depend on the rootfs and
+guest slot layout.
 
 ## Works
 
@@ -12,7 +12,7 @@ NuttX, and Zephyr unless noted.
 | **Coreutils** | `ls -l`, `cat`, `cp`/`mv`/`rm`/`mkdir`, `grep`/`sed`/`awk`/`find`, `date`, `uname` |
 | **Process view** | `ps` and interactive `top` — real per-process CPU%, plus the RTOS kernel threads shown bracketed (e.g. `[hpwork]`) |
 | **Editors** | `vi` (edit + `:wq`), `less` (paginate, `q`), `more` |
-| **Shell** | `hush` — builtins, pipelines (co-run with backpressure), background jobs (`sleep & ; yes & ; top`), `poweroff`/`reboot` |
+| **Shell** | `hush` — builtins, pipelines with backpressure, background jobs (`sleep 1 &` with a free slot), `poweroff`/`reboot` |
 | **Signals** | `Ctrl-C`; cross-process `kill(pid, sig)` — delivered at the target's next syscall boundary, or by the coordinator if it is parked |
 | **Threads** | real pthreads (LinuxThreads: `clone(CLONE_VM)` + signal-based suspend/restart) |
 | **/proc, /dev** | `/proc/{stat,uptime,meminfo,cpuinfo,…}`, `/dev/{null,console,tty}` synthesised |
@@ -30,6 +30,9 @@ NuttX, and Zephyr unless noted.
 | **Read-only system root** | the CPIO rootfs remains RO and is not overlaid; `/tmp` is volatile and bounded, while STM32 Full profiles mount persistent microSD/FAT as the separate `/data` subtree |
 | **FAT `/data` semantics** | no symlinks or persistent Unix uid/gid/mode bits; native volume operations are serialized and synchronously block the calling guest during SD I/O |
 | **Ring-buffer pipes** | pipes are small (< 4 KiB) blocking ring buffers with backpressure — not POSIX-atomic for large writes |
+| **Pipeline status** | If the last stage cannot get a slot, hush can return 0. Check the expected output and watch for `[lxp] no-slot` and `vfork` errors. Run stages sequentially through a file when slots are scarce. |
+| **Interactive redirection** | A builtin can restore console input inside a redirected group. Redirect input directly into the reader, e.g. `read -t 1 value < token`. |
+| **Loop jobs** | A delayed `wait` inside a loop can report success for a failed child. Run the command in the foreground or, with spare slots, launch and wait at the top level of a fresh shell per iteration. |
 | **Signals are not preemptive** | delivered at syscall boundaries (or by the coordinator when the target is parked), not asynchronously mid-computation |
 | **Cosmetic noise** | a few unimplemented syscalls return `ENOSYS`; harmless |
 
