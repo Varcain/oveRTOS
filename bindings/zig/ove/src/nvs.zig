@@ -6,26 +6,26 @@
 
 //! Non-volatile key-value storage over the selected RAM or file provider.
 //!
+//! Keys are case-sensitive. Serialize calls and mount changes. File storage
+//! requires a successful mount and uses /nvs.v2 by default. Import legacy
+//! /nvs files explicitly. RAM storage is volatile and selected at build time.
 //! Wraps `ove/nvs.h`. Keys are null-terminated C strings; values are arbitrary
 //! byte blobs sized at write time. Available when `CONFIG_OVE_NVS` is enabled.
 //!
 //! Keys use nonempty ASCII [A-Za-z0-9_.-] without a leading dot. Invalid or
 //! overlong keys return InvalidParam. Native ove_nvs_key_max_len() reflects
-//! RAM63 or the file backend's configured directory prefix; values are binary.
+//! 63 bytes for RAM or the file backend's configured directory prefix; values are binary.
 
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
 
-/// Initialize the non-volatile storage subsystem.
-///
-/// Must be called once before any `read`, `write`, or `erase` operations.
-/// Returns `Error` if the underlying flash or storage driver fails.
+/// Optional no-op for enabled providers. The application manages the mount.
 pub fn init() Error!void {
     try err.fromCode(c.ove_nvs_init());
 }
 
-/// Shut down the NVS subsystem and release associated resources.
+/// Optional no-op. Leaves values and the mount unchanged.
 pub fn deinit() void {
     c.ove_nvs_deinit();
 }

@@ -213,6 +213,39 @@ static void test_nvs_erase_missing(void **state)
 	ove_nvs_deinit();
 }
 
+static void check_gain_siblings(void)
+{
+	char out = 0;
+	OVE_TEST_ASSERT_OK(ove_nvs_read("GAIN", &out, 1, NULL));
+	assert_int_equal(out, 'b');
+	OVE_TEST_ASSERT_OK(ove_nvs_read_n("gain.!", 5, &out, 1, NULL));
+	assert_int_equal(out, 'c');
+}
+
+static void test_nvs_key_identity(void **state)
+{
+	(void)state;
+	OVE_TEST_ASSERT_OK(ove_nvs_init());
+	OVE_TEST_ASSERT_OK(ove_nvs_write("gain", "a", 1));
+	OVE_TEST_ASSERT_OK(ove_nvs_write_n("GAIN!", 4, "b", 1));
+	OVE_TEST_ASSERT_OK(ove_nvs_write("gain.", "c", 1));
+	OVE_TEST_ASSERT_OK(ove_nvs_write_n("gain!", 4, "d", 1));
+
+	char out = 0;
+	OVE_TEST_ASSERT_OK(ove_nvs_read("gain", &out, 1, NULL));
+	assert_int_equal(out, 'd');
+	check_gain_siblings();
+	OVE_TEST_ASSERT_OK(ove_nvs_erase("gain"));
+	assert_int_equal(ove_nvs_read("gain", &out, 1, NULL), OVE_ERR_NOT_FOUND);
+	check_gain_siblings();
+	OVE_TEST_ASSERT_OK(ove_nvs_erase_n("gain!", 4));
+	assert_int_equal(ove_nvs_read("gain", &out, 1, NULL), OVE_ERR_NOT_FOUND);
+	check_gain_siblings();
+	OVE_TEST_ASSERT_OK(ove_nvs_erase("GAIN"));
+	OVE_TEST_ASSERT_OK(ove_nvs_erase("gain."));
+	ove_nvs_deinit();
+}
+
 static void test_nvs_long_keys_stay_distinct(void **state)
 {
 	(void)state;
@@ -262,6 +295,7 @@ int test_nvs_run(void)
 		cmocka_unit_test(test_nvs_overwrite_shorter),
 		cmocka_unit_test(test_nvs_size_query),
 		cmocka_unit_test(test_nvs_erase_missing),
+		cmocka_unit_test(test_nvs_key_identity),
 		cmocka_unit_test(test_nvs_long_keys_stay_distinct),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

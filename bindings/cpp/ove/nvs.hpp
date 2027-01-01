@@ -26,14 +26,17 @@ namespace ove::nvs
  * @namespace ove::nvs
  * @brief Thin C++ wrappers around the oveRTOS non-volatile storage API.
  *
+ * Keys are case-sensitive. Serialize calls and mount changes. File storage
+ * requires a successful mount and uses /nvs.v2 by default. Import legacy
+ * /nvs files explicitly. RAM storage is volatile and selected at build time.
  * Available when `CONFIG_OVE_NVS` is enabled.  Keys are null-terminated
  * strings; values are arbitrary byte buffers. Keys use nonempty ASCII
  * [A-Za-z0-9_.-] with no leading dot; invalid/overlong keys are InvalidParam.
- * ove_nvs_key_max_len() reports RAM63 or the selected file-prefix limit.
+ * ove_nvs_key_max_len() reports 63 bytes for RAM or the selected file-prefix limit.
  */
 
 /**
- * @brief Initialises the NVS subsystem.
+ * @brief Optional no-op. The application manages the mount.
  * @return Empty `Result<void>` on success; `unexpected` @ref Error
  *         on failure.
  */
@@ -43,7 +46,7 @@ namespace ove::nvs
 }
 
 /**
- * @brief Deinitialises the NVS subsystem and frees associated resources.
+ * @brief Optional no-op. Leaves values and the mount unchanged.
  */
 inline void deinit()
 {

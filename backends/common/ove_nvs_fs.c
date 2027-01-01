@@ -6,41 +6,64 @@
  * This file is part of oveRTOS.
  */
 
-/*
- * NVS for backends with a filesystem (FreeRTOS, NuttX): each key is a file in
- * OVE_NVS_FS_DIR on the volume the application mounted with ove_fs_mount().
- * The path is volume-relative like every ove_fs path, so on NuttX's default
- * SD mount it is /mnt/sd/nvs.
- */
-
 #include "ove/nvs.h"
 #include "ove/fs.h"
 #include "ove_backend_common.h"
-#include <stdio.h>
+#include <stdbool.h>
+#include <string.h>
 
 #ifndef OVE_NVS_FS_DIR
 #define OVE_NVS_FS_DIR "/nvs"
 #endif
-#define NVS_PATH_MAX OVE_NVS_KEY_BUFFER_SIZE
-#include <string.h>
+#define NVS_DIR OVE_NVS_FS_DIR ".v2"
 
 size_t ove_nvs_key_max_len(void)
 {
 	const size_t prefix = sizeof(OVE_NVS_FS_DIR) - 1;
-	return prefix + 2 < NVS_PATH_MAX ? NVS_PATH_MAX - prefix - 2 : 0;
+	return prefix + 2 < OVE_NVS_KEY_BUFFER_SIZE ? OVE_NVS_KEY_BUFFER_SIZE - prefix - 2 : 0;
 }
 
 static int nvs_make_path(char *buf, size_t buf_len, const char *key, size_t key_len)
 {
-	const size_t prefix = sizeof(OVE_NVS_FS_DIR) - 1;
+	static const char hex[] = "0123456789ABCDEF";
+	const size_t prefix = sizeof(NVS_DIR "/") - 1;
 	if (key_len > ove_nvs_key_max_len() || !ove_nvs_key_is_valid_n(key, key_len) ||
-	    prefix >= buf_len || key_len >= buf_len - prefix - 1)
+	    prefix + 2 * key_len >= buf_len)
 		return OVE_ERR_INVALID_PARAM;
-	memcpy(buf, OVE_NVS_FS_DIR, prefix);
-	buf[prefix] = '/';
-	memcpy(buf + prefix + 1, key, key_len);
-	buf[prefix + 1 + key_len] = 0;
+	/* FAT can fold case and strip trailing dots from raw key names. */
+	memcpy(buf, NVS_DIR "/", prefix);
+	buf += prefix;
+	for (size_t i = 0; i < key_len; ++i) {
+		unsigned char byte = (unsigned char)key[i];
+		*buf++ = hex[byte >> 4];
+		*buf++ = hex[byte & 15];
+	}
+	*buf = 0;
 	return OVE_OK;
+}
+
+static int nvs_dir_status(void)
+{
+	struct ove_fs_stat st;
+	int ret = ove_fs_stat(NVS_DIR, &st);
+	if (ret != OVE_OK)
+		return ret;
+	return st.type == OVE_FS_TYPE_DIR ? OVE_OK : OVE_ERR_NOT_DIR;
+}
+
+/* NuttX FAT also reports NOT_DIR for a missing intermediate directory.
+ * Only a write can repair that failure and request a retry with OVE_OK. */
+static int nvs_child_error(int error, bool writing)
+{
+	if (error != OVE_ERR_NOT_DIR && error != OVE_ERR_NOT_FOUND)
+		return error;
+	int ret = nvs_dir_status();
+	if (ret == OVE_OK)
+		return error;
+	if (ret != OVE_ERR_NOT_FOUND || !writing)
+		return ret;
+	ret = ove_fs_mkdir(NVS_DIR);
+	return ret == OVE_ERR_ALREADY_EXISTS ? nvs_dir_status() : ret;
 }
 
 int ove_nvs_init(void)
@@ -56,7 +79,7 @@ void ove_nvs_deinit(void)
 
 int ove_nvs_read_n(const char *key, size_t key_len, void *buf, size_t buf_len, size_t *out_len)
 {
-	char path[NVS_PATH_MAX];
+	char path[OVE_FS_PATH_MAX];
 	ove_file_t f;
 	size_t size = 0;
 
@@ -69,7 +92,7 @@ int ove_nvs_read_n(const char *key, size_t key_len, void *buf, size_t buf_len, s
 	}
 	ret = ove_fs_open(&f, path, OVE_FS_O_READ);
 	if (ret != OVE_OK) {
-		return ret;
+		return nvs_child_error(ret, false);
 	}
 
 	ret = ove_fs_size(f, &size);
@@ -93,7 +116,7 @@ int ove_nvs_read_n(const char *key, size_t key_len, void *buf, size_t buf_len, s
 
 int ove_nvs_write_n(const char *key, size_t key_len, const void *data, size_t len)
 {
-	char path[NVS_PATH_MAX];
+	char path[OVE_FS_PATH_MAX];
 	ove_file_t f;
 	const int flags = OVE_FS_O_WRITE | OVE_FS_O_CREATE | OVE_FS_O_TRUNC;
 
@@ -105,11 +128,10 @@ int ove_nvs_write_n(const char *key, size_t key_len, const void *data, size_t le
 		return ret;
 	}
 	ret = ove_fs_open(&f, path, flags);
-	if (ret == OVE_ERR_NOT_FOUND) {
-		/* The reopen below reports whatever mkdir could not fix. */
-		int mk = ove_fs_mkdir(OVE_NVS_FS_DIR);
-		(void)mk;
-		ret = ove_fs_open(&f, path, flags);
+	if (ret != OVE_OK) {
+		ret = nvs_child_error(ret, true);
+		if (ret == OVE_OK)
+			ret = ove_fs_open(&f, path, flags);
 	}
 	if (ret != OVE_OK) {
 		return ret;
@@ -133,13 +155,15 @@ int ove_nvs_write_n(const char *key, size_t key_len, const void *data, size_t le
 
 int ove_nvs_erase_n(const char *key, size_t key_len)
 {
-	char path[NVS_PATH_MAX];
+	char path[OVE_FS_PATH_MAX];
 
 	int ret = nvs_make_path(path, sizeof(path), key, key_len);
 	if (ret != OVE_OK) {
 		return ret;
 	}
 	ret = ove_fs_unlink(path);
+	if (ret != OVE_OK)
+		ret = nvs_child_error(ret, false);
 	/* Erasing a key that is not stored has no effect. */
 	return ret == OVE_ERR_NOT_FOUND ? OVE_OK : ret;
 }

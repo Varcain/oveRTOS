@@ -14,12 +14,23 @@ defconfig:
 
 The storage calls block (an SD card read, a file write), so they run in a thread. On FreeRTOS `ove_main()` runs before the scheduler starts, and a blocking call there crashes; NuttX and Zephyr happen to tolerate it.
 
-NVS storage backing differs by RTOS and board:
+FreeRTOS, NuttX and Zephyr use the same case-sensitive keys. File storage
+uses `/nvs.v2` on the mounted volume. Serialize access and mount changes.
+QEMU MPS2-AN500 and AN521 use volatile RAM. Omit the mount call there.
 
-- **FreeRTOS, NuttX and Zephyr**: one file per key in `/nvs` on the volume the application mounts with `ove_fs_mount()` (`CONFIG_OVE_NVS` turns on `CONFIG_OVE_FS`). Mount before the first read or write; on NuttX's default SD mount the directory is `/mnt/sd/nvs`. The layout is the same on every engine, so a key written under one engine reads back under another from the same card.
-- **QEMU MPS2-AN500 and AN521** (no storage device): a RAM table that lasts until QEMU exits.
+## Migrate legacy files
 
-The API is identical across all of them.
+1. Stop writers and back up the volume. Keep the original `/nvs` files.
+   Reserve the new sibling `/nvs.v2` for NVS alone. Adjust both names if
+   you configured a different base directory.
+2. Inventory the actual legacy files and match them to known application
+   keys. Resolve ambiguous case or trailing dots manually. FAT may have
+   merged spellings. Overwritten values require an independent backup.
+3. After a successful mount, read each chosen legacy file directly through
+   the filesystem. Use `ove_nvs_write` with the exact key and binary payload,
+   including any zero bytes. Check every result. Verify the full length and
+   contents with `ove_nvs_read` before switching the application to v2.
+   No NVS operation automatically imports, updates or erases legacy entries.
 
 ## Code — boot counter
 
@@ -33,11 +44,11 @@ The API is identical across all of them.
 static void boot_counter(void *arg)
 {
     (void)arg;
-    /* The SD card. RAM-only QEMU boards have nothing to mount and keep NVS in
-     * RAM, so a failure here is not fatal: */
     int rc = ove_fs_mount(NULL, NULL);
-    if (rc != OVE_OK)
-        OVE_LOG_WRN("no volume mounted; NVS stays in RAM");
+    if (rc != OVE_OK) {
+        OVE_LOG_ERR("mount failed (%d)", rc);
+        return;
+    }
     if (ove_nvs_init() != OVE_OK)
         return;
 
@@ -47,9 +58,11 @@ static void boot_counter(void *arg)
     rc = ove_nvs_read(KEY_BOOT_COUNT, &boots, sizeof(boots), &len);
     if (rc == OVE_OK && len == sizeof(boots)) {
         OVE_LOG_INF("boot #%u (resumed)", (unsigned)boots);
-    } else {
+    } else if (rc == OVE_ERR_NOT_FOUND) {
         OVE_LOG_INF("first boot");
-        boots = 0;
+    } else {
+        OVE_LOG_ERR("cannot read a valid boot count");
+        return;
     }
 
     boots++;
@@ -72,7 +85,7 @@ Run it three times — log lines walk `first boot`, `boot #1 (resumed)`, `boot #
 
 ## Larger values: a calibration struct
 
-Call `load_calib()` from a thread too, after `ove_nvs_init()`:
+Call `load_calib()` from a thread too, after a successful mount on file-backed targets.
 
 ```c
 typedef struct {
@@ -92,8 +105,12 @@ static void load_calib(calib_t *out)
     size_t len = 0;
     int rc = ove_nvs_read(KEY_CALIB, out, sizeof(*out), &len);
 
-    /* Version mismatch or missing — fall back to defaults and rewrite. */
-    if (rc != OVE_OK || len != sizeof(*out) || out->version != CALIB_VERSION) {
+    if (rc != OVE_OK && rc != OVE_ERR_NOT_FOUND) {
+        OVE_LOG_ERR("calibration read failed (%d)", rc);
+        *out = defaults;
+        return;
+    }
+    if (rc == OVE_ERR_NOT_FOUND || len != sizeof(*out) || out->version != CALIB_VERSION) {
         OVE_LOG_WRN("calibration missing or stale, using defaults");
         *out = defaults;
         if (ove_nvs_write(KEY_CALIB, out, sizeof(*out)) != OVE_OK)

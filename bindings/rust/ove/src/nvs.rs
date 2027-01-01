@@ -6,8 +6,10 @@
 
 //! Non-Volatile Storage (NVS) subsystem for oveRTOS.
 //!
-//! Provides key-value persistence backed by flash or EEPROM. Keys are
-//! ordinary Rust strings; values remain arbitrary bytes. Keys are nonempty ASCII
+//! Keys are case-sensitive. Serialize calls and mount changes. File storage
+//! requires a successful mount and uses /nvs.v2 by default. Import legacy
+//! /nvs files explicitly. RAM storage is volatile and selected at build time.
+//! Values are arbitrary bytes. Keys are nonempty ASCII
 //! `[A-Za-z0-9_.-]` without a leading dot. NUL, invalid grammar, or overlength
 //! returns `InvalidParam` before storage access. [`key_max_len`] reflects the
 //! selected RAM (63 bytes) or file backend (96 minus prefix, slash and NUL).
@@ -31,12 +33,10 @@ use core::fmt;
 // or storing a callback across the FFI boundary — carry their own
 // `// SAFETY:` comment.
 
-/// Initialize the NVS subsystem.
-///
-/// Must be called once before any `read`, `write`, or `erase` operations.
+/// Optional no-op for enabled providers. The application manages the mount.
 ///
 /// # Errors
-/// Returns an error if the underlying storage backend fails to initialize.
+/// Forwards native errors. Both current providers always succeed.
 pub fn init() -> Result<()> {
     let rc = unsafe { bindings::ove_nvs_init() };
     Error::from_code(rc)

@@ -10,22 +10,17 @@
  * @file nvs.h
  * @defgroup ove_nvs Non-Volatile Storage
  * @ingroup ove_data
- * @brief Key-value store backed by non-volatile memory.
+ * @brief Binary values indexed by case-sensitive ASCII keys.
  *
- * Provides a simple string-keyed binary value store persisted in
- * non-volatile storage (e.g. flash, EEPROM). Keys are null-terminated
- * strings; values are arbitrary byte blobs of any size supported by the
- * backend.
- *
- * Keys are nonempty ASCII [A-Za-z0-9_.-], without a leading dot. Invalid,
- * NUL-containing counted, or overlong keys return OVE_ERR_INVALID_PARAM.
- * RAM allows 63 bytes; file storage allows 96 minus directory-prefix bytes,
+ * Keys use one or more characters from [A-Za-z0-9_.-] without a leading dot.
+ * Invalid, NUL-containing counted, or overlong keys return OVE_ERR_INVALID_PARAM.
+ * RAM allows 63 bytes. File storage allows 96 minus the base directory length,
  * slash and NUL (90 with /nvs). Query ove_nvs_key_max_len() for this build.
  *
- * The subsystem must be initialised once with @ref ove_nvs_init before any
- * read, write, or erase operations are performed. Each key is a file in /nvs
- * on the volume mounted with @ref ove_fs_mount, which must happen first; the
- * QEMU boards, which have no storage device, keep values in RAM.
+ * Serialize calls and volume changes. Mount successfully before file access.
+ * The first write creates /nvs.v2 by default. Legacy /nvs files are untouched
+ * and require explicit migration. The RAM provider is volatile and selected
+ * at build time. A mount failure never switches providers.
  *
  * @note Requires @c CONFIG_OVE_NVS.
  * @{
@@ -41,29 +36,20 @@
 extern "C" {
 #endif
 
-/** Upper staging envelope including NUL, shared with file-backed NVS paths. */
+/** Key staging capacity including NUL, also used to derive file key limits. */
 #define OVE_NVS_KEY_BUFFER_SIZE 96
 
 #ifdef CONFIG_OVE_NVS
 
 /**
- * @brief Initialise the non-volatile storage subsystem.
- *
- * Must be called once before any other @c ove_nvs_* function. Performs
- * backend-specific mount and integrity checks.
- *
- * @return OVE_OK on success, negative error code on failure.
+ * @brief Optional no-op. The application manages the mount.
+ * @return OVE_OK when enabled.
  * @note Requires @c CONFIG_OVE_NVS.
  */
 OVE_NODISCARD int ove_nvs_init(void);
 
 /**
- * @brief Deinitialise the non-volatile storage subsystem.
- *
- * Flushes any pending writes and unmounts the NVS backend. After this call
- * all other @c ove_nvs_* functions will fail until @ref ove_nvs_init is
- * called again.
- *
+ * @brief Optional no-op. Leaves values and the mount unchanged.
  * @note Requires @c CONFIG_OVE_NVS.
  */
 void ove_nvs_deinit(void);
@@ -91,8 +77,8 @@ OVE_NODISCARD int ove_nvs_read(const char *key, void *buf, size_t buf_len, size_
  * @brief Write or update a value in non-volatile storage.
  *
  * Associates @p key with the @p len bytes pointed to by @p data. If the key
- * already exists its value is replaced. The write is committed to
- * non-volatile storage before the function returns.
+ * already exists its value is replaced. File writes report close errors.
+ * Replacement is not atomic.
  *
  * @param[in] key   Null-terminated key string.
  * @param[in] data  Pointer to the value data to store.

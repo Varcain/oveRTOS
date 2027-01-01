@@ -318,7 +318,7 @@ pub const OVE_BLOCK_OPEN_WRITE: u32 = 1;
 pub const OVE_EG_WAIT_ALL: u32 = 1;
 #[doc = " @brief Wait flag: atomically clear the matched bits on return.\n\n When passed to @ref ove_eventgroup_wait_bits, the bits that satisfied the\n wait condition are cleared atomically before the function returns. This\n avoids a separate @ref ove_eventgroup_clear_bits call and prevents races\n when multiple tasks share an event group."]
 pub const OVE_EG_CLEAR_ON_EXIT: u32 = 2;
-#[doc = " Upper staging envelope including NUL, shared with file-backed NVS paths."]
+#[doc = " Key staging capacity including NUL, also used to derive file key limits."]
 pub const OVE_NVS_KEY_BUFFER_SIZE: u32 = 96;
 #[doc = " @brief Maximum number of arguments (including command name) per shell line.\n\n The shell splits each input line into at most this many whitespace-delimited\n tokens before dispatching to the command handler."]
 pub const OVE_SHELL_MAX_ARGS: u32 = 8;
@@ -3111,11 +3111,11 @@ unsafe extern "C" {
     pub fn ove_watchdog_feed(wdt: ove_watchdog_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Initialise the non-volatile storage subsystem.\n\n Must be called once before any other @c ove_nvs_* function. Performs\n backend-specific mount and integrity checks.\n\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_NVS."]
+    #[doc = " @brief Optional no-op. The application manages the mount.\n @return OVE_OK when enabled.\n @note Requires @c CONFIG_OVE_NVS."]
     pub fn ove_nvs_init() -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Deinitialise the non-volatile storage subsystem.\n\n Flushes any pending writes and unmounts the NVS backend. After this call\n all other @c ove_nvs_* functions will fail until @ref ove_nvs_init is\n called again.\n\n @note Requires @c CONFIG_OVE_NVS."]
+    #[doc = " @brief Optional no-op. Leaves values and the mount unchanged.\n @note Requires @c CONFIG_OVE_NVS."]
     pub fn ove_nvs_deinit();
 }
 unsafe extern "C" {
@@ -3128,7 +3128,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Write or update a value in non-volatile storage.\n\n Associates @p key with the @p len bytes pointed to by @p data. If the key\n already exists its value is replaced. The write is committed to\n non-volatile storage before the function returns.\n\n @param[in] key   Null-terminated key string.\n @param[in] data  Pointer to the value data to store.\n @param[in] len   Number of bytes to store.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_NVS."]
+    #[doc = " @brief Write or update a value in non-volatile storage.\n\n Associates @p key with the @p len bytes pointed to by @p data. If the key\n already exists its value is replaced. File writes report close errors.\n Replacement is not atomic.\n\n @param[in] key   Null-terminated key string.\n @param[in] data  Pointer to the value data to store.\n @param[in] len   Number of bytes to store.\n @return OVE_OK on success, negative error code on failure.\n @note Requires @c CONFIG_OVE_NVS."]
     pub fn ove_nvs_write(
         key: *const core::ffi::c_char,
         data: *const core::ffi::c_void,
