@@ -3596,7 +3596,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Shut down part or all of a full-duplex connection.\n\n @param[in] sock Socket handle.\n @param[in] how  @c OVE_SHUT_RD, @c OVE_SHUT_WR, or @c OVE_SHUT_RDWR.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Shut down part or all of a full-duplex connection.\n\n On NuttX, @c OVE_SHUT_WR on a TCP socket returns @c OVE_ERR_NOT_SUPPORTED\n and leaves the socket unchanged.\n\n @param[in] sock Socket handle.\n @param[in] how  @c OVE_SHUT_RD, @c OVE_SHUT_WR, or @c OVE_SHUT_RDWR.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_socket_shutdown(sock: ove_socket_t, how: core::ffi::c_int) -> core::ffi::c_int;
 }
 unsafe extern "C" {

@@ -872,6 +872,9 @@ int ove_socket_shutdown(ove_socket_t sock, int how)
 	int lh = (how == OVE_SHUT_RD) ? SHUT_RD : (how == OVE_SHUT_WR) ? SHUT_WR : SHUT_RDWR;
 	if (!psock_ok(PSOCK(sock)))
 		return OVE_ERR_NET_CLOSED;
+	/* NuttX TCP drops replies in FIN_WAIT after a write shutdown. */
+	if (how == OVE_SHUT_WR && PSOCK(sock)->s_type == SOCK_STREAM)
+		return OVE_ERR_NOT_SUPPORTED;
 	int r = psock_shutdown(PSOCK(sock), lh);
 	return r < 0 ? psockerr(r) : OVE_OK;
 }

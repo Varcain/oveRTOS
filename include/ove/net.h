@@ -355,6 +355,9 @@ OVE_NODISCARD int ove_socket_poll(ove_socket_t sock, unsigned events, unsigned *
 /**
  * @brief Shut down part or all of a full-duplex connection.
  *
+ * On NuttX, @c OVE_SHUT_WR on a TCP socket returns @c OVE_ERR_NOT_SUPPORTED
+ * and leaves the socket unchanged.
+ *
  * @param[in] sock Socket handle.
  * @param[in] how  @c OVE_SHUT_RD, @c OVE_SHUT_WR, or @c OVE_SHUT_RDWR.
  * @return OVE_OK on success, negative error code on failure.

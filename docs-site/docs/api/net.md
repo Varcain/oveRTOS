@@ -298,9 +298,14 @@ finite wait to `portMAX_DELAY - 1` ticks. On blocking sockets, zero and
 `OVE_WAIT_FOREVER` both clear the timeout for accept, recv and recvfrom.
 Use `ove_socket_poll` with zero to check readiness immediately.
 
+On NuttX, calling `ove_socket_shutdown(sock, OVE_SHUT_WR)` on a TCP socket
+returns `OVE_ERR_NOT_SUPPORTED` and leaves the socket unchanged. You can
+continue sending and receiving on the connection.
+
 | Function | Description |
 |----------|-------------|
 | `ove_socket_open` | Open a socket with caller-supplied storage |
+| `ove_socket_shutdown` | Shut down reads, writes or both on a connection |
 | `ove_socket_close` | Close a socket |
 | `ove_socket_connect` | Connect to a remote address (TCP) |
 | `ove_socket_bind` | Bind to a local address |
