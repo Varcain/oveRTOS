@@ -24,9 +24,9 @@ static size_t used;
 		}                                                                                \
 	} while (0)
 
-int ove_time_get_ns(uint64_t *ns)
+int ove_time_get_ns(uint64_t *out)
 {
-	*ns = now_ns;
+	*out = now_ns;
 	return OVE_OK;
 }
 
@@ -76,9 +76,71 @@ static void check_json(void)
 	CHECK(strstr(output, "\"stddev_ns_q1000\":100000000000}") != NULL);
 }
 
+static void reset_output(void)
+{
+	used = 0;
+	output[0] = '\0';
+}
+
+static void check_durations(void)
+{
+	const bench_suite_t suite = {.name = "stats"};
+	const bench_case_t bc = {
+		.name = "0123456789012345678901234567890123456789",
+		.type = BENCH_TYPE_THROUGHPUT,
+	};
+	bench_result_t result = {
+		.min_ns = 4294967296ULL,
+		.max_ns = 19360913629ULL,
+		.total_ns = 4294967297ULL * 10000,
+		.count = 10000,
+	};
+	reset_output();
+	bench_print_result(&bc, &result);
+	CHECK(strstr(output, "| 4294967296 | 4294967297 | 19360913629 |") != NULL);
+	reset_output();
+	bench_emit_suite_json(&suite, &bc, &result, 1);
+	CHECK(strstr(output,
+		     "\"min_ns\":4294967296,\"max_ns\":19360913629,\"avg_ns\":4294967297,") !=
+	      NULL);
+
+	/* Stress the per-case buffer with full-width percentiles and audit snapshots. */
+	result.max_ns = UINT64_MAX;
+	result.p50_ns = UINT64_MAX - 3;
+	result.p95_ns = UINT64_MAX - 2;
+	result.p99_ns = UINT64_MAX - 1;
+	result.trimmed_mean_ns = UINT64_MAX - 4;
+	result.stddev_ns_q = UINT64_MAX;
+	const unsigned int counts[] = {100, 500, 1000, 2500, 5000, 10000};
+	result.audit_count = 6;
+	for (unsigned int i = 0; i < result.audit_count; i++)
+		result.audit_points[i] =
+			(bench_audit_point_t){counts[i], UINT64_MAX - 5, UINT64_MAX};
+
+	reset_output();
+	bench_print_result(&bc, &result);
+	CHECK(strstr(output, "| 18446744073709551615 |") != NULL);
+	reset_output();
+	bench_emit_suite_json(&suite, &bc, &result, 1);
+	CHECK(strstr(output, "\"max_ns\":18446744073709551615,") != NULL);
+	CHECK(strstr(output,
+		     "\"p50_ns\":18446744073709551612,\"p95_ns\":18446744073709551613,"
+		     "\"p99_ns\":18446744073709551614,\"trimmed_mean_ns\":18446744073709551611,") !=
+	      NULL);
+	for (unsigned int i = 0; i < result.audit_count; i++) {
+		char point[96];
+		(void)snprintf(point, sizeof(point),
+			       "{\"n\":%u,\"mean_ns\":18446744073709551610,"
+			       "\"stddev_ns_q1000\":18446744073709551615}",
+			       counts[i]);
+		CHECK(strstr(output, point) != NULL);
+	}
+}
+
 int main(void)
 {
 	check_json();
+	check_durations();
 	CHECK(measure(1, 42).stddev_ns_q == 0);
 	CHECK(measure(2, 0).stddev_ns_q == 0);
 	CHECK(measure(2, 5).stddev_ns_q == 3536);

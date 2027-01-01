@@ -56,8 +56,8 @@ void bench_print_result(const bench_case_t *bc, const bench_result_t *result)
 	if (result->count > 0)
 		avg_ns = result->total_ns / result->count;
 
-	OVE_LOG("| %-27s | %-8s | %9u | %9u | %9u | %10u |\n", bc->name, type_str,
-		(unsigned int)result->min_ns, (unsigned int)avg_ns, (unsigned int)result->max_ns,
+	OVE_LOG("| %-27s | %-8s | %9" PRIu64 " | %9" PRIu64 " | %9" PRIu64 " | %10u |\n", bc->name,
+		type_str, result->min_ns, avg_ns, result->max_ns,
 		(unsigned int)result->ops_per_sec);
 }
 
@@ -93,8 +93,8 @@ void bench_print_footer(void)
  * line-buffered console where back-to-back writes can interleave or
  * resurface stale buffer content as duplicate JSON keys.  See
  * `grep -lE '"trimmed_mean_ns":[0-9]+.*"trimmed_mean_ns"' output/...`
- * for the symptom.  The 768-byte buffer includes room for percentiles
- * and six audit checkpoints with full-width standard deviations. */
+ * for the symptom.  The 896-byte buffer allows a 40-byte name, full-width
+ * durations and standard deviations, and six audit checkpoints. */
 static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const bench_result_t *r)
 {
 	const char *type_str = bc->type == BENCH_TYPE_LATENCY	   ? "latency"
@@ -112,21 +112,20 @@ static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const
 #if CONFIG_OVE_BENCHMARK_PERCENTILES
 	n = snprintf(buf, cap,
 		     "{\"name\":\"%s\",\"type\":\"%s\","
-		     "\"min_ns\":%u,\"max_ns\":%u,\"avg_ns\":%u,"
+		     "\"min_ns\":%" PRIu64 ",\"max_ns\":%" PRIu64 ",\"avg_ns\":%" PRIu64 ","
 		     "\"count\":%u,\"ops_per_sec\":%u,"
-		     "\"p50_ns\":%u,\"p95_ns\":%u,\"p99_ns\":%u,"
-		     "\"trimmed_mean_ns\":%u,\"stddev_ns_q1000\":%" PRIu64,
-		     bc->name, type_str, (unsigned int)r->min_ns, (unsigned int)r->max_ns,
-		     (unsigned int)avg_ns, (unsigned int)r->count, (unsigned int)r->ops_per_sec,
-		     (unsigned int)r->p50_ns, (unsigned int)r->p95_ns, (unsigned int)r->p99_ns,
-		     (unsigned int)r->trimmed_mean_ns, r->stddev_ns_q);
+		     "\"p50_ns\":%" PRIu64 ",\"p95_ns\":%" PRIu64 ",\"p99_ns\":%" PRIu64 ","
+		     "\"trimmed_mean_ns\":%" PRIu64 ",\"stddev_ns_q1000\":%" PRIu64,
+		     bc->name, type_str, r->min_ns, r->max_ns, avg_ns, (unsigned int)r->count,
+		     (unsigned int)r->ops_per_sec, r->p50_ns, r->p95_ns, r->p99_ns,
+		     r->trimmed_mean_ns, r->stddev_ns_q);
 #else
 	n = snprintf(buf, cap,
 		     "{\"name\":\"%s\",\"type\":\"%s\","
-		     "\"min_ns\":%u,\"max_ns\":%u,\"avg_ns\":%u,"
+		     "\"min_ns\":%" PRIu64 ",\"max_ns\":%" PRIu64 ",\"avg_ns\":%" PRIu64 ","
 		     "\"count\":%u,\"ops_per_sec\":%u",
-		     bc->name, type_str, (unsigned int)r->min_ns, (unsigned int)r->max_ns,
-		     (unsigned int)avg_ns, (unsigned int)r->count, (unsigned int)r->ops_per_sec);
+		     bc->name, type_str, r->min_ns, r->max_ns, avg_ns, (unsigned int)r->count,
+		     (unsigned int)r->ops_per_sec);
 #endif
 	if (n <= 0 || (size_t)n >= cap)
 		return n;
@@ -141,10 +140,10 @@ static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const
 		n += m;
 		for (uint8_t i = 0; i < r->audit_count; i++) {
 			m = snprintf(buf + n, cap - (size_t)n,
-				     "%s{\"n\":%u,\"mean_ns\":%u,\"stddev_ns_q1000\":%" PRIu64 "}",
+				     "%s{\"n\":%u,\"mean_ns\":%" PRIu64
+				     ",\"stddev_ns_q1000\":%" PRIu64 "}",
 				     i ? "," : "", (unsigned int)r->audit_points[i].n,
-				     (unsigned int)r->audit_points[i].mean_ns,
-				     r->audit_points[i].stddev_ns_q);
+				     r->audit_points[i].mean_ns, r->audit_points[i].stddev_ns_q);
 			if (m <= 0 || (size_t)(n + m) >= cap)
 				return n + m;
 			n += m;
@@ -161,7 +160,7 @@ static int json_case_format(char *buf, size_t cap, const bench_case_t *bc, const
 	return n + m;
 }
 
-/* Each per-case JSON is composed in a single 768-byte stack buffer and
+/* Each per-case JSON is composed in a single 896-byte stack buffer and
  * pushed atomically to ove_console_write — bypassing the 256-byte
  * `OVE_LOG`/`_OVE_LOG_RAW` buffer that would truncate longer cases. */
 void bench_emit_suite_json(const bench_suite_t *suite, const bench_case_t *cases,
@@ -171,7 +170,7 @@ void bench_emit_suite_json(const bench_suite_t *suite, const bench_case_t *cases
 	OVE_LOG("{\"rtos\":\"%s\",\"binding\":\"%s\",\"suite\":\"%s\",\"cases\":[", OVE_RTOS_NAME,
 		OVE_APP_LANG_NAME, suite->name);
 
-	char json_buf[768];
+	char json_buf[896];
 	int emitted = 0;
 	for (unsigned int i = 0; i < n; i++) {
 		int payload_len =
