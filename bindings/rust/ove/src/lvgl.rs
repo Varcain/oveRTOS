@@ -13,7 +13,11 @@
 //!   The first view allocates a private LVGL event descriptor. Missing,
 //!   deleted or untrackable widgets have invalid views. Check [`Obj::is_valid`]
 //!   before use. Raw access returns null, fallible operations report
-//!   [`Error::BadHandle`] and other native operations panic on invalid views.
+//!   [`Error::BadHandle`] and infallible widget access panics on invalid views.
+//!   [`Animation::start`] skips invalid widget targets, including those passed
+//!   to [`Animation::tick_fn`] or helpers with an explicit starting value.
+//!   [`animate_x`], [`animate_y`] and [`animate_width`] read the starting
+//!   value first and panic if the view is invalid.
 //! - **Fluent API** — method chaining via `self -> Self` on `Copy` types
 //! - **Trait composition** — `Layout`, `Styleable`, `EventTarget` blanket-impl
 //!   on anything implementing `Widget`, replacing C++ CRTP mixins

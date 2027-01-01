@@ -1256,8 +1256,11 @@ widget tree explicitly with `.del()`. LVGL timer wrappers own their timers.
   search the live tree and event list. Deletion invalidates all copies, including
   event targets, even if LVGL reuses the address. Missing children and parents
   also yield invalid views. Raw access returns null, fallible operations return
-  `BadHandle`, and infallible native operations panic. `Animation::tick_fn`
-  skips startup if its target has expired.
+  `BadHandle`, and infallible widget access panics. `Animation::start` skips
+  invalid widget targets, including those passed to `Animation::tick_fn` or
+  helpers with an explicit starting value such as `animate_opa`. The helpers
+  `animate_x`, `animate_y` and `animate_width` read the starting value first
+  and panic if the view is invalid.
 - Rust requires `unsafe` for `del`, `clean`, dialog close and screen loads.
   Only remove independent subtrees outside active native calls involving them.
   Preserve internal children, animation targets in transitions and pointers

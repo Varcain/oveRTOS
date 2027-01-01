@@ -189,6 +189,7 @@ impl<const N: usize> TextStorage<N> {
         label: Label,
         args: fmt::Arguments<'_>,
     ) -> Result<BufferedLabel<N>> {
+        label.checked_ptr()?;
         let _guard = self.enter()?;
         if !self.owner.load(Ordering::Acquire).is_null() {
             return Err(Error::Busy);
@@ -312,8 +313,8 @@ impl<const N: usize> BufferedLabel<N> {
 
     /// Format without allocating text memory. Failure leaves displayed text intact.
     pub fn set_text_fmt(self, args: fmt::Arguments<'_>) -> Result<()> {
-        let _guard = self.storage.enter()?;
         self.check()?;
+        let _guard = self.storage.enter()?;
         let index = 1 - self.storage.active.load(Ordering::Relaxed);
         self.storage.format(index, args)?;
         self.check()?;
