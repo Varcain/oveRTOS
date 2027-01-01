@@ -41,14 +41,16 @@ const audio_sample_freq: u32 = 16000;
 const feature_stride_ms: u32 = 20;
 const feature_duration_ms: u32 = 30;
 const audio_duration_samples: usize = feature_duration_ms * audio_sample_freq / 1000;
+const audio_stride_samples: usize = feature_stride_ms * audio_sample_freq / 1000;
 const category_count: usize = 4;
 const arena_size: usize = 32768;
 const confidence_threshold: f32 = 0.6;
 const noise_gate_threshold: i32 = 500;
 const target_peak: i32 = 15000;
-const ring_capacity: usize = 32768;
-const ring_mask: usize = ring_capacity - 1;
-// I2S slot handling is now done by the driver — app sees clean PCM.
+
+comptime {
+    std.debug.assert((feature_count - 1) * audio_stride_samples + audio_duration_samples <= audio_sample_freq);
+}
 
 const labels = [_][]const u8{ "silence", "unknown", "yes", "no" };
 
@@ -62,43 +64,31 @@ fn classifierModel() infer.ModelSlice {
     return infer.linkedModel("g_micro_speech_quantized_model_data");
 }
 
-// ── Lock-free SPSC ring buffer ────────────────────────────────────────
+// Each thread owns one slot. The third holds the latest unread window or
+// a spare. Exchanges publish completed writes and return read slots for reuse.
+const window_ready: u32 = 1 << 2;
+var windows: [3][audio_sample_freq]i16 = @splat(@splat(0));
+var exchange_slot = std.atomic.Value(u32).init(2);
+var writer: u32 = 0;
+var sample_count: usize = 0;
+var reader: u32 = 1;
 
-const RingBuffer = struct {
-    data: [ring_capacity]i16 = [_]i16{0} ** ring_capacity,
-    head: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-    tail: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
-
-    /// Write a sample (single-producer side — audio callback).
-    fn write(self: *RingBuffer, sample: i16) void {
-        const h = self.head.load(.monotonic);
-        self.data[h & ring_mask] = sample;
-        _ = self.head.fetchAdd(1, .release);
+fn appendSample(sample: i16) void {
+    windows[writer][sample_count] = sample;
+    sample_count += 1;
+    if (sample_count == audio_sample_freq) {
+        writer = exchange_slot.swap(writer | window_ready, .acq_rel) & ~window_ready;
+        sample_count = 0;
     }
+}
 
-    fn available(self: *const RingBuffer) u32 {
-        return self.head.load(.acquire) -| self.tail.load(.monotonic);
-    }
-
-    /// Read the most recent samples into `out` (single-consumer side).
-    fn readLast(self: *RingBuffer, out: []i16) void {
-        const count = out.len;
-        const h = self.head.load(.acquire);
-        const start: usize = if (h >= count) h - count else 0;
-        for (0..count) |i| {
-            out[i] = self.data[(start + i) & ring_mask];
-        }
-        self.tail.store(h, .monotonic);
-    }
-};
-
-// ── Shared state ───────────────────────────────────────────────────────
-//
-// Only audio_ring and samples_written are shared between threads.
-// All other mutable state is local to inferThread.
-
-var audio_ring: RingBuffer = .{};
-var samples_written: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+fn takeWindow() ?*const [audio_sample_freq]i16 {
+    // Only the consumer clears ready. A publication before the swap
+    // simply gives us a newer complete window.
+    if (exchange_slot.load(.monotonic) & window_ready == 0) return null;
+    reader = exchange_slot.swap(reader, .acq_rel) & ~window_ready;
+    return &windows[reader];
+}
 
 // ── DMIC processor node ────────────────────────────────────────────────
 
@@ -112,8 +102,7 @@ const DmicProcessor = struct {
 
         for (0..frames) |f| {
             const sample = src[f * ch]; // left / mono
-            audio_ring.write(sample);
-            _ = samples_written.fetchAdd(1, .monotonic);
+            appendSample(sample);
 
             // Passthrough to output for monitoring
             for (0..ch) |c| {
@@ -138,7 +127,6 @@ var graph_buf: [if (ove.zero_heap) 2 * 512 * 1 * 2 else 0]u8 align(4) = undefine
 // ── DSP parameters ────────────────────────────────────────────────────
 
 const DspState = struct {
-    actual_rate: u32 = audio_sample_freq,
     dc_offset: i32 = 0,
     gain: i32 = 1,
 };
@@ -146,7 +134,7 @@ const DspState = struct {
 // ── Feature extraction ─────────────────────────────────────────────────
 
 fn generateFeatures(
-    audio: []const i16,
+    audio: *const [audio_sample_freq]i16,
     features: *[feature_count][feature_size]i8,
     storage: *InferStorage,
     dsp: DspState,
@@ -161,18 +149,12 @@ fn generateFeatures(
     if (comptime ove.zero_heap) try preproc.init(storage, &cfg);
     defer preproc.deinit();
 
-    const actual_window = feature_duration_ms * dsp.actual_rate / 1000;
-    const actual_stride = feature_stride_ms * dsp.actual_rate / 1000;
-
-    var frame: usize = 0;
-    var offset: usize = 0;
-    while (offset + actual_window <= audio.len and frame < feature_count) {
+    for (0..feature_count) |frame| {
+        const offset = frame * audio_stride_samples;
         const input = try preproc.inputData(i16, 0);
 
         for (0..audio_duration_samples) |i| {
-            const src_idx = offset + (i * dsp.actual_rate / audio_sample_freq);
-            var s: i32 = if (src_idx < audio.len) @as(i32, audio[src_idx]) else 0;
-            s -= dsp.dc_offset;
+            var s: i32 = @as(i32, audio[offset + i]) - dsp.dc_offset;
             s = std.math.clamp(s * dsp.gain, -32768, 32767);
             input[i] = @intCast(s);
         }
@@ -181,9 +163,6 @@ fn generateFeatures(
 
         const output = try preproc.outputData(i8, 0);
         @memcpy(&features[frame], output[0..feature_size]);
-
-        frame += 1;
-        offset += actual_stride;
     }
 }
 
@@ -230,46 +209,31 @@ fn classifyKeyword(
 
 // ── Inference thread ───────────────────────────────────────────────────
 
-// The inference buffers are larger than the infer stack and are used only by that thread.
+// Keep the feature matrix and zero-heap model arena off the inference stack.
 const InferStorage = [if (ove.zero_heap) arena_size else 0]u8;
-var infer_audio_window = [_]i16{0} ** audio_sample_freq;
 var infer_features = std.mem.zeroes([feature_count][feature_size]i8);
 var infer_storage: InferStorage align(16) = undefined;
 
 fn inferThread() void {
     std.log.info("Inference thread started — listening...", .{});
-    ove.thread.sleepMs(2000);
-    var prev_samples = samples_written.load(.monotonic);
 
-    const audio_window = &infer_audio_window;
     const features = &infer_features;
     const storage = &infer_storage;
     var dsp = DspState{};
 
     while (true) {
-        ove.thread.sleepMs(1000);
-
-        const cur = samples_written.load(.monotonic);
-        const actual_rate = cur -| prev_samples;
-        prev_samples = cur;
-
-        const read_count: usize = if (actual_rate > 0)
-            @min(actual_rate, audio_sample_freq)
-        else
-            audio_sample_freq;
-
-        if (audio_ring.available() < read_count) continue;
-        audio_ring.readLast(audio_window[0..read_count]);
+        const audio_window = takeWindow() orelse {
+            ove.thread.sleepMs(20);
+            continue;
+        };
 
         // Peak detection
-        var peak: i16 = 0;
-        for (audio_window[0..read_count]) |s| {
-            const a: i16 = @intCast(@abs(s));
-            if (a > peak) peak = a;
+        var peak: u32 = 0;
+        for (audio_window) |s| {
+            peak = @max(peak, @abs(@as(i32, s)));
         }
-        std.log.info("Audio: peak={d}, rate={d}, read={d}", .{ peak, actual_rate, read_count });
+        std.log.info("Audio: peak={d}, read={d}", .{ peak, audio_window.len });
 
-        dsp.actual_rate = if (actual_rate > 0) actual_rate else audio_sample_freq;
         if (peak < 10) {
             std.log.warn("Audio silent — check DMIC", .{});
             continue;
@@ -277,12 +241,12 @@ fn inferThread() void {
 
         // DC offset
         var sum: i64 = 0;
-        for (audio_window[0..read_count]) |s| sum += s;
-        dsp.dc_offset = @intCast(@divTrunc(sum, @as(i64, @intCast(read_count))));
+        for (audio_window) |s| sum += s;
+        dsp.dc_offset = @intCast(@divTrunc(sum, audio_sample_freq));
 
         // Noise gate + adaptive gain
         var dc_peak: i32 = 0;
-        for (audio_window[0..read_count]) |s| {
+        for (audio_window) |s| {
             const d: i32 = @intCast(@abs(@as(i32, s) - dsp.dc_offset));
             if (d > dc_peak) dc_peak = d;
         }
@@ -292,16 +256,16 @@ fn inferThread() void {
         std.log.info("  dc_peak={d}, gain={d}", .{ dc_peak, dsp.gain });
 
         // Inference pipeline
-        generateFeatures(audio_window[0..read_count], features, storage, dsp) catch {
+        generateFeatures(audio_window, features, storage, dsp) catch {
             std.log.err("Features failed", .{});
             continue;
         };
 
         if (classifyKeyword(features, storage)) |result| {
             if (result.index > 1 and result.confidence > confidence_threshold) {
-                std.log.info(">>> Keyword: \"{s}\" ({d:.0}%)", .{
+                std.log.info(">>> Keyword: \"{s}\" ({d}%)", .{
                     labels[result.index],
-                    result.confidence * 100.0,
+                    @as(u32, @intFromFloat(result.confidence * 100.0 + 0.5)),
                 });
             }
         } else |_| {}
@@ -336,7 +300,7 @@ fn appMain() void {
         };
     }
 
-    const dev_cfg = ove.audio.Graph.deviceCfgI2s(16000, 1, 1);
+    const dev_cfg = ove.audio.Graph.deviceCfgI2s(audio_sample_freq, 1, 1);
 
     const src = graph.deviceSource(&dev_cfg, "dmic-in") catch {
         std.log.err("Failed to create DMIC source", .{});
