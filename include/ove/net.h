@@ -139,6 +139,7 @@ void ove_netif_down(ove_netif_t netif);
 
 /**
  * @brief Query the current addresses of a network interface.
+ * NuttX returns OVE_ERR_NOT_SUPPORTED in exception context.
  *
  * @param[in]  netif   Handle returned by ove_netif_init().
  * @param[out] ip      Current IPv4 address (may be NULL).
@@ -159,6 +160,11 @@ OVE_NODISCARD int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_
 
 /**
  * @brief Reconfigure the interface's address(es). A NULL field is left unchanged.
+ * On NuttX, all handles share eth0. Supply OVE_AF_INET for each changed field.
+ * In exception context NuttX returns OVE_ERR_NOT_SUPPORTED unless all three
+ * address arguments are NULL, in which case the call is a no-op.
+ * With ARP address conflict detection or route netlink enabled, changing the
+ * IP returns OVE_ERR_NOT_SUPPORTED and leaves all fields unchanged.
  * On Zephyr, follow the static IPv4 and concurrency rules of ove_netif_up().
  * Stop all users of the old address before replacing it.
  * A mask without a current or supplied IP returns OVE_ERR_NET_ADDR_NOT_AVAILABLE.
@@ -168,13 +174,24 @@ OVE_NODISCARD int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_
 OVE_NODISCARD int ove_netif_set_addr(ove_netif_t netif, const ove_sockaddr_t *ip,
 				     const ove_sockaddr_t *netmask, const ove_sockaddr_t *gateway);
 
-/** @brief Bring the interface administratively up (up != 0) or down (up == 0). */
+/**
+ * @brief Bring the interface administratively up (up != 0) or down (up == 0).
+ * NuttX returns OVE_ERR_NOT_SUPPORTED in exception context
+ * and for bringing eth0 up with ARP address conflict detection enabled.
+ * In thread context, requests matching the current state succeed.
+ */
 OVE_NODISCARD int ove_netif_set_up(ove_netif_t netif, int up);
 
-/** @brief Copy the interface's 6-byte hardware (MAC) address into @p mac. */
+/**
+ * @brief Copy the interface's 6-byte hardware (MAC) address into @p mac.
+ * NuttX returns OVE_ERR_NOT_SUPPORTED in exception context.
+ */
 OVE_NODISCARD int ove_netif_get_hwaddr(ove_netif_t netif, uint8_t mac[6]);
 
-/** @brief Read the interface's OVE_NETIF_FLAG_* bitmask into @p flags. */
+/**
+ * @brief Read the interface's OVE_NETIF_FLAG_* bitmask into @p flags.
+ * NuttX returns OVE_ERR_NOT_SUPPORTED in exception context.
+ */
 OVE_NODISCARD int ove_netif_get_flags(ove_netif_t netif, unsigned *flags);
 
 #ifdef OVE_HEAP_NET

@@ -3451,7 +3451,7 @@ unsafe extern "C" {
     pub fn ove_netif_down(netif: ove_netif_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Query the current addresses of a network interface.\n\n @param[in]  netif   Handle returned by ove_netif_init().\n @param[out] ip      Current IPv4 address (may be NULL).\n @param[out] gateway Current gateway address (may be NULL).\n @param[out] netmask Current subnet mask (may be NULL).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Query the current addresses of a network interface.\n NuttX returns OVE_ERR_NOT_SUPPORTED in exception context.\n\n @param[in]  netif   Handle returned by ove_netif_init().\n @param[out] ip      Current IPv4 address (may be NULL).\n @param[out] gateway Current gateway address (may be NULL).\n @param[out] netmask Current subnet mask (may be NULL).\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_netif_get_addr(
         netif: ove_netif_t,
         ip: *mut ove_sockaddr_t,
@@ -3460,7 +3460,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Reconfigure the interface's address(es). A NULL field is left unchanged.\n On Zephyr, follow the static IPv4 and concurrency rules of ove_netif_up().\n Stop all users of the old address before replacing it.\n A mask without a current or supplied IP returns OVE_ERR_NET_ADDR_NOT_AVAILABLE.\n An IP-only change preserves the current mask.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Reconfigure the interface's address(es). A NULL field is left unchanged.\n On NuttX, all handles share eth0. Supply OVE_AF_INET for each changed field.\n In exception context NuttX returns OVE_ERR_NOT_SUPPORTED unless all three\n address arguments are NULL, in which case the call is a no-op.\n With ARP address conflict detection or route netlink enabled, changing the\n IP returns OVE_ERR_NOT_SUPPORTED and leaves all fields unchanged.\n On Zephyr, follow the static IPv4 and concurrency rules of ove_netif_up().\n Stop all users of the old address before replacing it.\n A mask without a current or supplied IP returns OVE_ERR_NET_ADDR_NOT_AVAILABLE.\n An IP-only change preserves the current mask.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_netif_set_addr(
         netif: ove_netif_t,
         ip: *const ove_sockaddr_t,
@@ -3469,15 +3469,15 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Bring the interface administratively up (up != 0) or down (up == 0)."]
+    #[doc = " @brief Bring the interface administratively up (up != 0) or down (up == 0).\n NuttX returns OVE_ERR_NOT_SUPPORTED in exception context\n and for bringing eth0 up with ARP address conflict detection enabled.\n In thread context, requests matching the current state succeed."]
     pub fn ove_netif_set_up(netif: ove_netif_t, up: core::ffi::c_int) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Copy the interface's 6-byte hardware (MAC) address into @p mac."]
+    #[doc = " @brief Copy the interface's 6-byte hardware (MAC) address into @p mac.\n NuttX returns OVE_ERR_NOT_SUPPORTED in exception context."]
     pub fn ove_netif_get_hwaddr(netif: ove_netif_t, mac: *mut u8) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Read the interface's OVE_NETIF_FLAG_* bitmask into @p flags."]
+    #[doc = " @brief Read the interface's OVE_NETIF_FLAG_* bitmask into @p flags.\n NuttX returns OVE_ERR_NOT_SUPPORTED in exception context."]
     pub fn ove_netif_get_flags(
         netif: ove_netif_t,
         flags: *mut core::ffi::c_uint,

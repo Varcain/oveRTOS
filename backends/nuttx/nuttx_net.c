@@ -32,6 +32,7 @@
 #ifdef CONFIG_OVE_NET
 #include <net/if.h>
 #include <nuttx/net/dns.h>
+#include <nuttx/net/netdev.h>
 #include <nuttx/net/net.h>   /* psock_* API + struct socket: fd-table-independent sockets */
 #include <nuttx/semaphore.h> /* nxsem for the one-shot poll probe */
 #include <nuttx/fs/ioctl.h>  /* FIONBIO */
@@ -99,6 +100,13 @@ static void nuttx_to_sockaddr(const struct sockaddr_in *sin, ove_sockaddr_t *ove
 	ove->family = OVE_AF_INET;
 	ove->port = ntohs(sin->sin_port);
 	memcpy(ove->addr, &sin->sin_addr.s_addr, 4);
+}
+
+static inline int in_handler(void)
+{
+	uint32_t r;
+	__asm__ volatile("mrs %0, ipsr" : "=r"(r));
+	return (r & 0x1ffu) != 0;
 }
 
 /* ---------- Network interface ---------- */
@@ -179,63 +187,163 @@ int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_sockaddr_t *ga
 	return ove_netif_get_default_addr(ip, gateway, netmask);
 }
 
-int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_sockaddr_t *netmask)
+/* Private declaration from the pinned NuttX net/netdev/netdev.h. */
+FAR struct net_driver_s *netdev_findbyname(FAR const char *ifname);
+
+/* Hold the recursive network lock across lookup and all device access.
+ * An exception can inherit the interrupted thread's lock ownership and
+ * reenter a partial update even with trylock. The caller unlocks on success. */
+static int lock_eth0(struct net_driver_s **dev)
 {
-	const char *ifname = "eth0";
-	struct in_addr addr;
-
-	if (ip) {
-		memset(ip, 0, sizeof(*ip));
-		ip->family = OVE_AF_INET;
-		if (netlib_get_ipv4addr(ifname, &addr) >= 0)
-			memcpy(ip->addr, &addr.s_addr, 4);
+	if (in_handler())
+		return OVE_ERR_NOT_SUPPORTED;
+	if (net_lock() < 0)
+		return OVE_ERR_BUSY;
+	*dev = netdev_findbyname("eth0");
+	if (!*dev) {
+		net_unlock();
+		return OVE_ERR_NOT_FOUND;
 	}
-	if (gateway) {
-		memset(gateway, 0, sizeof(*gateway));
-		gateway->family = OVE_AF_INET;
-		if (netlib_get_dripv4addr(ifname, &addr) >= 0)
-			memcpy(gateway->addr, &addr.s_addr, 4);
+	if ((*dev)->d_lltype != NET_LL_ETHERNET) {
+		net_unlock();
+		return OVE_ERR_NOT_SUPPORTED;
 	}
-	if (netmask) {
-		memset(netmask, 0, sizeof(*netmask));
-		netmask->family = OVE_AF_INET;
-		if (netlib_get_ipv4netmask(ifname, &addr) >= 0)
-			memcpy(netmask->addr, &addr.s_addr, 4);
-	}
-
 	return OVE_OK;
 }
 
-/* P2 interface config. FreeRTOS/lwIP is the lead engine for runtime ifconfig; here we
- * expose a plausible read-only view + accept-and-ignore setters so the personality's
- * `ifconfig` runs. A real NuttX netlib-backed impl lands when P2 is verified here. */
+#ifdef CONFIG_NET_IPv4
+static void copy_ipv4(ove_sockaddr_t *out, in_addr_t addr)
+{
+	if (out) {
+		memset(out, 0, sizeof(*out));
+		out->family = OVE_AF_INET;
+		memcpy(out->addr, &addr, sizeof(addr));
+	}
+}
+#endif
+
+int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_sockaddr_t *netmask)
+{
+#ifdef CONFIG_NET_IPv4
+	struct net_driver_s *dev;
+	int rc = lock_eth0(&dev);
+	if (rc)
+		return rc;
+	copy_ipv4(ip, dev->d_ipaddr);
+	copy_ipv4(gateway, dev->d_draddr);
+	copy_ipv4(netmask, dev->d_netmask);
+	net_unlock();
+	return OVE_OK;
+#else
+	(void)ip;
+	(void)gateway;
+	(void)netmask;
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
+}
+
 int ove_netif_set_addr(ove_netif_t netif, const ove_sockaddr_t *ip, const ove_sockaddr_t *netmask,
 		       const ove_sockaddr_t *gateway)
 {
-	(void)ip;
-	(void)netmask;
-	(void)gateway;
-	return netif ? OVE_OK : OVE_ERR_INVALID_PARAM;
-}
-int ove_netif_set_up(ove_netif_t netif, int up)
-{
-	(void)up;
-	return netif ? OVE_OK : OVE_ERR_INVALID_PARAM;
-}
-int ove_netif_get_hwaddr(ove_netif_t netif, uint8_t mac[6])
-{
-	static const uint8_t synth[6] = {0x02, 0x00, 0x00, 0xDE, 0xAD, 0x01};
 	if (!netif)
 		return OVE_ERR_INVALID_PARAM;
-	memcpy(mac, synth, 6);
+	if (!ip && !netmask && !gateway)
+		return OVE_OK;
+#ifdef CONFIG_NET_IPv4
+	if ((ip && ip->family != OVE_AF_INET) || (netmask && netmask->family != OVE_AF_INET) ||
+	    (gateway && gateway->family != OVE_AF_INET))
+		return OVE_ERR_INVALID_PARAM;
+
+	struct net_driver_s *dev;
+	int rc = lock_eth0(&dev);
+	if (rc)
+		return rc;
+
+	/* Match the native IPv4 ioctls' network-order stores. Reject an IP
+	 * change before any writes if it would also require native callbacks. */
+	if (ip && memcmp(&dev->d_ipaddr, ip->addr, sizeof(dev->d_ipaddr))) {
+#if defined(CONFIG_NETLINK_ROUTE) || defined(CONFIG_NET_ARP_ACD)
+		net_unlock();
+		return OVE_ERR_NOT_SUPPORTED;
+#else
+		memcpy(&dev->d_ipaddr, ip->addr, sizeof(dev->d_ipaddr));
+#endif
+	}
+	if (netmask)
+		memcpy(&dev->d_netmask, netmask->addr, sizeof(dev->d_netmask));
+	if (gateway)
+		memcpy(&dev->d_draddr, gateway->addr, sizeof(dev->d_draddr));
+	net_unlock();
 	return OVE_OK;
+#else
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
 }
+
+int ove_netif_set_up(ove_netif_t netif, int up)
+{
+	if (!netif)
+		return OVE_ERR_INVALID_PARAM;
+	struct net_driver_s *dev;
+	int rc = lock_eth0(&dev);
+	if (rc)
+		return rc;
+
+	if ((up != 0) != ((dev->d_flags & IFF_UP) != 0)) {
+#ifdef CONFIG_NET_ARP_ACD
+		/* SIOCSIFFLAGS also starts conflict detection on bring-up. */
+		if (up) {
+			net_unlock();
+			return OVE_ERR_NOT_SUPPORTED;
+		}
+#endif
+		int ret = up ? netdev_ifup(dev) : netdev_ifdown(dev);
+		if (ret < 0)
+			rc = errno_to_ove(-ret);
+	}
+	net_unlock();
+	return rc;
+}
+
+int ove_netif_get_hwaddr(ove_netif_t netif, uint8_t mac[6])
+{
+	if (!netif || !mac)
+		return OVE_ERR_INVALID_PARAM;
+#ifdef CONFIG_NET_ETHERNET
+	struct net_driver_s *dev;
+	int rc = lock_eth0(&dev);
+	if (rc)
+		return rc;
+	memcpy(mac, dev->d_mac.ether.ether_addr_octet, 6);
+	net_unlock();
+	return OVE_OK;
+#else
+	return OVE_ERR_NOT_SUPPORTED;
+#endif
+}
+
 int ove_netif_get_flags(ove_netif_t netif, unsigned *flags)
 {
 	if (!netif || !flags)
 		return OVE_ERR_INVALID_PARAM;
-	*flags = OVE_NETIF_FLAG_UP | OVE_NETIF_FLAG_BROADCAST | OVE_NETIF_FLAG_RUNNING |
-		 OVE_NETIF_FLAG_MULTICAST;
+	struct net_driver_s *dev;
+	int rc = lock_eth0(&dev);
+	if (rc)
+		return rc;
+	uint32_t f = dev->d_flags;
+	net_unlock();
+
+	*flags = 0;
+	if (f & IFF_UP)
+		*flags |= OVE_NETIF_FLAG_UP;
+	if (f & IFF_BROADCAST)
+		*flags |= OVE_NETIF_FLAG_BROADCAST;
+	if (f & IFF_LOOPBACK)
+		*flags |= OVE_NETIF_FLAG_LOOPBACK;
+	if (f & IFF_RUNNING)
+		*flags |= OVE_NETIF_FLAG_RUNNING;
+	if (f & IFF_MULTICAST)
+		*flags |= OVE_NETIF_FLAG_MULTICAST;
 	return OVE_OK;
 }
 
@@ -293,13 +401,6 @@ static int psockerr(int r)
 static inline int psock_ok(FAR struct socket *p)
 {
 	return (p && p->s_conn) ? 1 : 0;
-}
-
-static inline int in_handler(void)
-{
-	uint32_t r;
-	__asm__ volatile("mrs %0, ipsr" : "=r"(r));
-	return (r & 0x1ffu) != 0;
 }
 
 static inline bool sock_nonblocking(ove_socket_t sock)

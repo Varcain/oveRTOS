@@ -192,6 +192,9 @@ For DHCP, set `cfg.use_dhcp = 1` and leave the address fields zeroed.
 | `ove_netif_down` | Tear down interface |
 | `ove_netif_get_addr` | Query current IP, gateway, netmask |
 | `ove_netif_set_addr` | Change IP, netmask or gateway independently |
+| `ove_netif_set_up` | Change administrative state |
+| `ove_netif_get_hwaddr` | Read the six-byte MAC address |
+| `ove_netif_get_flags` | Read interface status and capabilities |
 
 Serialize operations on each handle. FreeRTOS registers one interface and
 creates its RX task once. Competing or repeated `ove_netif_up` calls return
@@ -207,6 +210,25 @@ initialization. If TCP/IP task creation fails, it retains lwIP's initialized
 state and retries only task creation on the next call. In either case,
 `ove_netif_up` releases the claim and returns `OVE_ERR_NO_MEMORY`.
 Any initialized handle can retry when resources are available.
+
+On NuttX, all handles share `eth0`. Releasing a handle or calling
+`ove_netif_down` leaves the interface configured. Use `ove_netif_set_up`
+from a thread to change its administrative state. The driver reports carrier
+(`RUNNING`) separately from administrative state (`UP`). LXP handles guest
+ioctls on the coordinator thread, which can wait for the network lock and
+bring the interface up or down.
+
+NuttX requires thread context for device access. In exception context,
+interface getters and runtime setters return `OVE_ERR_NOT_SUPPORTED`.
+Calling `ove_netif_set_addr` with all three address arguments set to `NULL`
+still succeeds because it skips device access. In thread context,
+`ove_netif_set_up` succeeds if the requested state already matches.
+
+For NuttX `ove_netif_set_addr`, supply `OVE_AF_INET` for each changed field.
+With `CONFIG_NETLINK_ROUTE` or `CONFIG_NET_ARP_ACD`, changing the IP returns
+`OVE_ERR_NOT_SUPPORTED` before any field changes. Mask and gateway updates
+remain available. With `CONFIG_NET_ARP_ACD`, `ove_netif_set_up` also refuses
+to bring a down interface up.
 
 On Zephyr, configured `ove_netif_up` and address changes return `OVE_ERR_BUSY`
 if another setup, address change or `ove_dns_resolve` is in progress. Any
