@@ -102,7 +102,7 @@ void ove_netif_deinit(ove_netif_t netif)
 		netif->initialized = 0;
 }
 
-/* Both setup and lookup use the default resolver. Zephyr mutexes are
+/* Serialize address changes, resolver setup and lookup. Zephyr mutexes are
  * recursive, so also reject reentry from synchronous notifications. */
 static K_MUTEX_DEFINE(s_dns_mutex);
 static bool s_dns_active;
@@ -188,6 +188,115 @@ static int configure_dns(const ove_sockaddr_t *dns)
 	return OVE_OK;
 }
 
+/* Zephyr's mask helpers match by subnet. Only change a single, unambiguous
+ * address, including when a native notification runs during replacement. */
+static int single_ipv4(struct net_if_ipv4 *v4, struct net_if_addr_ipv4 **current)
+{
+	*current = NULL;
+	ARRAY_FOR_EACH(v4->unicast, i)
+	{
+		struct net_if_addr *entry = &v4->unicast[i].ipv4;
+		if (!entry->is_used)
+			continue;
+		if (*current || !entry->is_added || entry->address.family != NET_AF_INET ||
+		    net_ipv4_is_ll_addr(&entry->address.in_addr))
+			return OVE_ERR_BUSY;
+		*current = &v4->unicast[i];
+	}
+	return OVE_OK;
+}
+
+/* Called with the interface locked. Conflict detection starts after Zephyr
+ * drops its own lock, and the ACD timer can take these locks in reverse. */
+static int add_ipv4(struct net_if *iface, const struct net_in_addr *addr,
+		    struct net_if_addr_ipv4 **current)
+{
+	if (IS_ENABLED(CONFIG_NET_IPV4_ACD))
+		net_if_unlock(iface);
+	struct net_if_addr *added = net_if_ipv4_addr_add(iface, addr, NET_ADDR_MANUAL, 0);
+	if (IS_ENABLED(CONFIG_NET_IPV4_ACD))
+		net_if_lock(iface);
+
+	struct net_if_ipv4 *v4;
+	if (!added || net_if_config_ipv4_get(iface, &v4) < 0)
+		return OVE_ERR_NET_ADDR_NOT_AVAILABLE;
+	if (single_ipv4(v4, current) || !*current || &(*current)->ipv4 != added ||
+	    !net_ipv4_addr_cmp(&added->address.in_addr, addr))
+		return OVE_ERR_BUSY;
+	return OVE_OK;
+}
+
+static int update_ipv4(struct net_if *iface, struct net_if_ipv4 *v4, const ove_sockaddr_t *ip,
+		       const ove_sockaddr_t *netmask)
+{
+	struct net_if_addr_ipv4 *current;
+	int rc = single_ipv4(v4, &current);
+	if (rc)
+		return rc;
+
+	struct net_in_addr addr;
+	if (ip) {
+		memcpy(&addr, ip->addr, 4);
+		if (net_ipv4_is_ll_addr(&addr))
+			return OVE_ERR_NOT_SUPPORTED;
+	}
+	if (!current) {
+		if (!ip)
+			return OVE_ERR_NET_ADDR_NOT_AVAILABLE;
+		rc = add_ipv4(iface, &addr, &current);
+		if (rc)
+			return rc;
+	} else if (ip && !net_ipv4_addr_cmp(&current->ipv4.address.in_addr, &addr)) {
+		if (atomic_get(&current->ipv4.atomic_ref) != 1 ||
+		    current->ipv4.addr_state != NET_ADDR_PREFERRED)
+			return OVE_ERR_BUSY;
+		/* Removal also cancels ACD under the interface lock. */
+		if (IS_ENABLED(CONFIG_NET_IPV4_ACD))
+			return OVE_ERR_NOT_SUPPORTED;
+
+		struct net_in_addr old = current->ipv4.address.in_addr;
+		struct net_in_addr mask = current->netmask;
+		if (!net_if_ipv4_addr_rm(iface, &old)) {
+			/* A racing reference can leave the entry without its
+			 * interface reference. Reclaim it before permitting retry. */
+			if (!current->ipv4.is_added && add_ipv4(iface, &old, &current))
+				return OVE_ERR_NET_ADDR_NOT_AVAILABLE;
+			return OVE_ERR_BUSY;
+		}
+		/* A synchronous removal callback may have installed an address. */
+		if (single_ipv4(v4, &current) || current)
+			return OVE_ERR_BUSY;
+		rc = add_ipv4(iface, &addr, &current);
+		if (rc) {
+			if (!single_ipv4(v4, &current) && !current &&
+			    !add_ipv4(iface, &old, &current))
+				current->netmask = mask;
+			return rc;
+		}
+		current->netmask = mask;
+	}
+	if (netmask)
+		memcpy(&current->netmask, netmask->addr, 4);
+	return OVE_OK;
+}
+
+static int configure_ipv4(struct net_if *iface, const ove_sockaddr_t *ip,
+			  const ove_sockaddr_t *netmask, const ove_sockaddr_t *gateway)
+{
+	struct net_if_ipv4 *v4;
+	net_if_lock(iface);
+	int rc = net_if_config_ipv4_get(iface, &v4) < 0 ? OVE_ERR_NOT_SUPPORTED : OVE_OK;
+	if (!rc && (ip || netmask))
+		rc = update_ipv4(iface, v4, ip, netmask);
+	if (!rc && gateway) {
+		struct net_in_addr gw;
+		memcpy(&gw, gateway->addr, 4);
+		net_if_ipv4_set_gw(iface, &gw);
+	}
+	net_if_unlock(iface);
+	return rc;
+}
+
 static int configure_interface(const ove_netif_config_t *cfg)
 {
 	struct net_if *iface = net_if_get_default();
@@ -195,15 +304,9 @@ static int configure_interface(const ove_netif_config_t *cfg)
 		return OVE_ERR_NOT_SUPPORTED;
 
 	if (!cfg->use_dhcp) {
-		struct in_addr addr, mask, gw;
-
-		memcpy(&addr.s_addr, cfg->static_ip.addr, 4);
-		memcpy(&mask.s_addr, cfg->netmask.addr, 4);
-		memcpy(&gw.s_addr, cfg->gateway.addr, 4);
-
-		net_if_ipv4_set_netmask_by_addr(iface, &addr, &mask);
-		net_if_ipv4_addr_add(iface, &addr, NET_ADDR_MANUAL, 0);
-		net_if_ipv4_set_gw(iface, &gw);
+		int rc = configure_ipv4(iface, &cfg->static_ip, &cfg->netmask, &cfg->gateway);
+		if (rc)
+			return rc;
 	}
 
 	if (cfg->dns.addr[0] | cfg->dns.addr[1] | cfg->dns.addr[2] | cfg->dns.addr[3])
@@ -278,47 +381,21 @@ int ove_netif_get_default_addr(ove_sockaddr_t *ip, ove_sockaddr_t *gateway, ove_
 	return OVE_OK;
 }
 
-/* P2 interface config, backed by the real Zephyr net_if (SIOCSIFADDR/NETMASK, route add gw).
- * `ifconfig eth0 <ip>` replaces the interface's IPv4 address; a netmask/gateway are applied when
- * supplied. Mirrors the address plumbing in ove_netif_up(). */
 int ove_netif_set_addr(ove_netif_t netif, const ove_sockaddr_t *ip, const ove_sockaddr_t *netmask,
 		       const ove_sockaddr_t *gateway)
 {
 	if (!netif)
 		return OVE_ERR_INVALID_PARAM;
+	if (!ip && !netmask && !gateway)
+		return OVE_OK;
+	if (!dns_enter(K_NO_WAIT))
+		return OVE_ERR_BUSY;
 	struct net_if *iface = net_if_get_default();
-	if (!iface)
-		return OVE_ERR_NOT_SUPPORTED;
-
-	if (ip) {
-		struct in_addr addr;
-		memcpy(&addr.s_addr, ip->addr, 4);
-		/* Best-effort address replacement: drop the current global address, then add the
-		 * new one (net_if_ipv4_addr_add allows aliases, so a leftover old address would
-		 * make net_if_ipv4_get_global_addr() ambiguous). NOTE: net_if_ipv4_addr_rm() is
-		 * not 100% reliable here, so an immediate `ifconfig <ip>` readback occasionally
-		 * still shows the previous address — a Zephyr address-table quirk; the change does
-		 * take effect. The read paths (ifconfig/route display) are fully reliable. */
-		struct net_in_addr *cur = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
-		if (cur) {
-			struct in_addr old;
-			memcpy(&old.s_addr, cur, 4);
-			(void)net_if_ipv4_addr_rm(iface, &old);
-		}
-		(void)net_if_ipv4_addr_add(iface, &addr, NET_ADDR_MANUAL, 0);
-		if (netmask) {
-			struct in_addr mask;
-			memcpy(&mask.s_addr, netmask->addr, 4);
-			(void)net_if_ipv4_set_netmask_by_addr(iface, &addr, &mask);
-		}
-	}
-	if (gateway) {
-		struct in_addr gw;
-		memcpy(&gw.s_addr, gateway->addr, 4);
-		net_if_ipv4_set_gw(iface, &gw);
-	}
-	return OVE_OK;
+	int rc = iface ? configure_ipv4(iface, ip, netmask, gateway) : OVE_ERR_NOT_SUPPORTED;
+	dns_leave();
+	return rc;
 }
+
 int ove_netif_set_up(ove_netif_t netif, int up)
 {
 	if (!netif)

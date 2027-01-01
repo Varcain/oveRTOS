@@ -229,9 +229,9 @@ template <class Handle, class Storage, class Start>
  *
  * On FreeRTOS, competing or repeated up() calls return Error::Busy until
  * down() or destruction releases ownership. Destruction preserves connectivity.
- * On Zephyr, up returns Error::Busy during another setup or an oveRTOS
- * DNS lookup. Error::NetDnsFail can leave IP changes in place and the
- * previous DNS server unavailable.
+ * On Zephyr, up returns Error::Busy during another setup, an address
+ * change or an oveRTOS DNS lookup. Error::NetDnsFail can leave IP changes
+ * in place and the previous DNS server unavailable.
  *
  * @note Non-copyable. Move-only when heap allocation is enabled.
  */
@@ -310,6 +310,14 @@ class NetIf
 	 * If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
 	 * the TCP/IP task, up releases the claim and returns Error::NoMemory.
 	 * Retry up when resources are available.
+	 * Zephyr static IPv4 setup needs an unambiguous non-link-local address.
+	 * Before replacing it, stop all users of the old address, including
+	 * incoming and outgoing connection attempts, and close sockets bound
+	 * to it. Replacement returns `Error::Busy` for a tentative address or
+	 * extra native address references. This check can miss users.
+	 * With address conflict detection enabled, otherwise eligible
+	 * replacements return `Error::NotSupported`.
+	 * Native replacement failure can leave the interface without an address.
 	 * @param[in] cfg Interface configuration (DHCP or static).
 	 * @return Empty `Result<void>` on success; `unexpected` with the
 	 *         appropriate @ref Error on failure.

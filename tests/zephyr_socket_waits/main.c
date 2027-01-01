@@ -2,6 +2,7 @@
 
 #include <ove/ove.h>
 #include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
 #include <zephyr/net/dns_resolve.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/sys/fdtable.h>
@@ -70,6 +71,8 @@ struct net_if *test_get_default(void)
 		reenter = false;
 		int64_t start = k_uptime_get();
 		check("recursive setup", ove_netif_up(other, &second), OVE_ERR_BUSY, start, 0, 0);
+		check("recursive set", ove_netif_set_addr(other, NULL, NULL, &second.dns),
+		      OVE_ERR_BUSY, start, 0, 0);
 	}
 	return net_if_get_default();
 }
@@ -143,6 +146,111 @@ static void test_setup(void)
 	ove_netif_deinit(iface);
 }
 
+static void check_ipv4(const char *test, ove_netif_t iface, const ove_netif_config_t *cfg)
+{
+	ove_sockaddr_t ip, gw, mask;
+	OK(ove_netif_get_addr(iface, &ip, NULL, NULL));
+	OK(ove_netif_get_addr(iface, NULL, &gw, NULL));
+	OK(ove_netif_get_addr(iface, NULL, NULL, &mask));
+	bool matches = ip.family == OVE_AF_INET && gw.family == OVE_AF_INET &&
+		       mask.family == OVE_AF_INET && !memcmp(ip.addr, cfg->static_ip.addr, 4) &&
+		       !memcmp(gw.addr, cfg->gateway.addr, 4) &&
+		       !memcmp(mask.addr, cfg->netmask.addr, 4);
+
+	struct net_if *native = net_if_get_default();
+	net_if_lock(native);
+	struct net_if_ipv4 *v4 = native->config.ip.ipv4;
+	int count = 0;
+	ARRAY_FOR_EACH(v4->unicast, i)
+	{
+		struct net_if_addr_ipv4 *slot = &v4->unicast[i];
+		if (!slot->ipv4.is_used)
+			continue;
+		count++;
+		matches = matches && slot->ipv4.is_added &&
+			  !memcmp(&slot->ipv4.address.in_addr, ip.addr, 4) &&
+			  !memcmp(&slot->netmask, mask.addr, 4);
+	}
+	matches = matches && !memcmp(&v4->gw, gw.addr, 4);
+	net_if_unlock(native);
+	check(test, matches ? count : -1, 1, k_uptime_get(), 0, 0);
+}
+
+static void test_ipv4(void)
+{
+	ove_netif_storage_t storage;
+	ove_netif_t iface;
+	OK(ove_netif_init(&iface, &storage));
+	struct net_if *native = net_if_get_default();
+	struct net_in_addr loopback = NET_INADDR_LOOPBACK_INIT;
+	struct net_if_addr *lo = net_if_ipv4_addr_lookup(&loopback, NULL);
+	OK(!lo);
+	/* TCP may still hold the loopback address in TIME_WAIT. */
+	if (atomic_get(&lo->atomic_ref) > 1)
+		k_msleep(CONFIG_NET_TCP_TIME_WAIT_DELAY + 100);
+	OK(!net_if_ipv4_addr_rm(native, &loopback));
+
+	ove_netif_config_t cfg = {.static_ip.addr = {192, 0, 2, 2},
+				  .gateway.addr = {192, 0, 2, 1},
+				  .netmask.addr = {255, 255, 255, 248}};
+	check("mask without address", ove_netif_set_addr(iface, NULL, &cfg.netmask, NULL),
+	      OVE_ERR_NET_ADDR_NOT_AVAILABLE, k_uptime_get(), 0, 0);
+	OK(ove_netif_up(iface, &cfg));
+	check_ipv4("setup /29", iface, &cfg);
+	cfg.netmask.addr[3] = 252;
+	OK(ove_netif_set_addr(iface, NULL, &cfg.netmask, NULL));
+	check_ipv4("mask /30", iface, &cfg);
+	cfg.netmask.addr[3] = 248;
+	OK(ove_netif_set_addr(iface, NULL, &cfg.netmask, NULL));
+	check_ipv4("restore /29", iface, &cfg);
+	cfg.static_ip.addr[3] = 3;
+	OK(ove_netif_set_addr(iface, &cfg.static_ip, NULL, NULL));
+	check_ipv4("IP only", iface, &cfg);
+	OK(ove_netif_set_addr(iface, &cfg.static_ip, NULL, NULL));
+	check_ipv4("same IP", iface, &cfg);
+	cfg.gateway.addr[3] = 6;
+	OK(ove_netif_set_addr(iface, NULL, NULL, &cfg.gateway));
+	check_ipv4("gateway only", iface, &cfg);
+	OK(ove_netif_set_addr(iface, NULL, NULL, NULL));
+	check_ipv4("all omitted", iface, &cfg);
+
+	struct net_in_addr alias = {{{192, 0, 2, 5}}};
+	OK(!net_if_ipv4_addr_add(native, &alias, NET_ADDR_MANUAL, 0));
+	ove_sockaddr_t mask = {.addr = {255, 255, 255, 252}};
+	check("ambiguous mask", ove_netif_set_addr(iface, NULL, &mask, NULL), OVE_ERR_BUSY,
+	      k_uptime_get(), 0, 0);
+	OK(!net_if_ipv4_addr_rm(native, &alias));
+	check_ipv4("alias preserved primary", iface, &cfg);
+
+	struct net_in_addr old;
+	memcpy(&old, cfg.static_ip.addr, 4);
+	cfg.static_ip.addr[3] = 2;
+	OK(ove_netif_up(iface, &cfg));
+	check_ipv4("repeated setup", iface, &cfg);
+	if (net_if_ipv4_addr_lookup(&old, NULL))
+		OK(!net_if_ipv4_addr_rm(native, &old));
+
+	memcpy(&old, cfg.static_ip.addr, 4);
+	struct net_if_addr *held = net_if_addr_ref(native, NET_AF_INET, &old);
+	OK(!held);
+	ove_sockaddr_t next = {.addr = {192, 0, 2, 4}};
+	for (int i = 0; i < 2; i++) {
+		int rc = ove_netif_set_addr(iface, &next, NULL, &first.dns);
+		check("held IP", rc, OVE_ERR_BUSY, k_uptime_get(), 0, 0);
+		check_ipv4("held unchanged", iface, &cfg);
+		if (!held->is_added || atomic_get(&held->atomic_ref) != 2) {
+			check("lost reference", 0, 1, k_uptime_get(), 0, 0);
+			ove_netif_deinit(iface);
+			return;
+		}
+	}
+	OK(net_if_addr_unref(native, NET_AF_INET, &old, NULL) != 1);
+	cfg.static_ip = next;
+	OK(ove_netif_set_addr(iface, &cfg.static_ip, NULL, NULL));
+	check_ipv4("released retry", iface, &cfg);
+	ove_netif_deinit(iface);
+}
+
 int main(void)
 {
 	char buf[16];
@@ -207,6 +315,7 @@ int main(void)
 	ove_socket_close(client);
 	ove_socket_close(server);
 	test_setup();
+	test_ipv4();
 	printk("total %d failures\n", failures);
 	exit(failures != 0);
 }

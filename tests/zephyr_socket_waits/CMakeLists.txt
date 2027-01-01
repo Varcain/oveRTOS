@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build for native_sim/native/64 and run zephyr/zephyr.exe -stop_at=2.
+# Build for native_sim/native/64 and run zephyr/zephyr.exe -stop_at=4.
 # Require "total 0 failures" since the simulator can also stop on a hung wait.
 cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})

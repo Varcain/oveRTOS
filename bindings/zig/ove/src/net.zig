@@ -107,9 +107,9 @@ pub const NetIfConfig = struct {
 /// Serialize calls on each handle. On FreeRTOS, competing or repeated `up`
 /// calls return `error.Busy` until `down` or `deinit` releases ownership.
 /// `deinit` preserves connectivity.
-/// On Zephyr, `up` returns `error.Busy` during another setup or an oveRTOS
-/// DNS lookup. `error.NetDnsFail` can leave IP changes in place and the
-/// previous DNS server unavailable.
+/// On Zephyr, `up` returns `error.Busy` during another setup, an address
+/// change or an oveRTOS DNS lookup. `error.NetDnsFail` can leave IP changes
+/// in place and the previous DNS server unavailable.
 ///
 /// Heap mode (value-returning):
 ///
@@ -150,6 +150,14 @@ const HeapNetIf = struct {
     /// If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
     /// the TCP/IP task, `up` releases the claim and returns `error.OutOfMemory`.
     /// Retry `up` when resources are available.
+    /// Zephyr static IPv4 setup needs an unambiguous non-link-local address.
+    /// Before replacing it, stop all users of the old address, including
+    /// incoming and outgoing connection attempts, and close sockets bound
+    /// to it. Replacement returns `error.Busy` for a tentative address or
+    /// extra native address references. This check can miss users.
+    /// With address conflict detection enabled, otherwise eligible
+    /// replacements return `error.NotSupported`.
+    /// Native replacement failure can leave the interface without an address.
     pub fn up(self: *NetIf, cfg: NetIfConfig) Error!void {
         try err.fromCode(c.ove_netif_up(self.handle, &cfg.inner));
     }
@@ -193,6 +201,14 @@ const ZeroHeapNetIf = struct {
     /// If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
     /// the TCP/IP task, `up` releases the claim and returns `error.OutOfMemory`.
     /// Retry `up` when resources are available.
+    /// Zephyr static IPv4 setup needs an unambiguous non-link-local address.
+    /// Before replacing it, stop all users of the old address, including
+    /// incoming and outgoing connection attempts, and close sockets bound
+    /// to it. Replacement returns `error.Busy` for a tentative address or
+    /// extra native address references. This check can miss users.
+    /// With address conflict detection enabled, otherwise eligible
+    /// replacements return `error.NotSupported`.
+    /// Native replacement failure can leave the interface without an address.
     pub fn up(self: *NetIf, cfg: NetIfConfig) Error!void {
         self.tracker.assertSame(self, "ove.NetIf");
         try err.fromCode(c.ove_netif_up(self.handle, &cfg.inner));

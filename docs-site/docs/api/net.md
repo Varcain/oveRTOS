@@ -191,6 +191,7 @@ For DHCP, set `cfg.use_dhcp = 1` and leave the address fields zeroed.
 | `ove_netif_up` | Bring interface up with config |
 | `ove_netif_down` | Tear down interface |
 | `ove_netif_get_addr` | Query current IP, gateway, netmask |
+| `ove_netif_set_addr` | Change IP, netmask or gateway independently |
 
 Serialize operations on each handle. FreeRTOS registers one interface and
 creates its RX task once. Competing or repeated `ove_netif_up` calls return
@@ -207,12 +208,30 @@ state and retries only task creation on the next call. In either case,
 `ove_netif_up` releases the claim and returns `OVE_ERR_NO_MEMORY`.
 Any initialized handle can retry when resources are available.
 
-On Zephyr, a configured `ove_netif_up` returns `OVE_ERR_BUSY` before making
-changes if another setup or `ove_dns_resolve` is in progress. Any handle
-can retry when the operation finishes. DNS lookups wait for setup and other
-lookups. Reentry on the same thread returns `OVE_ERR_BUSY`. A nonzero DNS
+On Zephyr, configured `ove_netif_up` and address changes return `OVE_ERR_BUSY`
+if another setup, address change or `ove_dns_resolve` is in progress. Any
+handle can retry when the operation finishes. DNS lookups wait for these
+operations. Reentry on the same thread returns `OVE_ERR_BUSY`. A nonzero DNS
 address replaces the default servers. If setup returns `OVE_ERR_NET_DNS_FAIL`,
 IP changes may already be in effect and the previous servers may be gone.
+
+Zephyr static setup and `ove_netif_set_addr` support one non-link-local IPv4
+address. A null field leaves that value unchanged. An IP-only change keeps
+the existing mask. A mask without a current or supplied IP returns
+`OVE_ERR_NET_ADDR_NOT_AVAILABLE`. Ambiguous addresses return `OVE_ERR_BUSY`.
+Gateway-only changes are independent.
+
+Before replacing a Zephyr IP, stop all users of the old address. Prevent
+incoming and outgoing connection attempts and close sockets bound to the
+old address. Replacement returns `OVE_ERR_BUSY` for a tentative address
+or extra native address references. This check can miss users, including
+bound UDP sockets and listening TCP sockets.
+
+With IPv4 address conflict detection enabled, a new address may remain
+tentative until detection finishes. Otherwise eligible replacements return
+`OVE_ERR_NOT_SUPPORTED` when conflict detection is enabled. If native
+replacement fails, restoration of the previous IP and mask is best effort.
+Check the address before retrying.
 
 ## Sockets (TCP and UDP)
 

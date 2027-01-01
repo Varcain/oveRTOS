@@ -111,9 +111,17 @@ void ove_netif_deinit(ove_netif_t netif);
  * If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create
  * the TCP/IP task, up releases the claim and returns OVE_ERR_NO_MEMORY.
  * Retry up when resources are available.
- * On Zephyr, configured up calls return OVE_ERR_BUSY during another setup
- * or ove_dns_resolve(). OVE_ERR_NET_DNS_FAIL can leave IP changes in place
- * and the previous DNS server unavailable.
+ * On Zephyr, configured up returns OVE_ERR_BUSY during setup, address
+ * changes or DNS lookup. Static IPv4 setup requires an unambiguous
+ * non-link-local address. Before replacing it, stop all users of the old
+ * address, including incoming and outgoing connection attempts, and close
+ * sockets bound to it. Replacement returns OVE_ERR_BUSY for a tentative
+ * address or extra native address references. This check can miss users.
+ * With address conflict detection enabled, otherwise eligible replacements
+ * return OVE_ERR_NOT_SUPPORTED.
+ * Native replacement failure can leave the interface without an address.
+ * OVE_ERR_NET_DNS_FAIL can leave IP changes in place and the previous DNS
+ * server unavailable.
  *
  * @param[in] netif Handle returned by ove_netif_init().
  * @param[in] cfg   Interface configuration (DHCP or static).
@@ -151,6 +159,10 @@ OVE_NODISCARD int ove_netif_get_addr(ove_netif_t netif, ove_sockaddr_t *ip, ove_
 
 /**
  * @brief Reconfigure the interface's address(es). A NULL field is left unchanged.
+ * On Zephyr, follow the static IPv4 and concurrency rules of ove_netif_up().
+ * Stop all users of the old address before replacing it.
+ * A mask without a current or supplied IP returns OVE_ERR_NET_ADDR_NOT_AVAILABLE.
+ * An IP-only change preserves the current mask.
  * @return OVE_OK on success, negative error code on failure.
  */
 OVE_NODISCARD int ove_netif_set_addr(ove_netif_t netif, const ove_sockaddr_t *ip,

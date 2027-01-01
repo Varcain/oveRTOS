@@ -3443,7 +3443,7 @@ unsafe extern "C" {
     pub fn ove_netif_deinit(netif: ove_netif_t);
 }
 unsafe extern "C" {
-    #[doc = " @brief Bring the network interface up.\n Serialize calls on each handle. On FreeRTOS, competing or repeated up\n calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.\n If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create\n the TCP/IP task, up releases the claim and returns OVE_ERR_NO_MEMORY.\n Retry up when resources are available.\n On Zephyr, configured up calls return OVE_ERR_BUSY during another setup\n or ove_dns_resolve(). OVE_ERR_NET_DNS_FAIL can leave IP changes in place\n and the previous DNS server unavailable.\n\n @param[in] netif Handle returned by ove_netif_init().\n @param[in] cfg   Interface configuration (DHCP or static).\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Bring the network interface up.\n Serialize calls on each handle. On FreeRTOS, competing or repeated up\n calls return OVE_ERR_BUSY until the owner calls down, deinit or destroy.\n If FreeRTOS cannot reserve two lwIP mutexes and a mailbox or create\n the TCP/IP task, up releases the claim and returns OVE_ERR_NO_MEMORY.\n Retry up when resources are available.\n On Zephyr, configured up returns OVE_ERR_BUSY during setup, address\n changes or DNS lookup. Static IPv4 setup requires an unambiguous\n non-link-local address. Before replacing it, stop all users of the old\n address, including incoming and outgoing connection attempts, and close\n sockets bound to it. Replacement returns OVE_ERR_BUSY for a tentative\n address or extra native address references. This check can miss users.\n With address conflict detection enabled, otherwise eligible replacements\n return OVE_ERR_NOT_SUPPORTED.\n Native replacement failure can leave the interface without an address.\n OVE_ERR_NET_DNS_FAIL can leave IP changes in place and the previous DNS\n server unavailable.\n\n @param[in] netif Handle returned by ove_netif_init().\n @param[in] cfg   Interface configuration (DHCP or static).\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_netif_up(netif: ove_netif_t, cfg: *const ove_netif_config_t) -> core::ffi::c_int;
 }
 unsafe extern "C" {
@@ -3460,7 +3460,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Reconfigure the interface's address(es). A NULL field is left unchanged.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Reconfigure the interface's address(es). A NULL field is left unchanged.\n On Zephyr, follow the static IPv4 and concurrency rules of ove_netif_up().\n Stop all users of the old address before replacing it.\n A mask without a current or supplied IP returns OVE_ERR_NET_ADDR_NOT_AVAILABLE.\n An IP-only change preserves the current mask.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_netif_set_addr(
         netif: ove_netif_t,
         ip: *const ove_sockaddr_t,
