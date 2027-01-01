@@ -7,7 +7,7 @@
  */
 
 /*
- * TCP loopback integration test.
+ * TCP and UDP loopback integration tests.
  *
  * Stands up an in-process echo server (pthread + raw POSIX sockets) on
  * 127.0.0.1:<ephemeral>, then drives the oveRTOS ove_socket API as a
@@ -229,8 +229,115 @@ static void test_tcp_loopback_echo(void **state)
 	assert_int_equal(received, plen);
 	assert_memory_equal(rxbuf, payload, plen);
 
+	assert_int_equal(ove_socket_shutdown(ctx->sock, OVE_SHUT_WR), OVE_OK);
+	assert_int_equal(ove_socket_recv(ctx->sock, rxbuf, sizeof(rxbuf), &received, OVE_SEC(2)),
+			 OVE_ERR_NET_CLOSED);
+	assert_int_equal(ove_socket_recvfrom(ctx->sock, rxbuf, sizeof(rxbuf), &received, &dst,
+					     OVE_SEC(2)),
+			 OVE_ERR_NET_CLOSED);
+
 	/* Socket + server reclaimed by loopback_teardown (runs on success and
 	 * on assert-failure alike). */
+}
+
+struct udp_endpoint {
+	ove_socket_storage_t storage;
+	ove_socket_t sock;
+	ove_sockaddr_t addr;
+};
+
+static struct udp_endpoint udp_pair[2];
+
+static int udp_teardown(void **state)
+{
+	(void)state;
+	for (int i = 0; i < 2; ++i) {
+		if (udp_pair[i].sock)
+			ove_socket_close(udp_pair[i].sock);
+		udp_pair[i].sock = NULL;
+	}
+	return 0;
+}
+
+static void test_udp_empty_datagrams(void **state)
+{
+	(void)state;
+	for (int i = 0; i < 2; ++i) {
+		struct udp_endpoint *ep = &udp_pair[i];
+		int rc = ove_socket_open(&ep->sock, &ep->storage, OVE_AF_INET, OVE_SOCK_DGRAM);
+		if (rc == OVE_ERR_NOT_SUPPORTED) {
+			print_message("[  SKIP  ] UDP loopback socket denied\n");
+			skip();
+		}
+		assert_int_equal(rc, OVE_OK);
+		ove_sockaddr_ipv4(&ep->addr, 127, 0, 0, 1, 0);
+		assert_int_equal(ove_socket_bind(ep->sock, &ep->addr), OVE_OK);
+		assert_int_equal(ove_socket_getsockname(ep->sock, &ep->addr), OVE_OK);
+	}
+
+	struct udp_endpoint *tx = &udp_pair[0], *rx = &udp_pair[1];
+	ove_sockaddr_t src = {0};
+	size_t n = SIZE_MAX;
+	char byte = 'x';
+	const uint64_t wait = OVE_SEC(2);
+	assert_int_equal(ove_socket_sendto(tx->sock, "", 0, NULL, &rx->addr), OVE_OK);
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 1, &n, &src, wait), OVE_OK);
+	assert_int_equal(n, 0);
+	assert_int_equal(byte, 'x');
+	assert_int_equal(src.family, tx->addr.family);
+	assert_int_equal(src.port, tx->addr.port);
+	assert_memory_equal(src.addr, tx->addr.addr, 4);
+
+	assert_int_equal(ove_socket_sendto(tx->sock, "", 0, NULL, &rx->addr), OVE_OK);
+	assert_int_equal(ove_socket_sendto(tx->sock, "y", 1, NULL, &rx->addr), OVE_OK);
+	n = SIZE_MAX;
+	src.port = 0;
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 0, &n, &src, wait),
+			 OVE_ERR_INVALID_PARAM);
+	assert_int_equal(n, SIZE_MAX);
+	assert_int_equal(src.port, 0);
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 1, NULL, NULL, wait), OVE_OK);
+	assert_int_equal(byte, 'x');
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 1, &n, NULL, wait), OVE_OK);
+	assert_int_equal(n, 1);
+	assert_int_equal(byte, 'y');
+
+	assert_int_equal(ove_socket_connect(rx->sock, &tx->addr, wait), OVE_OK);
+	assert_int_equal(ove_socket_sendto(tx->sock, "", 0, NULL, &rx->addr), OVE_OK);
+	assert_int_equal(ove_socket_recv(rx->sock, &byte, 0, &n, wait), OVE_ERR_INVALID_PARAM);
+	assert_int_equal(n, 1);
+	assert_int_equal(ove_socket_recv(rx->sock, &byte, 1, &n, wait), OVE_OK);
+	assert_int_equal(n, 0);
+	assert_int_equal(byte, 'y');
+	assert_int_equal(ove_socket_recv(rx->sock, &byte, 1, &n, 0), OVE_ERR_TIMEOUT);
+
+#ifdef __linux__
+	/* Linux delivers queued datagrams before reporting read shutdown. */
+	assert_int_equal(ove_socket_sendto(tx->sock, "", 0, NULL, &rx->addr), OVE_OK);
+	assert_int_equal(ove_socket_shutdown(rx->sock, OVE_SHUT_RD), OVE_OK);
+	n = SIZE_MAX;
+	memset(&src, 0, sizeof(src));
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 1, &n, &src, wait), OVE_OK);
+	assert_int_equal(n, 0);
+	assert_int_equal(src.family, tx->addr.family);
+	assert_int_equal(src.port, tx->addr.port);
+	assert_memory_equal(src.addr, tx->addr.addr, 4);
+
+	n = SIZE_MAX;
+	ove_sockaddr_t sentinel;
+	memset(&sentinel, 0xa5, sizeof(sentinel));
+	memcpy(&src, &sentinel, sizeof(src));
+	assert_int_equal(ove_socket_recv(rx->sock, &byte, 1, &n, wait), OVE_ERR_NET_CLOSED);
+	assert_int_equal(n, SIZE_MAX);
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 1, &n, NULL, wait),
+			 OVE_ERR_NET_CLOSED);
+	assert_int_equal(n, SIZE_MAX);
+	assert_int_equal(ove_socket_recvfrom(rx->sock, &byte, 1, &n, &src, wait),
+			 OVE_ERR_NET_CLOSED);
+	assert_int_equal(n, SIZE_MAX);
+	assert_memory_equal(&src, &sentinel, sizeof(src));
+	assert_int_equal(byte, 'y');
+#endif
 }
 
 static void test_bind_address_not_available(void **state)
@@ -281,6 +388,7 @@ int test_net_loopback_run(void)
 		cmocka_unit_test(test_ipv4_constructor),
 		cmocka_unit_test_setup_teardown(test_tcp_loopback_echo, loopback_setup,
 						loopback_teardown),
+		cmocka_unit_test_teardown(test_udp_empty_datagrams, udp_teardown),
 		cmocka_unit_test(test_bind_address_not_available),
 	};
 	return cmocka_run_group_tests(tests, NULL, NULL);

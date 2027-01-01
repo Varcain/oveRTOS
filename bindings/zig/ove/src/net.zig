@@ -356,6 +356,8 @@ const HeapUdpSocket = struct {
         return sent;
     }
 
+    /// An empty datagram returns zero bytes and the sender's address.
+    /// An empty buffer returns error.InvalidParam without consuming a datagram.
     pub fn recvFrom(self: *UdpSocket, buf: []u8, timeout_ns: u64) Error!struct { len: usize, src: Address } {
         var received: usize = 0;
         var src: c.ove_sockaddr_t = std.mem.zeroes(c.ove_sockaddr_t);
@@ -397,6 +399,8 @@ const ZeroHeapUdpSocket = struct {
         return sent;
     }
 
+    /// An empty datagram returns zero bytes and the sender's address.
+    /// An empty buffer returns error.InvalidParam without consuming a datagram.
     pub fn recvFrom(self: *UdpSocket, buf: []u8, timeout_ns: u64) Error!struct { len: usize, src: Address } {
         self.tracker.assertSame(self, "ove.UdpSocket");
         var received: usize = 0;

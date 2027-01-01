@@ -762,26 +762,62 @@ int ove_socket_send(ove_socket_t sock, const void *data, size_t len, size_t *sen
 	return OVE_OK;
 }
 
-int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
+static int socket_type(ove_socket_t sock)
+{
+	int type;
+	socklen_t len = sizeof(type);
+	if (lwip_getsockopt(sock->fd, SOL_SOCKET, SO_TYPE, &type, &len) < 0)
+		return lwip_errno_to_ove(errno);
+	return type;
+}
+
+static int socket_receive(ove_socket_t sock, void *buf, size_t len, size_t *received,
+			  ove_sockaddr_t *src, uint64_t timeout_ns, int flags)
 {
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
+
+	if (len == 0) {
+		int type = socket_type(sock);
+		if (type < 0)
+			return type;
+		if (type == SOCK_DGRAM)
+			return OVE_ERR_INVALID_PARAM;
+	}
 
 	int rc = set_receive_timeout(sock->fd, timeout_ns);
 	if (rc != OVE_OK)
 		return rc;
 
-	ssize_t n = lwip_recv(sock->fd, buf, len, timeout_ns == 0 ? MSG_DONTWAIT : 0);
+	struct sockaddr_in sin = {0};
+	socklen_t slen = sizeof(sin);
+	ssize_t n = src ? lwip_recvfrom(sock->fd, buf, len, flags, (struct sockaddr *)&sin, &slen)
+			: lwip_recv(sock->fd, buf, len, flags);
 	if (n < 0) {
 		if (errno == EAGAIN || errno == EWOULDBLOCK)
 			return OVE_ERR_TIMEOUT;
 		return lwip_errno_to_ove(errno);
 	}
-	if (n == 0)
-		return OVE_ERR_NET_CLOSED;
+	if (n == 0) {
+		int type = socket_type(sock);
+		if (type < 0)
+			return type;
+		if (type != SOCK_DGRAM)
+			return OVE_ERR_NET_CLOSED;
+		if (src && (sin.sin_family != AF_INET || slen < sizeof(sin)))
+			return OVE_ERR_IO;
+	}
 	if (received)
 		*received = (size_t)n;
+	if (src)
+		lwip_to_sockaddr(&sin, src);
 	return OVE_OK;
+}
+
+int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
+{
+	int flags = timeout_ns == 0 ? MSG_DONTWAIT : 0;
+	return socket_receive(sock, buf, len, received, NULL, timeout_ns, flags);
 }
 
 int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *sent,
@@ -935,28 +971,7 @@ int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, o
 int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *received,
 			ove_sockaddr_t *src, uint64_t timeout_ns)
 {
-	if (!sock || !buf)
-		return OVE_ERR_INVALID_PARAM;
-
-	int rc = set_receive_timeout(sock->fd, timeout_ns);
-	if (rc != OVE_OK)
-		return rc;
-
-	struct sockaddr_in sin;
-	socklen_t slen = sizeof(sin);
-	ssize_t n = lwip_recvfrom(sock->fd, buf, len, 0, (struct sockaddr *)&sin, &slen);
-	if (n < 0) {
-		if (errno == EAGAIN || errno == EWOULDBLOCK)
-			return OVE_ERR_TIMEOUT;
-		return lwip_errno_to_ove(errno);
-	}
-	if (n == 0)
-		return OVE_ERR_NET_CLOSED;
-	if (received)
-		*received = (size_t)n;
-	if (src)
-		lwip_to_sockaddr(&sin, src);
-	return OVE_OK;
+	return socket_receive(sock, buf, len, received, src, timeout_ns, 0);
 }
 
 /* ---------- Non-blocking readiness (drives the Linux-personality park/retry) ---------- */

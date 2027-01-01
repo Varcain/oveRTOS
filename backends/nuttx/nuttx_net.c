@@ -584,6 +584,8 @@ int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, 
 		return OVE_ERR_INVALID_PARAM;
 	if (!psock_ok(PSOCK(sock)))
 		return OVE_ERR_NET_CLOSED;
+	if (len == 0 && PSOCK(sock)->s_type == SOCK_DGRAM)
+		return OVE_ERR_INVALID_PARAM;
 	int flags = 0;
 	if (!sock_nonblocking(sock) && timeout_ns != OVE_WAIT_FOREVER) {
 		if (!wait_ready(sock, OVE_SOCK_POLLIN, timeout_ns))
@@ -597,7 +599,7 @@ int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, 
 	net_op_end(_held);
 	if (n < 0)
 		return psockerr((int)n);
-	if (n == 0)
+	if (n == 0 && PSOCK(sock)->s_type != SOCK_DGRAM)
 		return OVE_ERR_NET_CLOSED;
 	if (received)
 		*received = (size_t)n;
@@ -728,10 +730,12 @@ int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *receiv
 {
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
-	struct sockaddr_in sin;
+	struct sockaddr_in sin = {0};
 	socklen_t slen = sizeof(sin);
 	if (!psock_ok(PSOCK(sock)))
 		return OVE_ERR_NET_CLOSED;
+	if (len == 0 && PSOCK(sock)->s_type == SOCK_DGRAM)
+		return OVE_ERR_INVALID_PARAM;
 	int flags = 0;
 	if (!sock_nonblocking(sock) && timeout_ns != OVE_WAIT_FOREVER) {
 		if (!wait_ready(sock, OVE_SOCK_POLLIN, timeout_ns))
@@ -745,8 +749,10 @@ int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *receiv
 	net_op_end(_held);
 	if (n < 0)
 		return psockerr((int)n);
-	if (n == 0)
+	if (n == 0 && PSOCK(sock)->s_type != SOCK_DGRAM)
 		return OVE_ERR_NET_CLOSED;
+	if (n == 0 && src && (sin.sin_family != AF_INET || slen < sizeof(sin)))
+		return OVE_ERR_IO;
 	if (received)
 		*received = (size_t)n;
 	if (src)

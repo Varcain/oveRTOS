@@ -276,12 +276,16 @@ OVE_NODISCARD int ove_socket_send(ove_socket_t sock, const void *data, size_t le
 /**
  * @brief Receive data from a connected socket.
  *
+ * An empty UDP datagram succeeds with a byte count of zero. For UDP,
+ * a zero-length buffer returns OVE_ERR_INVALID_PARAM without consuming
+ * a datagram.
+ *
  * @param[in]  sock       Socket handle.
  * @param[out] buf        Buffer to receive into.
  * @param[in]  len        Buffer size in bytes.
  * @param[out] received   Number of bytes received (may be NULL).
  * @param[in]  timeout_ns Timeout in nanoseconds.
- * @return OVE_OK on success, OVE_ERR_NET_CLOSED if peer closed.
+ * @return OVE_OK on success, OVE_ERR_NET_CLOSED on stream EOF.
  */
 OVE_NODISCARD int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received,
 				  uint64_t timeout_ns);
@@ -301,6 +305,10 @@ OVE_NODISCARD int ove_socket_sendto(ove_socket_t sock, const void *data, size_t 
 
 /**
  * @brief Receive a datagram and the sender's address.
+ *
+ * An empty datagram succeeds with a byte count of zero and reports the
+ * sender if requested. A zero-length buffer returns OVE_ERR_INVALID_PARAM
+ * without consuming a datagram.
  *
  * @param[in]  sock       Socket handle (UDP).
  * @param[out] buf        Buffer to receive into.

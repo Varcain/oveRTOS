@@ -581,10 +581,12 @@ impl UdpSocket {
 
     /// Receive a datagram and the sender's address.
     ///
-    /// Returns the number of bytes received and the source address.
+    /// Returns the byte count and source address, including a count of zero
+    /// for an empty datagram.
     ///
     /// # Errors
-    /// Returns an error if the receive fails or times out.
+    /// An empty buffer returns [`Error::InvalidParam`] without consuming a
+    /// datagram. Other errors include receive failures and timeouts.
     pub fn recv_from(
         &mut self,
         buf: &mut [u8],

@@ -705,6 +705,9 @@ class UdpSocket
 	/**
 	 * @brief Receives a datagram and the sender's address.
 	 *
+	 * An empty datagram succeeds with a count of zero. A zero-length
+	 * buffer returns `Error::InvalidParam` without consuming a datagram.
+	 *
 	 * @param[out] buf     Buffer to receive into.
 	 * @param[in]  len     Buffer size in bytes.
 	 * @param[out] src     Filled with the sender's address on success

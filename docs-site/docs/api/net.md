@@ -259,6 +259,12 @@ ove_socket_close(sock);
 
 ### UDP Example
 
+An empty UDP datagram succeeds with a byte count of zero. `ove_socket_recvfrom`
+also reports the sender when requested. Both `ove_socket_recvfrom` and
+`ove_socket_recv` on connected UDP sockets reject a zero-capacity buffer with
+`OVE_ERR_INVALID_PARAM` and leave the datagram queued. TCP end of stream
+still returns `OVE_ERR_NET_CLOSED`.
+
 <!-- ove:body -->
 ```c
 ove_socket_t sock;

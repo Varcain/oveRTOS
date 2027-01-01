@@ -437,26 +437,7 @@ int ove_socket_send(ove_socket_t sock, const void *data, size_t len, size_t *sen
 
 int ove_socket_recv(ove_socket_t sock, void *buf, size_t len, size_t *received, uint64_t timeout_ns)
 {
-	if (!sock || !buf)
-		return OVE_ERR_INVALID_PARAM;
-
-	if (!ove_timeout_is_forever(timeout_ns)) {
-		struct pollfd pfd = {.fd = sock->fd, .events = POLLIN};
-		int pr = poll(&pfd, 1, ns_to_poll_ms(timeout_ns));
-		if (pr == 0)
-			return OVE_ERR_TIMEOUT;
-		if (pr < 0)
-			return errno_to_ove(errno);
-	}
-
-	ssize_t n = recv(sock->fd, buf, len, 0);
-	if (n < 0)
-		return errno_to_ove(errno);
-	if (n == 0)
-		return OVE_ERR_NET_CLOSED;
-	if (received)
-		*received = (size_t)n;
-	return OVE_OK;
+	return ove_socket_recvfrom(sock, buf, len, received, NULL, timeout_ns);
 }
 
 int ove_socket_sendto(ove_socket_t sock, const void *data, size_t len, size_t *sent,
@@ -544,11 +525,28 @@ int ove_net_recv_dgram(ove_socket_t sock, void *buf, size_t len, size_t *full, o
 }
 #endif
 
+static int socket_type(ove_socket_t sock)
+{
+	int type;
+	socklen_t len = sizeof(type);
+	if (getsockopt(sock->fd, SOL_SOCKET, SO_TYPE, &type, &len) < 0)
+		return errno_to_ove(errno);
+	return type;
+}
+
 int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *received,
 			ove_sockaddr_t *src, uint64_t timeout_ns)
 {
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
+
+	if (len == 0) {
+		int type = socket_type(sock);
+		if (type < 0)
+			return type;
+		if (type == SOCK_DGRAM)
+			return OVE_ERR_INVALID_PARAM;
+	}
 
 	if (!ove_timeout_is_forever(timeout_ns)) {
 		struct pollfd pfd = {.fd = sock->fd, .events = POLLIN};
@@ -559,13 +557,22 @@ int ove_socket_recvfrom(ove_socket_t sock, void *buf, size_t len, size_t *receiv
 			return errno_to_ove(errno);
 	}
 
-	struct sockaddr_storage ss;
+	struct sockaddr_storage ss = {0};
 	socklen_t slen = sizeof(ss);
+	/* Linux reports zero bytes without a sender after UDP read shutdown. */
 	ssize_t n = recvfrom(sock->fd, buf, len, 0, (struct sockaddr *)&ss, &slen);
 	if (n < 0)
 		return errno_to_ove(errno);
-	if (n == 0)
-		return OVE_ERR_NET_CLOSED;
+	if (n == 0) {
+		int type = socket_type(sock);
+		if (type < 0)
+			return type;
+		if (type != SOCK_DGRAM || slen == 0)
+			return OVE_ERR_NET_CLOSED;
+		if (!(ss.ss_family == AF_INET && slen >= sizeof(struct sockaddr_in)) &&
+		    !(ss.ss_family == AF_INET6 && slen >= sizeof(struct sockaddr_in6)))
+			return OVE_ERR_IO;
+	}
 	if (received)
 		*received = (size_t)n;
 	if (src)

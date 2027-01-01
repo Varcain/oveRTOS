@@ -3549,7 +3549,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Receive data from a connected socket.\n\n @param[in]  sock       Socket handle.\n @param[out] buf        Buffer to receive into.\n @param[in]  len        Buffer size in bytes.\n @param[out] received   Number of bytes received (may be NULL).\n @param[in]  timeout_ns Timeout in nanoseconds.\n @return OVE_OK on success, OVE_ERR_NET_CLOSED if peer closed."]
+    #[doc = " @brief Receive data from a connected socket.\n\n An empty UDP datagram succeeds with a byte count of zero. For UDP,\n a zero-length buffer returns OVE_ERR_INVALID_PARAM without consuming\n a datagram.\n\n @param[in]  sock       Socket handle.\n @param[out] buf        Buffer to receive into.\n @param[in]  len        Buffer size in bytes.\n @param[out] received   Number of bytes received (may be NULL).\n @param[in]  timeout_ns Timeout in nanoseconds.\n @return OVE_OK on success, OVE_ERR_NET_CLOSED on stream EOF."]
     pub fn ove_socket_recv(
         sock: ove_socket_t,
         buf: *mut core::ffi::c_void,
@@ -3569,7 +3569,7 @@ unsafe extern "C" {
     ) -> core::ffi::c_int;
 }
 unsafe extern "C" {
-    #[doc = " @brief Receive a datagram and the sender's address.\n\n @param[in]  sock       Socket handle (UDP).\n @param[out] buf        Buffer to receive into.\n @param[in]  len        Buffer size in bytes.\n @param[out] received   Number of bytes received (may be NULL).\n @param[out] src        Filled with sender's address (may be NULL).\n @param[in]  timeout_ns Timeout in nanoseconds.\n @return OVE_OK on success, negative error code on failure."]
+    #[doc = " @brief Receive a datagram and the sender's address.\n\n An empty datagram succeeds with a byte count of zero and reports the\n sender if requested. A zero-length buffer returns OVE_ERR_INVALID_PARAM\n without consuming a datagram.\n\n @param[in]  sock       Socket handle (UDP).\n @param[out] buf        Buffer to receive into.\n @param[in]  len        Buffer size in bytes.\n @param[out] received   Number of bytes received (may be NULL).\n @param[out] src        Filled with sender's address (may be NULL).\n @param[in]  timeout_ns Timeout in nanoseconds.\n @return OVE_OK on success, negative error code on failure."]
     pub fn ove_socket_recvfrom(
         sock: ove_socket_t,
         buf: *mut core::ffi::c_void,

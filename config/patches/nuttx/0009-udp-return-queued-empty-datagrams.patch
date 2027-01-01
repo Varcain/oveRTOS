@@ -1,0 +1,21 @@
+--- a/net/udp/udp_recvfrom.c
++++ b/net/udp/udp_recvfrom.c
+@@ -725,15 +725,11 @@
+         }
+     }
+
+-  /* It is okay to block if we need to.  If there is space to receive
+-   * anything more, then we will wait to receive the data. Otherwise
+-   * return the number of bytes read from the read-ahead buffer
+-   * (already in 'ret').
+-   *
+-   * NOTE: that udp_readahead() may set state.ir_recvlen == -1.
++  /* Wait only when udp_readahead() found no datagram (-1).  A zero
++   * byte count is a successful receive, including an empty datagram.
+    */
+
+-  else if (state.ir_recvlen <= 0)
++  else if (state.ir_recvlen < 0)
+     {
+       /* Get the device that will handle the packet transfers.  This may be
+        * NULL if the UDP socket is bound to INADDR_ANY.  In that case, no

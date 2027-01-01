@@ -672,17 +672,34 @@ int ove_socket_send(ove_socket_t sock, const void *data, size_t len, size_t *sen
 	return OVE_OK;
 }
 
+static int socket_type(ove_socket_t sock)
+{
+	int type;
+	socklen_t len = sizeof(type);
+	if (zsock_getsockopt(sock->fd, SOL_SOCKET, ZSOCK_SO_TYPE, &type, &len) < 0)
+		return zephyr_errno_to_ove(errno);
+	return type;
+}
+
 static int receive(ove_socket_t sock, void *buf, size_t len, size_t *received, ove_sockaddr_t *src,
 		   uint64_t timeout_ns)
 {
 	if (!sock || !buf)
 		return OVE_ERR_INVALID_PARAM;
+	if (len == 0) {
+		int type = socket_type(sock);
+		if (type < 0)
+			return type;
+		if (type == SOCK_DGRAM)
+			return OVE_ERR_INVALID_PARAM;
+	}
 	int64_t start = k_uptime_get();
-	struct sockaddr_in sin;
+	struct sockaddr_in sin = {0};
+	socklen_t slen;
 	ssize_t n;
 	bool hung_up = false;
 	for (;;) {
-		socklen_t slen = sizeof(sin);
+		slen = sizeof(sin);
 		n = src ? zsock_recvfrom(sock->fd, buf, len, ZSOCK_MSG_DONTWAIT,
 					 (struct sockaddr *)&sin, &slen)
 			: zsock_recv(sock->fd, buf, len, ZSOCK_MSG_DONTWAIT);
@@ -701,8 +718,15 @@ static int receive(ove_socket_t sock, void *buf, size_t len, size_t *received, o
 		if (rc != OVE_OK)
 			return rc;
 	}
-	if (n == 0)
-		return OVE_ERR_NET_CLOSED;
+	if (n == 0) {
+		int type = socket_type(sock);
+		if (type < 0)
+			return type;
+		if (type != SOCK_DGRAM)
+			return OVE_ERR_NET_CLOSED;
+		if (src && (sin.sin_family != AF_INET || slen < sizeof(sin)))
+			return OVE_ERR_IO;
+	}
 	if (received)
 		*received = (size_t)n;
 	if (src)
