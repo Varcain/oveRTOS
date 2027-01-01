@@ -262,14 +262,22 @@ void HAL_SAI_MspInit(SAI_HandleTypeDef *hsai)
 	gpio.Speed = GPIO_SPEED_FAST;
 	HAL_GPIO_Init(AUDIO_IN_INT_GPIO_PORT, &gpio);
 
-	/* PLLI2S clock for 44.1 kHz audio */
+	/* Match the Discovery BSP's two SAI clocks to the requested sample rate. */
 	RCC_PeriphCLKInitTypeDef rcc = {0};
 	HAL_RCCEx_GetPeriphCLKConfig(&rcc);
 	rcc.PeriphClockSelection = RCC_PERIPHCLK_SAI2;
 	rcc.Sai2ClockSelection = RCC_SAI2CLKSOURCE_PLLI2S;
-	rcc.PLLI2S.PLLI2SN = 429;
-	rcc.PLLI2S.PLLI2SQ = 2;
-	rcc.PLLI2SDivQ = 19;
+	uint32_t rate = hsai->Init.AudioFrequency;
+	if (rate == SAI_AUDIO_FREQUENCY_11K || rate == SAI_AUDIO_FREQUENCY_22K ||
+	    rate == SAI_AUDIO_FREQUENCY_44K) {
+		rcc.PLLI2S.PLLI2SN = 429;
+		rcc.PLLI2S.PLLI2SQ = 2;
+		rcc.PLLI2SDivQ = 19;
+	} else {
+		rcc.PLLI2S.PLLI2SN = 344;
+		rcc.PLLI2S.PLLI2SQ = 7;
+		rcc.PLLI2SDivQ = 1;
+	}
 	if (HAL_RCCEx_PeriphCLKConfig(&rcc) != HAL_OK)
 		return;
 

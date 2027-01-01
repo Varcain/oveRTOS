@@ -30,6 +30,8 @@ static enum { NONE, CLOCK, DMA_RESET, DMA_INIT, SAI_INIT } failure;
 static enum { NORMAL, TX_TIMEOUT, RX_FAIL, ABORT_TIMEOUT } stream_fault;
 static int attempt, fail_at, enabled, pending, irqs, released;
 static int stops, completions, allocations;
+static RCC_PeriphCLKInitTypeDef sai_clocks[2];
+static int clock_calls;
 void *__real_malloc(size_t size);
 void *__wrap_malloc(size_t size)
 {
@@ -51,6 +53,8 @@ void HAL_RCCEx_GetPeriphCLKConfig(RCC_PeriphCLKInitTypeDef *config)
 }
 HAL_StatusTypeDef HAL_RCCEx_PeriphCLKConfig(RCC_PeriphCLKInitTypeDef *config)
 {
+	assert(clock_calls < 2);
+	sai_clocks[clock_calls++] = *config;
 	return failure == CLOCK && attempt == fail_at ? HAL_ERROR : HAL_OK;
 }
 
@@ -282,7 +286,7 @@ static void exercise(size_t samples, ove_i2s_dir_t direction)
 	struct ove_i2s_cfg cfg = {1, 44100, 16, samples == 8 ? 1 : 2, direction, samples};
 	ove_i2s_t bus = NULL;
 	int expect_failure = failure != NONE;
-	attempt = released = irqs = 0;
+	clock_calls = attempt = released = irqs = 0;
 #ifdef OVE_HEAP_I2S
 	int status = ove_i2s_create(&bus, &cfg);
 #else
@@ -368,8 +372,30 @@ static void formats(void)
 		assert(bus == &saved && !memcmp(&storage, &saved, sizeof(saved)));
 	}
 	assert(!attempt && !allocations);
-	assert(ove_i2s_init(&bus, &storage, buf, buf + 8, &cfg) == OVE_OK);
-	ove_i2s_deinit(bus);
+	static const struct {
+		uint32_t rate, n, q, divq;
+	} clocks[] = {
+		{16000, 344, 7, 1},  {44100, 429, 2, 19}, {8000, 344, 7, 1},
+		{11025, 429, 2, 19}, {22050, 429, 2, 19}, {32000, 344, 7, 1},
+		{48000, 344, 7, 1},  {96000, 344, 7, 1},  {192000, 344, 7, 1},
+	};
+	for (size_t i = 0; i < sizeof(clocks) / sizeof(*clocks); i++) {
+		cfg.sample_rate = clocks[i].rate;
+		clock_calls = attempt = released = 0;
+		assert(ove_i2s_init(&bus, &storage, buf, buf + 8, &cfg) == OVE_OK);
+		assert(clock_calls == 2);
+		for (int j = 0; j < clock_calls; j++) {
+			const RCC_PeriphCLKInitTypeDef *rcc = &sai_clocks[j];
+			assert(rcc->PeriphClockSelection == RCC_PERIPHCLK_SAI2);
+			assert(rcc->Sai2ClockSelection == RCC_SAI2CLKSOURCE_PLLI2S);
+			assert(rcc->PLLI2S.PLLI2SN == clocks[i].n);
+			assert(rcc->PLLI2S.PLLI2SQ == clocks[i].q);
+			assert(rcc->PLLI2SDivQ == clocks[i].divq);
+		}
+		ove_i2s_deinit(bus);
+	}
+	clock_calls = 0;
+	cfg.sample_rate = 16000;
 	cfg.direction = OVE_I2S_DIR_TX;
 	assert(ove_i2s_init(&bus, &storage, buf, odd, &cfg) == OVE_OK);
 	assert(!ove_i2s_rx_buf(bus));
