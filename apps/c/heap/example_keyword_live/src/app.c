@@ -13,10 +13,10 @@
  * MEMS microphones and the TFLM micro_speech model.
  *
  * Architecture:
- *   Audio callback (ISR priority)
- *     → writes PCM samples to lock-free ring buffer
+ *   Audio processor
+ *     → publishes complete one-second PCM windows
  *   Inference thread (normal priority)
- *     → every ~1 second, snapshots the last second of audio
+ *     → takes the latest complete window
  *     → runs audio preprocessor model (49 × 30ms spectral features)
  *     → runs keyword classifier model (silence/unknown/yes/no)
  *     → logs detections
@@ -29,7 +29,6 @@
 #include <string.h>
 
 #include "keyword_models.h"
-#include "ring_buffer.h"
 
 /* ── Model parameters ──────────────────────────────────────────────── */
 #define FEATURE_SIZE 40
@@ -47,26 +46,50 @@
 static const char *labels[CATEGORY_COUNT] = {"silence", "unknown", "yes", "no"};
 
 /* ── Shared static memory ──────────────────────────────────────────── */
-static ring_buffer_t audio_ring;
+_Static_assert((FEATURE_COUNT - 1) * AUDIO_STRIDE_SAMPLES + AUDIO_DURATION_SAMPLES <=
+		       AUDIO_SAMPLE_FREQ,
+	       "Features must fit in one second of PCM");
+
 static int8_t features[FEATURE_COUNT][FEATURE_SIZE];
 static uint8_t __attribute__((aligned(16))) arena[ARENA_SIZE];
 static ove_model_storage_t model_storage;
 
-/* ── Audio callback ────────────────────────────────────────────────── */
+/* Each thread owns one slot. The third slot holds the newest unread
+ * window or a spare. Exchanges publish completed writes and return
+ * previously read slots for reuse, even if inference falls behind. */
+#define WINDOW_READY (1u << 2)
+static int16_t windows[3][AUDIO_SAMPLE_FREQ];
+static atomic_uint exchange_slot = 2;
 
-/* Cross-thread counters: the audio callback writes them; the inference
- * thread reads `samples_written` for rate estimation.  C11 atomics (relaxed)
- * make the read-modify-write well-defined — a bare `volatile ++` shared
- * across threads is a data race. */
-static atomic_uint audio_cb_count;
-static atomic_uint samples_written;
-/* ── DMIC processor node ───────────────────────────────────────────
- *
- * Receives clean mono PCM from the audio source (driver handles
- * I2S slot extraction) and:
- *   1. Feeds samples into the ring buffer for inference
- *   2. Passes audio through to the sink for monitoring
- */
+static void append_sample(int16_t sample)
+{
+	static unsigned int writer = 0;
+	static unsigned int count;
+
+	windows[writer][count++] = sample;
+	if (count == AUDIO_SAMPLE_FREQ) {
+		writer = atomic_exchange_explicit(&exchange_slot, writer | WINDOW_READY,
+						  memory_order_acq_rel) &
+			 ~WINDOW_READY;
+		count = 0;
+	}
+}
+
+static const int16_t *take_window(void)
+{
+	static unsigned int reader = 1;
+
+	/* Only this consumer clears the ready flag. Another publication
+	 * before the exchange simply gives us a newer complete window. */
+	if (!(atomic_load_explicit(&exchange_slot, memory_order_relaxed) & WINDOW_READY))
+		return NULL;
+
+	reader = atomic_exchange_explicit(&exchange_slot, reader, memory_order_acq_rel) &
+		 ~WINDOW_READY;
+	return windows[reader];
+}
+
+/* ── DMIC processor node ───────────────────────────────────────────── */
 
 static int dmic_proc_configure(void *ctx, const struct ove_audio_fmt *in_fmt,
 			       struct ove_audio_fmt *out_fmt)
@@ -84,14 +107,8 @@ static int dmic_proc_process(void *ctx, const struct ove_audio_buf *in, struct o
 	unsigned int frames = in->frames;
 	unsigned int ch = in->fmt->channels;
 
-	atomic_fetch_add_explicit(&audio_cb_count, 1, memory_order_relaxed);
-
 	for (unsigned int f = 0; f < frames; f++) {
-		int16_t sample = src[f * ch]; /* left / mono channel */
-
-		/* Feed to ring buffer for inference */
-		ring_buffer_write(&audio_ring, &sample, 1);
-		atomic_fetch_add_explicit(&samples_written, 1, memory_order_relaxed);
+		append_sample(src[f * ch]); /* left / mono channel */
 
 		/* Passthrough to output for monitoring */
 		for (unsigned int c = 0; c < ch; c++)
@@ -108,12 +125,6 @@ static const struct ove_audio_node_ops dmic_proc_ops = {
 
 /* ── Feature extraction ────────────────────────────────────────────── */
 
-/*
- * Generate features from audio that may be at a different sample rate
- * than the model expects (16kHz).  If actual_rate != 16000, resample
- * each window on the fly using linear interpolation.
- */
-static unsigned int g_actual_rate = AUDIO_SAMPLE_FREQ;
 static int32_t g_dc_offset;
 static int32_t g_gain = 1; /* adaptive gain, computed per window */
 
@@ -122,7 +133,7 @@ static int32_t g_gain = 1; /* adaptive gain, computed per window */
 #define NOISE_GATE_THRESHOLD 500
 #define TARGET_PEAK 15000
 
-static int generate_features(const int16_t *audio_data, unsigned int audio_len)
+static int generate_features(const int16_t *audio_data)
 {
 	struct ove_model_config cfg = {
 		.model_data = g_audio_preprocessor_int8_model_data,
@@ -144,35 +155,12 @@ static int generate_features(const int16_t *audio_data, unsigned int audio_len)
 		return rc;
 	}
 
-	/*
-	 * Scale stride and window size to the actual sample rate.
-	 * Model expects: 480 samples (30ms) window, 320 samples (20ms) stride at 16kHz.
-	 * At actual_rate: window = 30ms * actual_rate / 1000, stride = 20ms * actual_rate / 1000.
-	 */
-	unsigned int actual_window = FEATURE_DURATION_MS * g_actual_rate / 1000;
-	unsigned int actual_stride = FEATURE_STRIDE_MS * g_actual_rate / 1000;
-
-	unsigned int frame = 0;
-	unsigned int offset = 0;
-	while (offset + actual_window <= audio_len && frame < FEATURE_COUNT) {
+	for (unsigned int frame = 0; frame < FEATURE_COUNT; frame++) {
+		unsigned int offset = frame * AUDIO_STRIDE_SAMPLES;
 		int16_t *input = (int16_t *)input_info.data;
 
-		/* Resample from actual_rate to 16kHz, remove DC offset,
-		 * and apply adaptive gain normalization. */
 		for (unsigned int i = 0; i < AUDIO_DURATION_SAMPLES; i++) {
-			unsigned int src_idx = offset + (i * g_actual_rate / AUDIO_SAMPLE_FREQ);
-			int32_t sample;
-			if (src_idx < audio_len)
-				sample = (int32_t)audio_data[src_idx];
-			else
-				sample = 0;
-
-			/* Remove DC offset */
-			sample -= g_dc_offset;
-
-			/* Adaptive gain: normalize so window peak → ~20000.
-			 * Only apply when signal is above noise gate. */
-			sample = (int32_t)(sample * g_gain);
+			int32_t sample = (audio_data[offset + i] - g_dc_offset) * g_gain;
 
 			/* Clamp to int16 range */
 			if (sample > 32767)
@@ -191,9 +179,6 @@ static int generate_features(const int16_t *audio_data, unsigned int audio_len)
 
 		int8_t *output = (int8_t *)output_info.data;
 		memcpy(features[frame], output, FEATURE_SIZE);
-
-		frame++;
-		offset += actual_stride;
 	}
 
 	ove_model_deinit(preproc);
@@ -249,57 +234,28 @@ static int classify_keyword(int *prediction_idx, float *confidence)
 
 /* ── Inference thread ──────────────────────────────────────────────── */
 
-static int16_t audio_window[AUDIO_SAMPLE_FREQ]; /* 1 second */
-
 static void infer_thread(void *arg)
 {
 	(void)arg;
 
 	OVE_LOG_INF("Inference thread started — listening...");
 
-	/* Initial wait: let ring buffer fill and measure actual sample rate */
-	ove_thread_sleep_ms(2000);
-	uint32_t prev_samples = atomic_load_explicit(&samples_written, memory_order_relaxed);
-
 	for (;;) {
-		ove_thread_sleep_ms(1000);
-
-		/* Measure actual sample rate */
-		uint32_t cur_samples = atomic_load_explicit(&samples_written, memory_order_relaxed);
-		uint32_t actual_rate = cur_samples - prev_samples;
-		prev_samples = cur_samples;
-
-		/*
-		 * The model needs exactly 16000 samples (1 second at 16kHz).
-		 * If actual rate differs, read that many samples instead —
-		 * they represent 1 second of real time regardless of rate.
-		 */
-		unsigned int read_count = (actual_rate > 0) ? actual_rate : AUDIO_SAMPLE_FREQ;
-		if (read_count > AUDIO_SAMPLE_FREQ)
-			read_count = AUDIO_SAMPLE_FREQ; /* clamp to buffer size */
-
-		unsigned int avail = ring_buffer_available(&audio_ring);
-		if (avail < read_count) {
-			OVE_LOG_WRN("Ring buffer: only %u samples (need %u)", avail, read_count);
+		const int16_t *audio_window = take_window();
+		if (!audio_window) {
+			ove_thread_sleep_ms(20);
 			continue;
 		}
 
-		/* Snapshot last ~1 second of audio */
-		ring_buffer_read_last(&audio_ring, audio_window, read_count);
-
-		/* Audio diagnostics */
-		int16_t peak = 0;
-		for (unsigned int i = 0; i < read_count; i++) {
-			int16_t s = audio_window[i] < 0 ? -audio_window[i] : audio_window[i];
+		int32_t peak = 0;
+		for (unsigned int i = 0; i < AUDIO_SAMPLE_FREQ; i++) {
+			int32_t s = audio_window[i];
+			if (s < 0)
+				s = -s;
 			if (s > peak)
 				peak = s;
 		}
-
-		OVE_LOG_INF("Audio: peak=%d, rate=%u, read=%u", peak, (unsigned int)actual_rate,
-			    read_count);
-
-		/* Update actual sample rate for feature extraction resampling */
-		g_actual_rate = actual_rate > 0 ? actual_rate : AUDIO_SAMPLE_FREQ;
+		OVE_LOG_INF("Audio: peak=%d, read=%u", (int)peak, (unsigned int)AUDIO_SAMPLE_FREQ);
 
 		if (peak < 10) {
 			OVE_LOG_WRN("Audio silent — check DMIC");
@@ -309,14 +265,14 @@ static void infer_thread(void *arg)
 		/* Compute DC offset from this window */
 		{
 			int64_t sum = 0;
-			for (unsigned int i = 0; i < read_count; i++)
+			for (unsigned int i = 0; i < AUDIO_SAMPLE_FREQ; i++)
 				sum += audio_window[i];
-			g_dc_offset = (int32_t)(sum / (int64_t)read_count);
+			g_dc_offset = (int32_t)(sum / (int64_t)AUDIO_SAMPLE_FREQ);
 		}
 
 		/* Compute peak after DC removal for noise gate + adaptive gain */
 		int32_t dc_peak = 0;
-		for (unsigned int i = 0; i < read_count; i++) {
+		for (unsigned int i = 0; i < AUDIO_SAMPLE_FREQ; i++) {
 			int32_t s = (int32_t)audio_window[i] - g_dc_offset;
 			if (s < 0)
 				s = -s;
@@ -339,7 +295,7 @@ static void infer_thread(void *arg)
 		OVE_LOG_INF("  dc_peak=%d, gain=%d", (int)dc_peak, (int)g_gain);
 
 		/* Stage 1: Audio → spectral features */
-		int rc = generate_features(audio_window, read_count);
+		int rc = generate_features(audio_window);
 		if (rc != OVE_OK) {
 			OVE_LOG_ERR("Feature extraction failed: %d", rc);
 			continue;
@@ -356,8 +312,8 @@ static void infer_thread(void *arg)
 
 		/* Log detections (skip silence/unknown at low confidence) */
 		if (prediction > 1 && confidence > CONFIDENCE_THRESHOLD) {
-			OVE_LOG_INF(">>> Keyword: \"%s\" (%.0f%%)", labels[prediction],
-				    (double)(confidence * 100.0f));
+			OVE_LOG_INF(">>> Keyword: \"%s\" (%u%%)", labels[prediction],
+				    (unsigned int)(confidence * 100.0f + 0.5f));
 		}
 	}
 }
@@ -375,9 +331,6 @@ void ove_main(void)
 		    g_audio_preprocessor_int8_model_data_size,
 		    g_micro_speech_quantized_model_data_size);
 
-	/* Initialize ring buffer */
-	ring_buffer_init(&audio_ring);
-
 	/* Initialize audio graph: I2S DMIC → processor → I2S headphone */
 #ifdef CONFIG_OVE_ZERO_HEAP
 	/* 2 non-sink nodes (dmic-in, dmic-proc) x 512 frames x mono x S16 */
@@ -389,7 +342,7 @@ void ove_main(void)
 		.transport = OVE_AUDIO_TRANSPORT_I2S,
 		.fmt =
 			{
-				.sample_rate = 16000,
+				.sample_rate = AUDIO_SAMPLE_FREQ,
 				.channels = 1,
 				.sample_fmt = OVE_AUDIO_FMT_S16,
 			},
