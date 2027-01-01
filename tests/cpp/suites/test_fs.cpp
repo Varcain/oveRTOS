@@ -4,13 +4,7 @@
 #include <cstdio>
 #include <unistd.h>
 
-/*
- * The C++ ove::File / ove::Dir wrappers only wrap the heap-backed
- * ove_fs_open / ove_fs_opendir APIs; they have no static-storage
- * equivalent. In zero-heap builds those backend symbols aren't
- * compiled in, so the whole suite collapses to the not_copyable
- * static_assert test.
- */
+/* The host POSIX backend lacks the zero-heap open and close entry points. */
 #ifndef CONFIG_OVE_ZERO_HEAP
 
 /* Use real temp files — the posix backend's mount is a no-op,
@@ -218,6 +212,80 @@ static void test_cpp_fs_file_move_construct(void **state)
 	ove::fs::unmount("/");
 }
 
+static void test_cpp_fs_file_reopen(void **state)
+{
+	(void)state;
+	ensure_tmpdir();
+	char path[256], other[256];
+	tmppath(path, sizeof(path), "original.txt");
+	tmppath(other, sizeof(other), "other.txt");
+	const auto busy = std::unexpected(ove::Error::Busy);
+	const int create = OVE_FS_O_CREATE | OVE_FS_O_WRITE;
+
+	ove::File file, dest;
+	assert_true(file.open(path, create | OVE_FS_O_READ).has_value());
+	const auto original = file.handle();
+	assert_true(file.write("ab", 2) == 2u);
+	assert_true(file.seek(1, OVE_FS_SEEK_SET).has_value());
+	assert_true(file.open(other, create) == busy);
+	assert_true(access(other, F_OK) != 0);
+	assert_true(file.open(nullptr, OVE_FS_O_READ) == busy);
+	assert_ptr_equal(file.handle(), original);
+	assert_int_equal(file.tell(), 1);
+
+	assert_true(dest.open(other, create).has_value());
+	dest = std::move(file);
+	assert_false(file.valid());
+	assert_ptr_equal(dest.handle(), original);
+	char c = 0;
+	assert_true(dest.read(&c, 1) == 1u);
+	assert_int_equal(c, 'b');
+	dest.close();
+	assert_true(dest.open(other, OVE_FS_O_READ).has_value());
+	assert_true(file.open(path, OVE_FS_O_READ).has_value());
+	dest.close();
+	file.close();
+	assert_true(ove::fs::unlink(other).has_value());
+	assert_true(ove::fs::unlink(path).has_value());
+}
+
+static void test_cpp_fs_dir_reopen(void **state)
+{
+	(void)state;
+	ensure_tmpdir();
+	char path[256];
+	tmppath(path, sizeof(path), "original");
+	assert_true(ove::fs::mkdir(path).has_value());
+	const auto busy = std::unexpected(ove::Error::Busy);
+
+	ove::Dir dir, dest;
+	assert_true(dir.open(path).has_value());
+	const auto original = dir.handle();
+	struct ove_dirent entry;
+	for (;;) {
+		auto next = dir.readdir(&entry);
+		assert_true(next.has_value());
+		if (!*next)
+			break;
+	}
+	assert_true(dir.open(s_tmpdir) == busy);
+	assert_true(dir.open(nullptr) == busy);
+	assert_ptr_equal(dir.handle(), original);
+
+	assert_true(dest.open(s_tmpdir).has_value());
+	dest = std::move(dir);
+	assert_false(dir.valid());
+	assert_ptr_equal(dest.handle(), original);
+	assert_true(dest.readdir(&entry) == false);
+	dest.close();
+	assert_true(dest.open(s_tmpdir).has_value());
+	assert_true(dest.readdir(&entry) == true);
+	assert_true(dir.open(path).has_value());
+	dest.close();
+	dir.close();
+	assert_true(ove::fs::rmdir(path).has_value());
+}
+
 #endif /* !CONFIG_OVE_ZERO_HEAP */
 
 static void test_cpp_fs_not_copyable(void **state)
@@ -245,6 +313,8 @@ int test_cpp_fs_run(void)
 		cmocka_unit_test(test_cpp_fs_unlink_rename),
 		cmocka_unit_test(test_cpp_fs_file_raii_destroy),
 		cmocka_unit_test(test_cpp_fs_file_move_construct),
+		cmocka_unit_test(test_cpp_fs_file_reopen),
+		cmocka_unit_test(test_cpp_fs_dir_reopen),
 #endif
 		cmocka_unit_test(test_cpp_fs_not_copyable),
 	};

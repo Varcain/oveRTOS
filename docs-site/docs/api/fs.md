@@ -143,6 +143,25 @@ ove_fs_close(f);
 
 Both `ove_fs_opendir` / `ove_fs_closedir` and `ove_fs_opendir_init` / `ove_fs_closedir_deinit` follow the same pattern for directories.
 
+## C++ file and directory ownership
+
+`ove::File` and `ove::Dir` in `<ove/fs.hpp>` each own one handle. They use
+the C convenience functions, which require backend-provided handle
+pools in zero-heap builds. In either mode, `open()` on an open object returns
+`ove::Error::Busy` before checking arguments or calling the backend.
+The original handle and position stay unchanged. Call `close()` before
+opening another path on the same object.
+
+Default-constructed, closed and moved-from objects are empty. You can
+call `open()` on them, and `close()` does nothing. On an empty file,
+`tell()` returns `-1` and `read()`, `write()`, `seek()`, `size()`,
+`truncate()` and `sync()` return `ove::Error::InvalidParam`. An empty
+directory returns the same error from `readdir()`.
+
+Move assignment closes the destination's previous handle before taking
+the source handle. Explicit and automatic close both discard backend
+errors and clear the handle even if close fails.
+
 ## Example: Reading a WAV File from SD Card
 
 <!-- ove:body -->

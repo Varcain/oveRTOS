@@ -117,6 +117,10 @@ inline void unmount(const char *mount_point)
  * `close()` or automatically by the destructor.  If the object is destroyed
  * with an open file, the destructor calls `close()`.
  *
+ * A default-constructed, closed or moved-from file can be opened again.
+ * Until then, `tell()` returns -1 and other file I/O returns
+ * `Error::InvalidParam` without calling the backend.
+ *
  * @note Non-copyable; movable.
  */
 class File
@@ -166,6 +170,8 @@ class File
 
 	/**
 	 * @brief Opens a file at the specified path.
+	 * An open file returns `Error::Busy` before argument validation
+	 * and keeps its handle and position. Call `close()` before retrying.
 	 * @param[in] path  Absolute path to the file.
 	 * @param[in] flags Open flags (e.g., read-only, write, create).
 	 * @return Empty `Result<void>` on success; `unexpected`
@@ -173,17 +179,16 @@ class File
 	 */
 	[[nodiscard]] Result<void> open(const char *path, int flags) noexcept
 	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
 		return from_rc(ove_fs_open(&handle_, path, flags));
 	}
 
 	/**
 	 * @brief Closes the file and invalidates the handle.
 	 *
-	 * Safe to call on an already-closed file (no-op).  Errors from
-	 * the backend (e.g. flush failures) are intentionally discarded
-	 * here — call this on a known-good handle if you need to surface
-	 * such failures.  Matches the close-is-void shape used by
-	 * @ref TcpSocket and @ref UdpSocket.
+	 * Does nothing on an empty file. Otherwise discards the backend
+	 * result and clears the handle even if close fails.
 	 */
 	void close() noexcept
 	{
@@ -203,6 +208,8 @@ class File
 	 */
 	[[nodiscard]] Result<size_t> read(void *buf, size_t count) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		size_t bytes_read = 0;
 		const int rc = ove_fs_read(handle_, buf, count, &bytes_read);
 		return from_rc(rc, bytes_read);
@@ -217,6 +224,8 @@ class File
 	 */
 	[[nodiscard]] Result<size_t> write(const void *buf, size_t count) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		size_t bytes_written = 0;
 		const int rc = ove_fs_write(handle_, buf, count, &bytes_written);
 		return from_rc(rc, bytes_written);
@@ -231,6 +240,8 @@ class File
 	 */
 	[[nodiscard]] Result<void> seek(long offset, int whence) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		return from_rc(ove_fs_seek(handle_, offset, whence));
 	}
 
@@ -240,7 +251,7 @@ class File
 	 */
 	long tell()
 	{
-		return ove_fs_tell(handle_);
+		return handle_ ? ove_fs_tell(handle_) : -1;
 	}
 
 	/**
@@ -250,6 +261,8 @@ class File
 	 */
 	[[nodiscard]] Result<size_t> size() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		size_t out_size = 0;
 		const int rc = ove_fs_size(handle_, &out_size);
 		return from_rc(rc, out_size);
@@ -258,12 +271,16 @@ class File
 	/** @brief Resize the open file. */
 	[[nodiscard]] Result<void> truncate(uint64_t length) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		return from_rc(ove_fs_truncate(handle_, length));
 	}
 
 	/** @brief Flush buffered data and metadata to storage. */
 	[[nodiscard]] Result<void> sync() noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		return from_rc(ove_fs_sync(handle_));
 	}
 
@@ -295,6 +312,10 @@ class File
  *
  * The directory is opened explicitly via `open()` and closed either by
  * calling `close()` or automatically by the destructor.
+ *
+ * A default-constructed, closed or moved-from directory can be opened
+ * again. Until then, `readdir()` returns `Error::InvalidParam` without
+ * calling the backend.
  *
  * @note Non-copyable; movable.
  */
@@ -345,12 +366,16 @@ class Dir
 
 	/**
 	 * @brief Opens a directory at the specified path.
+	 * An open directory returns `Error::Busy` before argument validation
+	 * and keeps its handle and position. Call `close()` before retrying.
 	 * @param[in] path Absolute path to the directory.
 	 * @return Empty `Result<void>` on success; `unexpected`
 	 *         @ref Error on failure.
 	 */
 	[[nodiscard]] Result<void> open(const char *path) noexcept
 	{
+		if (handle_)
+			return std::unexpected(Error::Busy);
 		return from_rc(ove_fs_opendir(&handle_, path));
 	}
 
@@ -378,6 +403,8 @@ class Dir
 	 */
 	[[nodiscard]] Result<bool> readdir(struct ove_dirent *entry) noexcept
 	{
+		if (!handle_)
+			return std::unexpected(Error::InvalidParam);
 		const int rc = ove_fs_readdir(handle_, entry);
 		if (rc == OVE_OK)
 			return true;
