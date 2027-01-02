@@ -11,7 +11,7 @@ Interactive demos run directly in your browser — no toolchain needed.
 | [Networking](example_net/index.md) | Full network stack test suite | Sockets, DNS, HTTP, MQTT, SNTP, HTTPD |
 | [Power Management](example_pm/index.md) | Sleep states, domains, wake sources | PM state machine, domains, policy, stats |
 | [Keyword Detection](example_keyword_live/index.md) | Real-time "yes/no" speech recognition | Audio graph, ML inference, I2S |
-| [LVGL Benchmark](lvgl_benchmark/index.md) | Upstream LVGL benchmark scenes through the binding | LVGL widgets, animations, image decoding, FPS/CPU/render metrics |
+| [LVGL Benchmark](lvgl_benchmark/index.md) | 16 automated rendering scenes | LVGL widgets, animations, FPS, LVGL busy, render and flush times |
 | [LVGL Gallery](lvgl_gallery/index.md) | 22 pages of LVGL examples in C++, Rust and Zig | Typed widgets, events and timers |
 
 ## Language support
@@ -32,4 +32,5 @@ The [basic example](example/index.md#language-implementations) runs in the brows
 | Basic | C, C++, Rust, Zig × FreeRTOS, NuttX, Zephyr × heap, zero-heap |
 | Power Management, Keyword Detection, LVGL Gallery | TBD — not yet built for the docs site |
 
-The networking example has no browser demo (there is no network peer inside the page), and neither has the benchmark (QEMU does not model the cycle counter it times itself with).
+The networking example has no browser demo because the page lacks a network peer.
+The docs site does not host the LVGL benchmark. You can [build and run it locally in a browser](lvgl_benchmark/index.md#running-it).

@@ -1,77 +1,110 @@
 # LVGL Benchmark
 
-A direct port of LVGL's upstream benchmark demo through the oveRTOS LVGL binding. Fifteen rendering scenes exercise widgets, animations, layout, image decoding, and compositing; a summary table reports per-scene FPS / CPU / render / flush time.
-
-Source: `apps/{c,cpp,rust,zig}/heap/lvgl_benchmark/` (both modes).
-
-## What it does
-
-The app cycles through scenes automatically. Each scene runs for a fixed duration, during which LVGL's built-in profiling records:
-
-| Metric | What it measures |
-|---|---|
-| **FPS** | Frames rendered per second |
-| **CPU** | Percentage of CPU time spent in `lv_timer_handler` |
-| **Render avg** | Mean render time per frame (μs) |
-| **Flush avg** | Mean display flush time per frame (μs) |
-
-After all scenes complete, a summary table replaces the scene area. The summary is the same across every language port — same scenes, same metric layout.
-
-## Scenes
-
-1. **Empty screen** — baseline.
-2. **Rectangle** — solid fill.
-3. **Rectangle, rounded** — anti-aliased corners.
-4. **Rectangle, circle** — full circle.
-5. **Rectangle, rounded, shadow** — drop shadow compositing.
-6. **Rectangle, rounded, opaque, layer** — multi-layer composite.
-7. **Rectangle, rounded, alpha 50, layer** — layer with transparency.
-8. **Rectangle, image, RGB recolor** — image asset with palette swap.
-9. **Image, ARGB recolor** — alpha-blended image.
-10. **Image, ARGB shake** — animated alpha image.
-11. **Label, small** — short text.
-12. **Label, medium** — paragraph text.
-13. **Label, large** — full-screen text.
-14. **Substring, small** — partial redraw test.
-15. **Substring, medium** — partial redraw with longer text.
-
-The scene set tracks the upstream LVGL benchmark verbatim so numbers are directly comparable to other LVGL ports.
+Watch 16 scenes run automatically, from an empty screen to scrolling cards
+and a widget slideshow. The four language ports follow LVGL's benchmark
+sequence and build their own Widgets demo. A summary table replaces the
+last scene.
 
 ## Running it
 
+Choose one FreeRTOS target for the C example.
+
 ```bash
-# Browser — the FreeRTOS firmware in QEMU compiled to WebAssembly
-make web.freertos.lvgl_benchmark
+# Local browser build
+make web.freertos.lvgl_benchmark_c
 make && make run
 
-# QEMU + FreeRTOS — runs in the QEMU framebuffer
-make qemu.freertos.lvgl_benchmark
+# QEMU MPS2-AN500
+make qemu.freertos.lvgl_benchmark_c
 make && make run
 
-# STM32F7 Discovery board — flashes to hardware
-make stm32f746.freertos.lvgl_benchmark
+# STM32F746G-DISCO
+make stm32f746.freertos.lvgl_benchmark_c
 make && make flash
 ```
 
-C++, Rust, and Zig ports build the same way — substitute `lvgl_benchmark_cpp`, `lvgl_benchmark_rust`, or `lvgl_benchmark_zig` for the third token.
+Replace `lvgl_benchmark_c` with `lvgl_benchmark_cpp`, `lvgl_benchmark_rust`
+or `lvgl_benchmark_zig` to change languages. Heap mode is the default.
+Append `_zh` for zero-heap mode, for example `lvgl_benchmark_c_zh`.
+
+## Scenes
+
+The scheduled periods total 69 seconds. Rendering and timer scheduling can
+change the elapsed time.
+
+| # | Scene | Seconds |
+|---:|---|---:|
+| 1 | Empty screen | 3 |
+| 2 | Moving wallpaper | 3 |
+| 3 | Single rectangle | 3 |
+| 4 | Multiple rectangles | 3 |
+| 5 | Multiple RGB images | 3 |
+| 6 | Multiple ARGB images | 3 |
+| 7 | Rotated ARGB images | 3 |
+| 8 | Multiple labels | 3 |
+| 9 | Screen sized text | 5 |
+| 10 | Multiple arcs | 3 |
+| 11 | Containers | 3 |
+| 12 | Containers with overlay | 3 |
+| 13 | Containers with opa | 3 |
+| 14 | Containers with opa_layer | 3 |
+| 15 | Containers with scrolling | 5 |
+| 16 | Widgets demo | 20 |
+
+## Reading the results
+
+With LVGL's performance monitor enabled, the overlay shows live readings
+and keeps updating above the finished table. The table stores the scene
+averages. Styling and the number of visible rows can vary by port.
+For the full set of measured scenes, look for `Benchmark Summary` on UART.
+This example comes from the C heap build on STM32F746G-DISCO with
+FreeRTOS. Log prefixes are omitted.
+
+```text
+Name, LVGL busy, Avg. FPS, Avg. time, render, flush
+Moving wallpaper, 25%, 22, 10, 9, 1
+```
+
+The display combines the last three fields into one cell, `10 ms (9 + 1)`
+in this example. All times are integer **milliseconds per render**.
+
+| Column | Meaning |
+|---|---|
+| LVGL busy | Percentage of elapsed time inside the LVGL timer handler, calculated as `100 - lv_timer_get_idle()`. Waits and preemption count, so this cannot measure system CPU utilization. |
+| Avg. FPS | LVGL refreshes per second, capped by the configured refresh period. |
+| Avg. time | Sum of the render and flush averages. |
+| render | Time spent rendering, excluding flush time during rendering. |
+| flush | Time spent flushing the display and waiting for flushes, both during and outside rendering. |
+
+### Sampling and missing results
+
+LVGL normally reports every 300 ms and updates timer idle over windows of
+at least 500 ms. At startup the benchmark skips observer registration data
+and the first report. It also discards the first accepted sample of each
+scene for warm-up. Measurement windows can still span scene changes.
+
+A scene needs at least two accepted samples. Otherwise its cells show
+`N/A` and UART omits its numeric row. With the monitor disabled, as in
+the Zephyr AN500 builds, expect `LV_USE_PERF_MONITOR is not enabled` in
+C and C++ or `Perf monitor unavailable` in Rust and Zig. The scenes can
+still run with all results marked `N/A`.
+
+Each scene averages its remaining samples. **All scenes avg.** on screen
+(`All avg` at the end of the UART log) gives each valid scene equal weight,
+regardless of duration. At both steps the benchmark averages render and flush
+separately, drops fractional parts from all averages and then adds the
+two times. If no scene
+qualifies, the overall row shows `N/A` and UART omits `All avg`.
+
+## Comparing runs
+
+Repeat runs with the same target, display settings, RTOS and build options.
+Check that the animations do the same work and that the same scenes have
+valid results. A difference between ports alone cannot diagnose a binding
+bug. Use QEMU and browser results to track changes within each emulator.
+Measure on the board for hardware performance.
 
 ## Per-language walkthroughs
 
-- [C](c.md) — direct LVGL C API through `<ove/lvgl.h>`
-- [C++](cpp.md) — RAII wrappers and typed widget builders
-- [Rust](rust.md) — `no_std` safe wrappers via `ove::lvgl::*`
-- [Zig](zig.md) — `comptime`-generic widget construction
-
-## What to read it for
-
-The benchmark is the easiest place to see:
-
-- How the binding exposes LVGL's draw primitives (rectangles, shadows, animations).
-- The pattern for **registering a scene** — a callback that builds widgets, plus a timer callback that swaps scenes.
-- How the binding handles **image assets** (LVGL's `LV_IMAGE_DECLARE` macro in C; `lv_img_dsc_t` static descriptors in the higher-level languages).
-
-## Performance notes
-
-- The same scene on the same board produces near-identical numbers across language ports — the bindings compile down to identical LVGL calls. Spot-checks for any divergence > 5 % usually indicate a binding bug.
-- QEMU and the browser build interpret the firmware, so their numbers track the emulator, not the hardware; treat them as a regression baseline only.
-- For headline numbers on STM32F746G-DISCO, see [Benchmarks → per-binding](../../benchmarks/per-binding.md).
+See how each port builds scenes in [C](c.md),
+[C++](cpp.md), [Rust](rust.md) and [Zig](zig.md).
