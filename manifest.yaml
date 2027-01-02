@@ -124,4 +124,4 @@ libraries:
   lxp:
     url: "https://github.com/Varcain/lxp.git"
     branch: "main"
-    version: "f1803ffc9b8d80bb5029b742573b08b269eada6e"
+    version: "28dd5996d747c3786053a9e017c65cc4894702e7"
