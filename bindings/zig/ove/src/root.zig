@@ -97,8 +97,9 @@
 //! Cleanup is single-owner. `deinit` takes `*Self`,
 //! clears the wrapper, and is idempotent — call it on the owning variable
 //! (not a by-value copy), and a redundant `defer x.deinit()` after an
-//! explicit `deinit()` is a safe no-op.  Heap mode passes a libc allocator
-//! (or `GeneralPurposeAllocator`); zero-heap mode passes a
+//! explicit `deinit()` is a safe no-op. Heap-mode firmware can pass
+//! `ove.allocators.c_allocator`. On hosted systems, the default
+//! `GeneralPurposeAllocator` uses OS pages. Zero-heap mode passes a
 //! `FixedBufferAllocator` over a `.bss` byte buffer.
 //!
 //! A handful of subsystems whose handle type is forced by the C layer

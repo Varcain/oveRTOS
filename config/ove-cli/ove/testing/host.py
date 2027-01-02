@@ -1879,6 +1879,19 @@ def _run_zig_contracts(ove_dir, output_dir, result, *, debug=False, zero_heap=Fa
                 result.failed_names.append(name)
 
     bindings = ["-Move=" + zig_bindings, "-I" + gen_dir, *includes, "-lc"]
+    if not zero_heap:
+        for name, args in [
+            ("allocators", [*flags, "-Mroot=" + os.path.join(zig_test_dir, "allocators.zig"), *bindings]),
+            ("containers", [opt_flag, os.path.join(os.path.dirname(zig_bindings), "containers.zig")]),
+        ]:
+            rc = _run_owned_test_process([zig, "test", *args], env=None, timeout=120)
+            if rc == 0:
+                result.passed += 1
+            else:
+                logger.error("Zig %s failed with status %d", name, rc)
+                result.failed += 1
+                result.failed_names.append(name)
+
     probe = [zig, "build-obj", *flags, "-Mroot=invalid_contexts.zig", *bindings,
              "-fno-emit-bin", "--color", "off"]
     check = subprocess.run(probe, cwd=zig_test_dir, text=True, timeout=30,

@@ -10,7 +10,7 @@ Every container is **fixed-capacity at compile time** and **never touches the gl
 |---------|---------|---------|-----|
 | **C++** | [ETL](https://www.etlcpp.com/) (Embedded Template Library) | MIT | Vendored under `dl/etl-<rev>/`; included automatically for C++ apps via `cmake/OveEtl.cmake`. |
 | **Rust** | [`heapless`](https://docs.rs/heapless) crate | MIT/Apache-2.0 | Re-exported as `ove::containers::*` from a `Cargo.toml` dep. |
-| **Zig** | Hybrid: thin custom wrappers + stdlib `Unmanaged` containers | n/a | `ove.Vec(T,N)` / `ove.String(N)` for hot paths; `ove.fixedBufferAlloc(buf)` to back `std.ArrayListUnmanaged`, `std.AutoHashMapUnmanaged`, etc. |
+| **Zig** | Thin custom wrappers and standard library containers | n/a | Use `ove.Vec(T, N)` or `ove.String(N)` for hot paths. Use `ove.fixedBufferAlloc(buf)` to back `std.ArrayList` or `std.AutoHashMapUnmanaged`. |
 
 All three pair naturally with oveRTOS's existing template-with-capacity-parameter pattern — `etl::vector<T,N>`, `heapless::Vec<T,N>`, and `ove.Vec(T,N)` mirror the shape of `ove::Queue<T,N>`, `Queue<T, const N: usize>`, and `Queue(T, N)` already in each binding.
 
@@ -157,36 +157,42 @@ Two tiers complement each other. Use **Tier 1** for hot paths and ergonomic loca
 const std = @import("std");
 const ove = @import("ove");
 
-var buf = ove.Vec(u8, 64).init();
-try buf.append(0xAB);
-try buf.appendSlice(&[_]u8{ 1, 2, 3 });
+test "inline vector and string" {
+    var buf = ove.Vec(u8, 64).init();
+    try buf.append(0xAB);
+    try buf.appendSlice(&[_]u8{ 1, 2, 3 });
 
-var name = ove.String(32).init();
-try name.appendSlice("count=");
-try name.format("{d}", .{42});
-std.debug.print("{s}\n", .{name.slice()});
+    var name = ove.String(32).init();
+    try name.appendSlice("count=");
+    try name.format("{d}", .{42});
+    try std.testing.expectEqualStrings("count=42", name.slice());
+}
 ```
 
-Methods return `error.NoMemory` on overflow — also a member of `ove.Error`, so `try v.append(x)` composes cleanly inside a function returning `ove.Error!void`.
+Overflow returns `error.NoMemory` from the local `ove.containers.Error` set. In a function returning `ove.Error!void`, translate it with `v.append(x) catch return error.OutOfMemory;`.
 
-### Tier 2: stdlib `Unmanaged` + `fixedBufferAlloc`
+### Tier 2: standard library containers with `fixedBufferAlloc`
 
-For hashmaps, deques, priority queues, linked lists, and other complex containers, lean on `std.*Unmanaged` and feed them an allocator carved out of a static byte slice via `ove.fixedBufferAlloc(buffer)`.
+Use `ove.fixedBufferAlloc(buffer)` to supply storage for standard library containers that take an allocator.
 
 ```zig
 const std = @import("std");
 const ove = @import("ove");
 
-var hash_storage: [1024]u8 = undefined;
-var fba = ove.fixedBufferAlloc(&hash_storage);
-const allocator = fba.allocator();
+test "map and list share a fixed buffer" {
+    var storage: [1024]u8 = undefined;
+    var fba = ove.fixedBufferAlloc(&storage);
+    const allocator = fba.allocator();
 
-var map: std.AutoHashMapUnmanaged(u32, u32) = .{};
-try map.put(allocator, 1, 100);
-try map.put(allocator, 2, 200);
+    var map: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer map.deinit(allocator);
+    try map.put(allocator, 1, 100);
+    try map.put(allocator, 2, 200);
 
-var list: std.ArrayListUnmanaged(u32) = .{};
-try list.append(allocator, 42);
+    var list: std.ArrayList(u32) = .empty;
+    defer list.deinit(allocator);
+    try list.append(allocator, 42);
+}
 ```
 
 `ove.fixedBufferAlloc(buf)` returns a `std.heap.FixedBufferAllocator` (a struct holding a cursor); the caller must keep it alive for as long as any container backed by `.allocator()` is in use.
@@ -196,7 +202,7 @@ try list.append(allocator, 42);
 Current Zig stdlib no longer ships `std.BoundedArray` (removed in 0.15). The recommended replacements are:
 
 - `ove.Vec(T, N)` (Tier 1) — for ergonomic embedded use, the natural successor.
-- `std.ArrayListUnmanaged(T)` plus its new `Bounded` methods (`appendBounded`, etc.) backed by `ove.fixedBufferAlloc(buf)` — when stdlib interop matters.
+- `std.ArrayList(T)` for standard library interoperability. `appendBounded` needs spare capacity. A list initialized with `.empty` has zero capacity, so reserve space with `try list.ensureTotalCapacity(allocator, n)` using the fixed-buffer allocator first.
 
 ---
 

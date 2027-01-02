@@ -15,7 +15,7 @@
 //!
 //! 2. **Stdlib + `fixedBufferAlloc`** — for hashmaps, deques, priority
 //!    queues, and other complex containers, lean on
-//!    `std.AutoHashMapUnmanaged`, `std.ArrayListUnmanaged`,
+//!    `std.AutoHashMapUnmanaged`, `std.ArrayList`,
 //!    `std.PriorityQueue`, etc., and feed them an allocator carved out of
 //!    a static byte slice via `fixedBufferAlloc`.
 //!
@@ -41,7 +41,8 @@
 //! var fba = ove.fixedBufferAlloc(&hash_storage);
 //! const allocator = fba.allocator();
 //!
-//! var map = std.AutoHashMapUnmanaged(u32, u32){};
+//! var map: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+//! defer map.deinit(allocator);
 //! try map.put(allocator, 1, 100);
 //! ```
 //!
@@ -49,7 +50,7 @@
 //!
 //! Current Zig stdlib no longer ships `std.BoundedArray` (removed in
 //! 0.15).  The recommended replacements are the `Bounded` methods on
-//! `std.ArrayListUnmanaged` (when interop with stdlib algorithms is
+//! `std.ArrayList` (when interop with stdlib algorithms is
 //! needed) or `Vec(T, N)` here (when ergonomic embedded use is the goal).
 
 const std = @import("std");
@@ -68,8 +69,7 @@ pub const Error = error{NoMemory};
 /// inline in the struct.  No allocator is consulted, so the same code runs
 /// in heap and zeroheap modes.
 ///
-/// All push-shaped methods return `Error.NoMemory` when the container is
-/// full — consistent with the rest of the binding's error type.
+/// All push-shaped methods return `Error.NoMemory` when the container is full.
 ///
 /// ```zig
 /// var v = ove.Vec(u32, 4).init();
@@ -244,8 +244,10 @@ pub fn String(comptime N: usize) type {
 /// ```zig
 /// var storage: [1024]u8 = undefined;
 /// var fba = ove.fixedBufferAlloc(&storage);
-/// var list = std.ArrayListUnmanaged(u32){};
-/// try list.append(fba.allocator(), 42);
+/// const allocator = fba.allocator();
+/// var list: std.ArrayList(u32) = .empty;
+/// defer list.deinit(allocator);
+/// try list.append(allocator, 42);
 /// ```
 pub fn fixedBufferAlloc(buffer: []u8) std.heap.FixedBufferAllocator {
     return std.heap.FixedBufferAllocator.init(buffer);
@@ -319,11 +321,12 @@ test "String cStr fails when at capacity" {
     try testing.expectError(Error.NoMemory, s.cStr());
 }
 
-test "fixedBufferAlloc backs std.ArrayListUnmanaged" {
+test "fixedBufferAlloc backs std.ArrayList" {
     var storage: [256]u8 = undefined;
     var fba = fixedBufferAlloc(&storage);
     const allocator = fba.allocator();
-    var list: std.ArrayListUnmanaged(u32) = .{};
+    var list: std.ArrayList(u32) = .empty;
+    defer list.deinit(allocator);
     try list.append(allocator, 1);
     try list.append(allocator, 2);
     try list.append(allocator, 3);

@@ -37,9 +37,8 @@ pub fn MemoryPool(comptime T: type) type {
     return std.heap.MemoryPool(T);
 }
 
-/// `StackFallbackAllocator(N, B)` — first tries an N-byte stack
-/// buffer, falls back to backing allocator `B`.  Safe in zero-heap if
-/// `B` is static-backed.
+/// `StackFallbackAllocator(N)` tries an N-byte stack buffer first.
+/// In zero-heap mode, supply a static-backed fallback allocator.
 pub const StackFallbackAllocator = std.heap.StackFallbackAllocator;
 
 // ---------------------------------------------------------------------------
@@ -71,10 +70,12 @@ pub const c_allocator: std.mem.Allocator = if (pin.zero_heap)
         \\    var fba = std.heap.FixedBufferAllocator.init(&arena_bytes);
         \\    const allocator = fba.allocator();
         \\
-        \\Or for typed pools:
+        \\Use the same allocator for a typed pool:
         \\
-        \\    var pool = ove.allocators.MemoryPool(MyT).init(fba.allocator());
-        \\    defer pool.deinit();
+        \\    var pool: ove.allocators.MemoryPool(u32) = .empty;
+        \\    defer pool.deinit(allocator);
+        \\    const item = try pool.create(allocator);
+        \\    defer pool.destroy(item);
     )
 else
     libc_allocator_impl.allocator();
@@ -178,16 +179,17 @@ pub const page_allocator = if (pin.zero_heap)
 else
     std.heap.page_allocator;
 
-/// Backed by `page_allocator` — banned in zero-heap mode.
+/// Compatibility name for `std.heap.DebugAllocator`. The default backing
+/// allocator needs OS page allocation. Use `c_allocator` on heap-mode
+/// firmware without that support. Banned in zero-heap mode.
 pub fn GeneralPurposeAllocator(comptime config: anytype) type {
     if (pin.zero_heap) {
         @compileError(
             \\ove.allocators.GeneralPurposeAllocator is unavailable in zero-heap builds.
             \\
-            \\GPA is backed by page_allocator under the hood; it would call
-            \\mmap/VirtualAlloc which the substrate forbids.  Use a
+            \\The default backing allocator requires OS pages. Use a
             \\FixedBufferAllocator over a static byte buffer instead.
         );
     }
-    return std.heap.GeneralPurposeAllocator(config);
+    return std.heap.DebugAllocator(std.mem.zeroInit(std.heap.DebugAllocatorConfig, config));
 }
