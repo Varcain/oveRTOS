@@ -92,12 +92,6 @@ fn lvDpx(n: i32) i32 {
     return @divTrunc(n * dpi + 80, 160);
 }
 
-/// Equivalent to C's lv_anim_speed(v) macro: 500_000_000 / v.
-fn lvAnimSpeed(speed: u32) u32 {
-    if (speed == 0) return 0;
-    return @intCast(@as(u64, 500_000_000) / @as(u64, speed));
-}
-
 // ---------------------------------------------------------------------------
 // PRNG — deterministic sequence matching the C reference
 // ---------------------------------------------------------------------------
@@ -208,7 +202,7 @@ const perf_ffi = struct {
     }
 
     pub fn scrollAnim(obj: *c.lv_obj_t, y_max: i32) void {
-        const t: u32 = lvAnimSpeed(@intCast(lvgl.display.dpi()));
+        const t: u32 = lvgl.animDurationForSpeed(@intCast(lvgl.display.dpi()));
         benchmark_anim_scroll(obj, perf_ffi.scrollAnimYCb, y_max, t);
     }
 
@@ -595,7 +589,7 @@ const scene_ffi = struct {
         c.lv_obj_update_layout(tab);
         var bot = c.lv_obj_get_scroll_bottom(tab);
         if (bot <= 0) bot = 1;
-        const spd: u32 = lvAnimSpeed(@intCast(lvgl.display.dpi()));
+        const spd: u32 = lvgl.animDurationForSpeed(@intCast(lvgl.display.dpi()));
         benchmark_anim_slideshow(tab, scene_ffi.slideshowScrollCb, bot, spd, scene_ffi.slideshowReadyCb);
     }
 
@@ -812,7 +806,7 @@ fn widgetsDemoCb() void {
     c.lv_obj_update_layout(tab1);
     var bot = c.lv_obj_get_scroll_bottom(tab1);
     if (bot <= 0) bot = 1;
-    const spd: u32 = lvAnimSpeed(@intCast(lvgl.display.dpi()));
+    const spd: u32 = lvgl.animDurationForSpeed(@intCast(lvgl.display.dpi()));
     benchmark_anim_slideshow(tab1, scene_ffi.slideshowScrollCb, bot, spd, scene_ffi.slideshowReadyCb);
 }
 
