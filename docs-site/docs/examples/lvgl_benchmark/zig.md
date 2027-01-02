@@ -2,9 +2,11 @@
 
 Source: `apps/zig/heap/lvgl_benchmark/src/main.zig` (both modes).
 
-The Zig port uses `ove.lvgl` for widget construction. Scene tables are `comptime` arrays of function pointers; metrics are stored in `std.atomic.Value(u32)`.
+The Zig port aliases `ove.lvgl` as `lvgl` and `ove.ffi` as `c`.
 
 ## Build
+
+Heap mode is the default. Append `_zh` to the target for zero-heap mode.
 
 ```bash
 make qemu.freertos.lvgl_benchmark_zig
@@ -13,73 +15,49 @@ make && make run
 
 ## Scene builders
 
+Single rectangle gets the active screen through the binding and passes
+`scr.obj` to LVGL. The two percentages size the rectangle relative to
+the parent's content width and height.
+
 ```zig
-fn rectangleRoundedCreate() void {
-    const scr = lvgl.Object.activeScreen();
-    var obj = lvgl.Object.new(scr);
-    obj.setSize(200, 200);
-    obj.center();
-    obj.style().backgroundColor(lvgl.Color.hex(0xff_00_00)).radius(20);
+fn singleRectangleCb() void {
+    const scr = lvgl.screenActive();
+    const obj = c.lv_obj_create(scr.obj).?;
+    c.lv_obj_remove_style_all(obj);
+    c.lv_obj_set_style_bg_opa(obj, c.LV_OPA_COVER, 0);
+    c.lv_obj_center(obj);
+    c.lv_obj_set_size(obj, c.lv_pct(30), c.lv_pct(30));
+    perf_ffi.colorAnim(obj);
 }
 ```
-
-`var obj = ...` because the fluent style chain mutates `obj.style()` results. Zig's value semantics keep the wrapper a thin handle (a pointer plus a phantom for borrow checking).
 
 ## Scene table
 
-```zig
-const Scene = struct {
-    name: []const u8,
-    create: *const fn () void,
-    fps_avg: std.atomic.Value(u32),
-};
+Each `SceneDsc` holds a name, an optional builder, a period in milliseconds
+and plain `u32` counters. When available, the performance observer skips
+the first accepted sample per scene and accumulates subsequent measurements.
 
-var scenes = [_]Scene{
-    .{ .name = "Empty screen",
-       .create = emptyCreate,
-       .fps_avg = std.atomic.Value(u32).init(0) },
-    .{ .name = "Rectangle",
-       .create = rectangleCreate,
-       .fps_avg = std.atomic.Value(u32).init(0) },
-    .{ .name = "Rectangle, rounded",
-       .create = rectangleRoundedCreate,
-       .fps_avg = std.atomic.Value(u32).init(0) },
-    // …
-};
-```
-
-`comptime`-known length so the array goes to `.data` directly; no allocator involved.
+`nextSceneTimerCb` advances the index, calls `loadScene` and updates the
+timer period. The zero-duration entry after scene 16 has no builder.
+At that entry the callback deletes the timer and shows the summary.
 
 ## Locking
 
-```zig
-fn buildCard() void {
-    var guard = ove.lvgl.lock();
-    defer guard.deinit();
-
-    var card = ove.lvgl.Object.new(parent);
-    card.setSize(120, 80);
-}
-```
-
-`defer` is Zig's RAII equivalent — guaranteed to run on scope exit, even when an error returns early.
+Setup and the graphics loop both use `const guard = lvgl.lock();` and
+`defer guard.deinit();`. The loop holds the guard across `lvgl.tick` and
+`lvgl.handler`, so scene callbacks run under the lock. The guard releases
+before the worker sleeps.
 
 ## Comptime feature detection
 
-The port uses `@hasDecl` to gate code on backend selection, e.g. for image-scene fallbacks:
-
-```zig
-if (@hasDecl(ove.ffi, "CONFIG_OVE_LVGL_IMG_PNG_DECODER")) {
-    // Use the PNG decoder
-} else {
-    // Fall back to pre-decoded RGB565 assets
-}
-```
-
-This collapses at compile time — only one branch ships.
+The port inspects the third parameter of `c.lv_obj_scroll_to_y` to select
+the animation flag type. It also selects the allocator for
+`GraphicsThread.spawn` at compile time. Heap builds pass the C allocator
+and zero-heap builds pass a fixed-buffer allocator. Both compile the C
+port's LVGL image assets.
 
 ## Where to next
 
-- [Index](index.md)
+- [Benchmark overview](index.md)
 - [C port](c.md) · [C++ port](cpp.md) · [Rust port](rust.md)
 - [`bindings/zig/ove/`](https://github.com/Varcain/oveRTOS/tree/main/bindings/zig/ove) — Zig binding tree

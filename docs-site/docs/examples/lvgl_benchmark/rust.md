@@ -8,6 +8,8 @@ guard.
 
 ## Build
 
+Heap mode is the default. Append `_zh` to the target for zero-heap mode.
+
 ```bash
 make qemu.freertos.lvgl_benchmark_rust
 make && make run
@@ -41,33 +43,20 @@ struct SceneDsc {
     create_cb: fn(),
     scene_time: u32,
 }
-
-static SCENES: [SceneDsc; 17] = [
-    SceneDsc::new("Empty screen", empty_screen_cb, 3000),
-    SceneDsc::new("Moving wallpaper", moving_wallpaper_cb, 3000),
-    SceneDsc::new("Single rectangle", single_rectangle_cb, 3000),
-    // Remaining scenes omitted.
-];
 ```
 
-The scene table lives in flash in both modes, and `STATS` holds per-scene statistics in a `SharedCell<[SceneStats; 17]>`.
+The `const SCENES: &[SceneDsc]` slice contains 16 entries.
+`next_scene_tick` advances the index and sets the timer period from
+`load_scene`. When the index reaches the end of the slice, it shuts down
+the timer and builds the summary.
+
+`STATS` uses `SharedCell<[SceneStats; SCENES.len()]>` to keep one set of
+counters per scene. The first accepted sample in each scene is a warm-up.
 The performance callback uses `try_with_mut` to update one entry in place.
 It skips the sample if the cell is busy. The summary takes a copy with
 `try_get` before calling LVGL.
 
 ## Locking
-
-To create the benchmark's card panel under the LVGL lock, keep the guard in
-scope until the panel is configured.
-
-```rust
-{
-    let _guard = lvgl::lock();
-    let scr = lvgl::screen_active();
-    let panel = Obj::create(scr);
-    panel.size(270, 120).pad_all(8);
-}
-```
 
 The benchmark acquires the lock during initial setup and around `lvgl::tick()`
 and `lvgl::handler()` on the graphics worker. Scene callbacks invoked by the
@@ -78,9 +67,11 @@ handler run while that guard is held.
 Both firmware modes use the same `no_std` crate without the `alloc` feature
 or a Rust global allocator. `ove::thread!` starts the graphics worker from
 the RTOS heap in heap mode and from static storage in zero-heap mode.
+Both builds link the C performance helper and the same compiled LVGL
+images as the C port.
 
 ## Where to next
 
-- [Index](index.md)
+- [Benchmark overview](index.md)
 - [C port](c.md) · [C++ port](cpp.md) · [Zig port](zig.md)
 - [`bindings/rust/ove/src/lvgl.rs`](https://github.com/Varcain/oveRTOS/tree/main/bindings/rust/ove/src/lvgl.rs) — wrapper module

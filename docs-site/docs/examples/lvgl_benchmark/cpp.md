@@ -2,9 +2,12 @@
 
 Source: `apps/cpp/heap/lvgl_benchmark/src/app.cpp` (both modes).
 
-The C++ port uses oveRTOS's typed LVGL wrappers (`ove::lvgl::*`) for widget construction and `ove::LvglGuard` for RAII locking. Scenes still hit upstream LVGL types where the wrapper doesn't add value (`lv_color_hex`, animation primitives).
+The C++ port aliases `ove::lvgl` as `lv`. It combines typed widget
+methods with direct LVGL calls.
 
 ## Build
+
+Heap mode is the default. Append `_zh` to the target for zero-heap mode.
 
 ```bash
 make qemu.freertos.lvgl_benchmark_cpp
@@ -13,72 +16,47 @@ make && make run
 
 ## Scene construction with the typed wrapper
 
-A scene that builds a rectangle in C++:
+Single rectangle creates a box on the active screen. Each dimension is
+30% of the corresponding parent content dimension. The animation helper
+takes the LVGL pointer returned by `obj.get()`.
 
 ```cpp
-static void rectangle_rounded_create()
+static void single_rectangle_cb(void)
 {
-    auto obj = ove::lvgl::Object(lv_screen_active());
-    obj.size(200, 200).center();
-    obj.style().background_color(0xff0000).radius(20);
+	auto obj = lv::Box::create(lv::Screen::active());
+	obj.remove_style_all();
+	obj.bg_opa(LV_OPA_COVER);
+	obj.center();
+	obj.size(lv_pct(30), lv_pct(30));
+	perf_ffi::color_anim(obj.get());
 }
 ```
-
-`ove::lvgl::Object` wraps `lv_obj_t *`; `.style()` returns a fluent builder for the common style properties. Destructor is intentionally a no-op — LVGL owns the lifetime, the wrapper is a thin handle.
 
 ## Scene table
 
-```cpp
-struct Scene {
-    const char *name;
-    void (*create)();
-    uint32_t fps_avg;   /* filled by next_scene_cb */
-    /* … */
-};
+`scenes` pairs each name with a builder and a duration in milliseconds.
+`next_scene_timer_cb` advances the index, loads the next scene and updates
+the timer period. At the zero-duration entry after scene 16, it deletes
+the timer and builds the summary.
 
-static Scene scenes[] = {
-    { "Empty screen",        empty_create,             0 },
-    { "Rectangle",           rectangle_create,         0 },
-    { "Rectangle, rounded",  rectangle_rounded_create, 0 },
-    /* … */
-};
-```
+When available, the performance observer skips each scene's first accepted
+sample and adds subsequent measurements to that scene's counters.
 
-Same shape as the C port — `auto` and member functions keep call sites compact.
+## Locking
 
-## RAII locking
+The app explicitly pairs `ove_lvgl_lock()` and `ove_lvgl_unlock()` during
+setup and around each graphics tick and handler call. Scene callbacks
+already run under that lock. Avoid taking it again inside a builder.
 
-If you adapt the benchmark to drive a scene from a worker thread, the lock is scope-bound:
+## Memory and assets
 
-```cpp
-{
-    ove::LvglGuard guard;
-    auto card = ove::lvgl::Object(parent);
-    card.size(120, 80).align(LV_ALIGN_CENTER);
-}   /* guard destructor releases lock */
-```
-
-`ove::LvglGuard` is move-deleted; you can't accidentally extend its lifetime by passing it across functions.
-
-## Templates and `constexpr`
-
-Widget builders that take dimensions can be templated when the size is compile-time known:
-
-```cpp
-template <int W, int H>
-static auto card_create(auto parent)
-{
-    auto card = ove::lvgl::Object(parent);
-    card.size(W, H);
-    return card;
-}
-```
-
-The benchmark itself doesn't lean on this (scene sizes are deliberately runtime), but the LVGL gallery does.
+The heap build uses `std::make_unique` for the graphics thread object.
+The zero-heap build uses a static `ove::Thread<16384>`. Both compile the
+C port's avatar and RGB and ARGB image sources.
 
 ## Where to next
 
-- [Index](index.md) — what the benchmark measures
+- [Benchmark overview](index.md) — what the benchmark measures
 - [C port](c.md) — same scenes through the raw LVGL C API
 - [Rust port](rust.md) · [Zig port](zig.md)
 - [`bindings/cpp/ove/lvgl.hpp`](https://github.com/Varcain/oveRTOS/tree/main/bindings/cpp/ove/lvgl.hpp) — the wrapper surface

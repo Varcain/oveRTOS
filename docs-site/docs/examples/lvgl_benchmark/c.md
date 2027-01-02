@@ -2,64 +2,46 @@
 
 Source: `apps/c/heap/lvgl_benchmark/src/app.c` (both modes).
 
-The C port calls the LVGL C API directly through `<ove/lvgl.h>` — `ove_lvgl_lock()` / `ove_lvgl_unlock()` are the only oveRTOS-specific calls; everything else is upstream LVGL.
+The C port builds widgets with LVGL and uses oveRTOS for display setup,
+timing, locking and the graphics thread.
 
 ## Build
 
+Heap mode is the default. Append `_zh` to the target for zero-heap mode.
+
 ```bash
-make qemu.freertos.lvgl_benchmark   # QEMU + FreeRTOS
-make                                 # build
-make run                             # run
+make qemu.freertos.lvgl_benchmark_c
+make && make run
 ```
 
 ## Scene registration
 
-Each scene is a function that builds a tree of LVGL widgets on `lv_screen_active()`:
+The third entry in `scenes` pairs Single rectangle with a 3000 ms period
+and this callback. The rectangle fills 30% of the parent's content width
+and height. `color_anim` animates its background.
 
 ```c
-static void rectangle_create(void)
+static void single_rectangle_cb(void)
 {
-    lv_obj_t *obj = lv_obj_create(lv_screen_active());
-    lv_obj_set_size(obj, 200, 200);
-    lv_obj_center(obj);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(0xff0000), 0);
+	lv_obj_t *obj = lv_obj_create(lv_screen_active());
+	lv_obj_remove_style_all(obj);
+	lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+	lv_obj_center(obj);
+	lv_obj_set_size(obj, lv_pct(30), lv_pct(30));
+	color_anim(obj);
 }
-```
-
-A static table pairs the scene name with its builder:
-
-```c
-static scene_dsc_t scenes[] = {
-    { "Empty screen",            empty_create,             0, 0, 0, 0, 0, 0 },
-    { "Rectangle",               rectangle_create,         0, 0, 0, 0, 0, 0 },
-    { "Rectangle, rounded",      rectangle_rounded_create, 0, 0, 0, 0, 0, 0 },
-    /* … */
-};
 ```
 
 ## Scene rotation
 
-A periodic LVGL timer fires every `scene_time` ms to record metrics and load the next scene:
+`next_scene_timer_cb` advances the index and calls `load_scene` to clear the
+screen and run the next builder. It sets the timer period from `scene_time`.
+The zero-duration entry after scene 16 tells it to delete the timer and
+show the summary.
 
-```c
-static void next_scene_timer_cb(lv_timer_t *timer)
-{
-    /* Record current scene's metrics from LVGL's perf monitor. */
-    scenes[current_scene].fps_avg = ...;
-
-    current_scene++;
-    if (current_scene >= ARRAY_SIZE(scenes)) {
-        summary_create();
-        lv_timer_del(timer);
-        return;
-    }
-
-    lv_obj_clean(lv_screen_active());
-    scenes[current_scene].create_cb();
-}
-```
-
-`lv_timer_*` is LVGL's own timer engine, not `ove_timer_*` — LVGL timers run from `lv_timer_handler()` on the graphics thread, so they're already synchronised with the rest of LVGL.
+When available, the performance observer skips the first accepted sample
+of each scene and accumulates FPS, LVGL busy, render time and flush time
+in that scene's entry.
 
 ## Locking
 
@@ -67,15 +49,16 @@ After successful initialization, the benchmark builds the first scene under
 the LVGL lock and releases it before starting graphics. Later scenes run
 inside the locked handler. Other threads must also lock around widget changes.
 
-```c
-ove_lvgl_lock();
-lv_obj_t *card = lv_obj_create(parent);
-ove_lvgl_unlock();
-```
+The graphics thread holds the lock across `ove_lvgl_tick` and
+`ove_lvgl_handler`, then unlocks before sleeping.
+Heap mode starts the worker with `ove_thread_create`. Zero-heap mode
+uses `OVE_THREAD_INIT_DEFINED` with preallocated `graphics_storage`.
 
 ## Assets
 
-Image scenes use LVGL's compile-time image format. The C array is generated at build time from PNGs and listed in `app.yaml`:
+All four ports compile the same C assets. The three files under
+`src/assets` include LVGL's benchmark image arrays. The C heap build
+lists them in `app.yaml`.
 
 ```yaml
 sources:
@@ -86,11 +69,8 @@ sources:
   - src/assets/benchmark_avatar.c
 ```
 
-The PNG-to-C conversion happens via `scripts/lvgl_img_conv.py` invoked by the build system.
-
 ## Where to next
 
-- The summary table at the end of the run pastes cleanly into `make benchmarks` reports.
-- Compare numbers across bindings: [C++](cpp.md), [Rust](rust.md), [Zig](zig.md).
-- LVGL API: <https://docs.lvgl.io/master/>
-- oveRTOS LVGL integration internals: `bindings/cpp/ove/lvgl.hpp` (the highest-level wrapper still pairs to the raw C API used here).
+- [Benchmark overview](index.md) — scene order and results
+- [C++ port](cpp.md) · [Rust port](rust.md) · [Zig port](zig.md)
+- [LVGL API](https://docs.lvgl.io/master/)
