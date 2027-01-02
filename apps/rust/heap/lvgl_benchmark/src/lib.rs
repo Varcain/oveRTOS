@@ -972,6 +972,10 @@ fn summary_create() {
     table.add_flag(LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
 
     table
+        .bg_color(Color::white())
+        .bg_opa(LV_OPA_COVER)
+        .bg_color_sel(Color::white(), PART_ITEMS)
+        .bg_opa_sel(LV_OPA_COVER, PART_ITEMS)
         .text_color_sel(Color::palette_darken(Palette::BlueGrey, 2), PART_ITEMS)
         .border_color_sel(Color::palette_darken(Palette::BlueGrey, 2), PART_ITEMS);
 

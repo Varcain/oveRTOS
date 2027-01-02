@@ -804,6 +804,10 @@ static void summary_create(void)
 	lv_obj_set_style_pad_bottom(table, 2, LV_PART_ITEMS);
 	lv_obj_set_style_pad_left(table, 4, LV_PART_ITEMS);
 	lv_obj_set_style_pad_right(table, 4, LV_PART_ITEMS);
+	lv_obj_set_style_bg_color(table, lv_color_white(), LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(table, LV_OPA_COVER, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(table, lv_color_white(), LV_PART_ITEMS);
+	lv_obj_set_style_bg_opa(table, LV_OPA_COVER, LV_PART_ITEMS);
 	lv_obj_set_style_text_color(table, lv_palette_darken(LV_PALETTE_BLUE_GREY, 2),
 				    LV_PART_ITEMS);
 	lv_obj_set_style_border_color(table, lv_palette_darken(LV_PALETTE_BLUE_GREY, 2),

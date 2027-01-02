@@ -899,6 +899,10 @@ fn summaryCreate() void {
     c.lv_obj_set_style_pad_bottom(table, 2, c.LV_PART_ITEMS);
     c.lv_obj_set_style_pad_left(table, 4, c.LV_PART_ITEMS);
     c.lv_obj_set_style_pad_right(table, 4, c.LV_PART_ITEMS);
+    c.lv_obj_set_style_bg_color(table, c.lv_color_white(), c.LV_PART_MAIN);
+    c.lv_obj_set_style_bg_opa(table, c.LV_OPA_COVER, c.LV_PART_MAIN);
+    c.lv_obj_set_style_bg_color(table, c.lv_color_white(), c.LV_PART_ITEMS);
+    c.lv_obj_set_style_bg_opa(table, c.LV_OPA_COVER, c.LV_PART_ITEMS);
     c.lv_obj_set_style_text_color(table, c.lv_palette_darken(c.LV_PALETTE_BLUE_GREY, 2), c.LV_PART_ITEMS);
     c.lv_obj_set_style_border_color(table, c.lv_palette_darken(c.LV_PALETTE_BLUE_GREY, 2), c.LV_PART_ITEMS);
     _ = c.lv_obj_add_event_cb(table, benchmark_table_draw_task_cb, c.LV_EVENT_DRAW_TASK_ADDED, null);
