@@ -10,9 +10,9 @@
  * oveRTOS LVGL Rendering Benchmark (C)
  *
  * Reimplements LVGL's benchmark demo scenes using the raw LVGL C API
- * through oveRTOS. 15 rendering scenes stress-test widgets, animations,
+ * through oveRTOS. 16 rendering scenes stress-test widgets, animations,
  * layout, images, and compositing. A summary table shows per-scene
- * FPS / CPU / render / flush metrics.
+ * FPS / LVGL busy / render / flush metrics.
  */
 
 #include "ove/ove.h"
@@ -732,7 +732,8 @@ static void next_scene_timer_cb(lv_timer_t *timer)
 static void sysmon_perf_observer_cb(lv_observer_t *observer, lv_subject_t *subject)
 {
 	benchmark_perf_metrics_t m;
-	benchmark_extract_perf_metrics(lv_subject_get_pointer(subject), &m);
+	if (!benchmark_extract_perf_metrics(lv_subject_get_pointer(subject), &m))
+		return;
 	lv_obj_t *label = lv_observer_get_target(observer);
 
 	char scene_name[64];
@@ -742,7 +743,7 @@ static void sysmon_perf_observer_cb(lv_observer_t *observer, lv_subject_t *subje
 		scene_name[0] = '\0';
 
 	lv_label_set_text_fmt(label,
-			      "%s%u FPS, %u%% CPU\n"
+			      "%s%u FPS, %u%% LVGL busy\n"
 			      "refr. %u ms = %u ms render + %u ms flush",
 			      scene_name, (unsigned)m.fps, (unsigned)m.cpu,
 			      (unsigned)(m.render_avg_time + m.flush_avg_time),
@@ -815,12 +816,12 @@ static void summary_create(void)
 	lv_obj_add_event_cb(table, table_draw_task_event_cb, LV_EVENT_DRAW_TASK_ADDED, NULL);
 
 	lv_table_set_cell_value(table, 0, 0, "Name");
-	lv_table_set_cell_value(table, 0, 1, "Avg. CPU");
+	lv_table_set_cell_value(table, 0, 1, "LVGL busy");
 	lv_table_set_cell_value(table, 0, 2, "Avg. FPS");
 	lv_table_set_cell_value(table, 0, 3, "Avg. time (render + flush)");
 
 	OVE_LOG_INF("Benchmark Summary");
-	OVE_LOG_INF("Name, Avg. CPU, Avg. FPS, Avg. time, render, flush");
+	OVE_LOG_INF("Name, LVGL busy, Avg. FPS, Avg. time, render, flush");
 
 	lv_obj_update_layout(table);
 	int32_t col_w = lv_obj_get_content_width(table) / 4;
@@ -1117,10 +1118,12 @@ void ove_main(void)
 
 #if LV_USE_PERF_MONITOR
 	lv_subject_t *perf_subj = benchmark_get_perf_subject();
-	if (perf_subj)
+	if (perf_subj) {
+		lv_label_set_text(title, "Warming up");
 		lv_subject_add_observer_obj(perf_subj, sysmon_perf_observer_cb, title, NULL);
-	else
+	} else {
 		lv_label_set_text(title, "Perf monitor unavailable");
+	}
 #else
 	lv_label_set_text(title, "LV_USE_PERF_MONITOR is not enabled");
 #endif

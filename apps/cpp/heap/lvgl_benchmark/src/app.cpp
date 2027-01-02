@@ -12,7 +12,7 @@
  * Reimplements LVGL's benchmark demo scenes using the C++ binding API
  * through oveRTOS. 16 rendering scenes stress-test widgets, animations,
  * layout, images, and compositing. A summary table shows per-scene
- * FPS / CPU / render / flush metrics.
+ * FPS / LVGL busy / render / flush metrics.
  */
 
 #include <ove/ove.hpp>
@@ -760,7 +760,8 @@ namespace perf_ffi
 extern "C" void sysmon_perf_observer_cb(lv_observer_t *observer, lv_subject_t *subject)
 {
 	benchmark_perf_metrics_t m;
-	benchmark_extract_perf_metrics(lv_subject_get_pointer(subject), &m);
+	if (!benchmark_extract_perf_metrics(lv_subject_get_pointer(subject), &m))
+		return;
 	lv_obj_t *label = static_cast<lv_obj_t *>(lv_observer_get_target(observer));
 
 	char scene_name[64];
@@ -770,7 +771,7 @@ extern "C" void sysmon_perf_observer_cb(lv_observer_t *observer, lv_subject_t *s
 		scene_name[0] = '\0';
 
 	lv_label_set_text_fmt(label,
-			      "%s%u FPS, %u%% CPU\n"
+			      "%s%u FPS, %u%% LVGL busy\n"
 			      "refr. %u ms = %u ms render + %u ms flush",
 			      scene_name, static_cast<unsigned>(m.fps),
 			      static_cast<unsigned>(m.cpu),
@@ -850,12 +851,12 @@ static void summary_create(void)
 			    LV_EVENT_DRAW_TASK_ADDED, NULL);
 
 	table.cell_value(0, 0, "Name");
-	table.cell_value(0, 1, "Avg. CPU");
+	table.cell_value(0, 1, "LVGL busy");
 	table.cell_value(0, 2, "Avg. FPS");
 	table.cell_value(0, 3, "Avg. time (render + flush)");
 
 	OVE_LOG_INF("Benchmark Summary");
-	OVE_LOG_INF("Name, Avg. CPU, Avg. FPS, Avg. time, render, flush");
+	OVE_LOG_INF("Name, LVGL busy, Avg. FPS, Avg. time, render, flush");
 
 	lv_obj_update_layout(table.get());
 	int32_t col_w = lv_obj_get_content_width(table.get()) / 4;
@@ -1154,11 +1155,13 @@ OVE_MAIN()
 
 #if LV_USE_PERF_MONITOR
 	lv_subject_t *perf_subj = benchmark_get_perf_subject();
-	if (perf_subj)
+	if (perf_subj) {
+		title.text("Warming up");
 		lv_subject_add_observer_obj(perf_subj, perf_ffi::sysmon_perf_observer_cb,
 					    title.get(), NULL);
-	else
+	} else {
 		title.text("Perf monitor unavailable");
+	}
 #else
 	title.text("LV_USE_PERF_MONITOR is not enabled");
 #endif

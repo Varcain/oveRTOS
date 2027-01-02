@@ -7,9 +7,9 @@
 // LVGL Rendering Benchmark (Zig)
 //
 // Reimplements LVGL's benchmark demo scenes using the Zig binding API
-// through oveRTOS. 15 rendering scenes stress-test widgets, animations,
+// through oveRTOS. 16 rendering scenes stress-test widgets, animations,
 // layout, images, and compositing. A summary table shows per-scene
-// FPS / CPU / render / flush metrics.
+// FPS / LVGL busy / render / flush metrics.
 //
 // Style note: scene callbacks intentionally mix the safe `lvgl.*` wrapper
 // (for screen/parent lookup + occasional chained setup) with raw `c.lv_*`
@@ -68,7 +68,7 @@ const BenchPerfMetrics = extern struct {
 };
 
 extern fn benchmark_get_perf_subject() ?*c.lv_subject_t;
-extern fn benchmark_extract_perf_metrics(info: ?*const anyopaque, out: *BenchPerfMetrics) void;
+extern fn benchmark_extract_perf_metrics(info: ?*const anyopaque, out: *BenchPerfMetrics) bool;
 extern fn benchmark_anim_color(obj: *c.lv_obj_t, cb: c.lv_anim_exec_xcb_t) void;
 extern fn benchmark_anim_shake(obj: *c.lv_obj_t, cb: c.lv_anim_exec_xcb_t, y_max: i32, t1: u32, t2: u32) void;
 extern fn benchmark_anim_scroll(obj: *c.lv_obj_t, cb: c.lv_anim_exec_xcb_t, y_max: i32, t: u32) void;
@@ -619,7 +619,7 @@ const scene_ffi = struct {
         if (subject == null) return;
 
         var m: BenchPerfMetrics = undefined;
-        benchmark_extract_perf_metrics(c.lv_subject_get_pointer(subject), &m);
+        if (!benchmark_extract_perf_metrics(c.lv_subject_get_pointer(subject), &m)) return;
 
         if (observer) |obs| {
             const label: ?*c.lv_obj_t = @ptrCast(c.lv_observer_get_target(obs));
@@ -631,7 +631,7 @@ const scene_ffi = struct {
 
                 const name_prefix: [*:0]const u8 = if (name[0] != 0) name else "";
                 const sep: [*:0]const u8 = if (name[0] != 0) ": " else "";
-                const txt = std.fmt.bufPrint(&buf, "{s}{s}{d} FPS, {d}% CPU\nrefr. {d} ms = {d} ms render + {d} ms flush\x00", .{
+                const txt = std.fmt.bufPrint(&buf, "{s}{s}{d} FPS, {d}% LVGL busy\nrefr. {d} ms = {d} ms render + {d} ms flush\x00", .{
                     name_prefix, sep, m.fps, m.cpu, total, m.render_avg_time, m.flush_avg_time,
                 }) catch "benchmark\x00";
                 c.lv_label_set_text(lbl, @ptrCast(txt.ptr));
@@ -908,12 +908,12 @@ fn summaryCreate() void {
     _ = c.lv_obj_add_event_cb(table, benchmark_table_draw_task_cb, c.LV_EVENT_DRAW_TASK_ADDED, null);
 
     c.lv_table_set_cell_value(table, 0, 0, "Name");
-    c.lv_table_set_cell_value(table, 0, 1, "Avg. CPU");
+    c.lv_table_set_cell_value(table, 0, 1, "LVGL busy");
     c.lv_table_set_cell_value(table, 0, 2, "Avg. FPS");
     c.lv_table_set_cell_value(table, 0, 3, "Avg. time (render + flush)");
 
     std.log.info("Benchmark Summary", .{});
-    std.log.info("Name, Avg. CPU, Avg. FPS, Avg. time, render, flush", .{});
+    std.log.info("Name, LVGL busy, Avg. FPS, Avg. time, render, flush", .{});
 
     c.lv_obj_update_layout(table);
     const col_w: i32 = @divTrunc(c.lv_obj_get_content_width(table), 4);
@@ -1068,6 +1068,7 @@ fn appMain() void {
         // Setup performance observer
         const perf_subj = benchmark_get_perf_subject();
         if (perf_subj) |subj| {
+            c.lv_label_set_text(title, "Warming up");
             _ = c.lv_subject_add_observer_obj(subj, scene_ffi.sysmonPerfObserverCb, title, null);
         } else {
             c.lv_label_set_text(title, "Perf monitor unavailable");

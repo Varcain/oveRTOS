@@ -16,6 +16,8 @@
 #ifndef BENCHMARK_PERF_H
 #define BENCHMARK_PERF_H
 
+#include <stdbool.h>
+
 #include "ove/lvgl.h"
 
 #ifdef __cplusplus
@@ -24,7 +26,7 @@ extern "C" {
 
 typedef struct {
 	uint32_t fps;
-	uint32_t cpu;
+	uint32_t cpu; /**< Percentage of time spent in the LVGL timer handler. */
 	uint32_t render_avg_time;
 	uint32_t flush_avg_time;
 } benchmark_perf_metrics_t;
@@ -39,8 +41,9 @@ lv_subject_t *benchmark_get_perf_subject(void);
  * @brief Extract performance metrics from a perf observer callback.
  * @param info  The pointer obtained via lv_subject_get_pointer(subject).
  * @param out   Output metrics struct (zeroed if perf monitor unavailable).
+ * @return True for a usable sample, false during warmup or without the monitor.
  */
-void benchmark_extract_perf_metrics(const void *info, benchmark_perf_metrics_t *out);
+bool benchmark_extract_perf_metrics(const void *info, benchmark_perf_metrics_t *out);
 
 /*
  * Animation helpers — thin wrappers around lv_anim_t for languages where

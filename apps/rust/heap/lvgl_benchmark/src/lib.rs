@@ -9,7 +9,7 @@
 //! Reimplements LVGL's benchmark demo scenes using the oveRTOS Rust
 //! binding API. The scenes stress-test widgets, animations,
 //! layout, images, and compositing. A summary table shows per-scene
-//! FPS / CPU / render / flush metrics.
+//! FPS / LVGL busy / render / flush metrics.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -48,7 +48,7 @@ mod perf_ffi {
         pub(super) static img_benchmark_avatar: ImageDsc;
 
         fn benchmark_get_perf_subject() -> *mut ove::ffi::lv_subject_t;
-        fn benchmark_extract_perf_metrics(info: *const c_void, out: *mut PerfMetrics);
+        fn benchmark_extract_perf_metrics(info: *const c_void, out: *mut PerfMetrics) -> bool;
     }
 
     pub(super) fn lv_pct(x: i32) -> i32 {
@@ -73,12 +73,13 @@ mod perf_ffi {
 
     /// Register `label` to display perf metrics published by LVGL's sysmon.
     /// Returns `true` if the C subject is available. `on_tick` is invoked
-    /// with each sample so callers can accumulate per-scene statistics.
+    /// with each sample after warmup so callers can accumulate per-scene statistics.
     pub fn register_perf_overlay(label: Label, on_tick: fn(PerfMetrics)) -> bool {
         let subj = unsafe { benchmark_get_perf_subject() };
         if subj.is_null() {
             return false;
         }
+        label.set_text("Warming up").expect("LVGL text");
         OVERLAY_LABEL.store(label.as_raw(), Ordering::Release);
         OVERLAY_FN.store(on_tick as *mut _, Ordering::Release);
         unsafe {
@@ -99,7 +100,9 @@ mod perf_ffi {
         let mut m = PerfMetrics::default();
         unsafe {
             let info = ove::ffi::lv_subject_get_pointer(subj);
-            benchmark_extract_perf_metrics(info, &mut m);
+            if !benchmark_extract_perf_metrics(info, &mut m) {
+                return;
+            }
         }
 
         let label_ptr = OVERLAY_LABEL.load(Ordering::Acquire);
@@ -111,7 +114,7 @@ mod perf_ffi {
             if let Some(scene) = SCENES.get(scene_idx) {
                 label
                     .set_text_fmt(format_args!(
-                        "{}: {} FPS, {}% CPU\nrefr. {} ms = {} ms render + {} ms flush",
+                        "{}: {} FPS, {}% LVGL busy\nrefr. {} ms = {} ms render + {} ms flush",
                         scene.name,
                         m.fps,
                         m.cpu,
@@ -123,7 +126,7 @@ mod perf_ffi {
             } else {
                 label
                     .set_text_fmt(format_args!(
-                        "{} FPS, {}% CPU\nrefr. {} ms = {} ms render + {} ms flush",
+                        "{} FPS, {}% LVGL busy\nrefr. {} ms = {} ms render + {} ms flush",
                         m.fps,
                         m.cpu,
                         m.render_avg_time + m.flush_avg_time,
@@ -980,7 +983,7 @@ fn summary_create() {
         .column_count(4)
         .cell_value(0, 0, "Name")
         .expect("LVGL text")
-        .cell_value(0, 1, "Avg. CPU")
+        .cell_value(0, 1, "LVGL busy")
         .expect("LVGL text")
         .cell_value(0, 2, "Avg. FPS")
         .expect("LVGL text")
@@ -988,7 +991,7 @@ fn summary_create() {
         .expect("LVGL text");
 
     log::info!("Benchmark Summary");
-    log::info!("Name, Avg. CPU, Avg. FPS, Avg. time, render, flush");
+    log::info!("Name, LVGL busy, Avg. FPS, Avg. time, render, flush");
 
     table.update_layout();
     let col_w = table.content_width() / 4;

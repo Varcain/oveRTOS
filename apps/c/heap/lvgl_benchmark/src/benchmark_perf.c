@@ -21,13 +21,19 @@ lv_subject_t *benchmark_get_perf_subject(void)
 	return &disp->perf_sysmon_backend.subject;
 }
 
-void benchmark_extract_perf_metrics(const void *info, benchmark_perf_metrics_t *out)
+bool benchmark_extract_perf_metrics(const void *info, benchmark_perf_metrics_t *out)
 {
 	const lv_sysmon_perf_info_t *p = info;
+	/* Skip registration and the first 300 ms update while idle warms up (500 ms). */
+	if (p->calculated.run_cnt < 2)
+		return false;
+
 	out->fps = p->calculated.fps;
-	out->cpu = p->calculated.cpu;
+	/* Sysmon may use OS load instead of LVGL timer activity. */
+	out->cpu = 100U - lv_timer_get_idle();
 	out->render_avg_time = p->calculated.render_avg_time;
 	out->flush_avg_time = p->calculated.flush_avg_time;
+	return true;
 }
 
 #else /* !LV_USE_PERF_MONITOR — stubs so non-C languages link cleanly */
@@ -37,13 +43,14 @@ lv_subject_t *benchmark_get_perf_subject(void)
 	return NULL;
 }
 
-void benchmark_extract_perf_metrics(const void *info, benchmark_perf_metrics_t *out)
+bool benchmark_extract_perf_metrics(const void *info, benchmark_perf_metrics_t *out)
 {
 	(void)info;
 	out->fps = 0;
 	out->cpu = 0;
 	out->render_avg_time = 0;
 	out->flush_avg_time = 0;
+	return false;
 }
 
 #endif /* LV_USE_PERF_MONITOR */
