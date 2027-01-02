@@ -1162,7 +1162,16 @@ fn benchmark_runner() {
     // layout closer to the C binary's, which improves cross-binding
     // benchmark comparability (see C4 caveat in bench report).
     ove::log(b"[I] === oveRTOS Benchmark Suite ===\n");
-    ove::log(b"[I] Iterations: 1000  Warmup: 100\n");
+    ove::log(
+        concat!(
+            "[I] Iterations: ",
+            env!("OVE_BENCH_ITERATIONS"),
+            "  Warmup: ",
+            env!("OVE_BENCH_WARMUP"),
+            "\n"
+        )
+        .as_bytes(),
+    );
 
     let suites: [&CBenchSuite; 11] = [
         &bench_suite_time,

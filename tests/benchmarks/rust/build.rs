@@ -18,18 +18,26 @@ fn main() {
 
     let gen_dir = std::env::var("OVE_GEN_DIR").unwrap_or_default();
     let config_path = format!("{}/ove_config.h", gen_dir);
+    if !gen_dir.is_empty() {
+        println!("cargo:rerun-if-changed={config_path}");
+    }
     let config = std::fs::read_to_string(&config_path).unwrap_or_default();
 
-    for (define_prefix, env_name) in &[
-        ("CONFIG_OVE_BENCHMARK_ITERATIONS", "OVE_BENCH_ITERATIONS"),
-        ("CONFIG_OVE_BENCHMARK_WARMUP", "OVE_BENCH_WARMUP"),
+    // Match the C harness defaults in benchmark.h.
+    for (define, env_name, default) in [
+        (
+            "CONFIG_OVE_BENCHMARK_ITERATIONS",
+            "OVE_BENCH_ITERATIONS",
+            "1000",
+        ),
+        ("CONFIG_OVE_BENCHMARK_WARMUP", "OVE_BENCH_WARMUP", "100"),
     ] {
-        let needle = format!("#define {} ", define_prefix);
-        if let Some(pos) = config.find(&needle) {
-            let rest = &config[pos + needle.len()..];
-            if let Some(val) = rest.split_whitespace().next() {
-                println!("cargo:rustc-env={}={}", env_name, val);
-            }
-        }
+        let prefix = format!("#define {define} ");
+        let value = config
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or(default);
+        println!("cargo:rustc-env={env_name}={value}");
     }
 }
