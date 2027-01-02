@@ -21,7 +21,7 @@ use ove::lvgl::{
     Spinbox, Style, Styleable, Switch, Table, Tabview, Textarea,
 };
 use ove::{Priority, SharedCell, Thread};
-use perf_ffi::lv_pct;
+use perf_ffi::{LV_OBJ_FLAG_FLEX_IN_NEW_TRACK, lv_pct};
 
 // =========================================================================
 //  Perf FFI — thin `#[allow(unsafe_code)]` glue for app-private C helpers
@@ -38,6 +38,7 @@ mod perf_ffi {
     use core::ffi::c_void;
     use core::ptr::addr_of;
     use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+    pub(super) use ove::ffi::LV_OBJ_FLAG_FLEX_IN_NEW_TRACK;
     use ove::lvgl::{self, Animation, ImageDsc, ImageSrc, Label, Layout, Obj, Tabview};
 
     // Generated C image descriptors (shipped by the LVGL C demo).
@@ -222,9 +223,6 @@ const LV_OPA_COVER: u8 = 255;
 const LV_OPA_TRANSP: u8 = 0;
 const LV_OPA_50: u8 = 127;
 const LV_IMAGE_ALIGN_TILE: u32 = 12;
-
-const LV_OBJ_FLAG_FLEX_IN_NEW_TRACK: u32 = 1 << 12;
-const LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS: u32 = 1 << 22;
 
 // =========================================================================
 //  PRNG — deterministic random sequence (matches C reference)
@@ -969,7 +967,6 @@ fn summary_create() {
     table.set_style_text_font(font, PART_ITEMS);
     table.width(lv_pct(100));
     table.max_height(lv_pct(100), PART_MAIN);
-    table.add_flag(LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
 
     table
         .bg_color(Color::white())
