@@ -15,7 +15,6 @@ defconfig:
   - CONFIG_OVE_TIMER=y
 rtos_defconfig:
   freertos@stm32f746g-discovery:
-    # Sized for the F746: its internal SRAM also holds LVGL's 96 KB pool, the 20-line draw
-    # buffer and this app's 16 KB canvas, which the board's 128 KB heap overflows. Peak use on
-    # the real panel is under 6 KB.
+    # Leave internal SRAM for LVGL's 96 KiB pool, the 20-line draw buffer
+    # and the gallery's 8 KiB RGB565 canvas.
     - CONFIG_FREERTOS_TOTAL_HEAP_SIZE=110592

@@ -53,7 +53,9 @@ static lv::State<int> &counter()
 #endif
 
 /* Canvas buffer (persists across page switches). */
-static uint8_t g_canvas_buf[64 * 64 * 4];
+static constexpr auto CANVAS_FORMAT = LV_COLOR_FORMAT_RGB565;
+static constexpr auto CANVAS_BYTES = LV_DRAW_BUF_STRIDE(64, CANVAS_FORMAT) * 64;
+alignas(LV_DRAW_BUF_ALIGN) static uint8_t g_canvas_buf[CANVAS_BYTES]{};
 
 /* ── Navigation state ─────────────────────────────────────────────── */
 
@@ -225,7 +227,7 @@ static void page_image(lv::ObjectView p)
 static void page_canvas(lv::ObjectView p)
 {
 	auto canvas = lv::Canvas::create(p).size(64, 64);
-	canvas.buffer(g_canvas_buf, 64, 64, LV_COLOR_FORMAT_XRGB8888);
+	canvas.buffer(g_canvas_buf, 64, 64, CANVAS_FORMAT);
 	canvas.fill_bg(lv_color_hex(0x202020), LV_OPA_COVER);
 	for (int32_t y = 0; y < 64; y++)
 		for (int32_t x = 0; x < 64; x++)

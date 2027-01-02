@@ -41,7 +41,9 @@ var chart_w: lvgl.Chart = undefined;
 var series_w: lvgl.Series = undefined;
 var counter_state: lvgl.State(i32) = undefined;
 
-var canvas_buf: [64 * 64 * 4]u8 = undefined;
+const canvas_format = ove.ffi.LV_COLOR_FORMAT_RGB565;
+const canvas_bytes = ove.ffi.LV_DRAW_BUF_STRIDE(64, canvas_format) * 64;
+var canvas_buf: [canvas_bytes]u8 align(ove.ffi.LV_DRAW_BUF_ALIGN) = @splat(0);
 var ui_timer: Timer = undefined;
 
 var g_page: i32 = 0;
@@ -185,7 +187,7 @@ fn pImage(c: lvgl.Obj) void {
 
 fn pCanvas(c: lvgl.Obj) void {
     const canvas = lvgl.Canvas.create(c).size(64, 64);
-    _ = canvas.buffer(&canvas_buf, 64, 64, ove.ffi.LV_COLOR_FORMAT_XRGB8888);
+    _ = canvas.buffer(&canvas_buf, 64, 64, canvas_format);
     _ = canvas.fillBg(lvgl.colorHex(0x202020), 255);
     var y: i32 = 0;
     while (y < 64) : (y += 1) {
