@@ -66,3 +66,39 @@ test "dropdown respects selected string capacity" {
 test "roller respects selected string capacity" {
     try checkSelectedStr(ove.lvgl.Roller);
 }
+
+test "LVGL animations move, resize and fade the same object concurrently" {
+    c.lv_init();
+    defer c.lv_deinit();
+    const display = c.lv_display_create(320, 240).?;
+    defer c.lv_display_delete(display);
+    const widget = ove.lvgl.Obj.create(ove.lvgl.screenActive()).size(32, 26).pos(5, 7);
+    defer widget.del();
+    c.lv_obj_set_style_opa(widget.obj, 255, c.LV_PART_MAIN);
+    c.lv_obj_update_layout(widget.obj);
+
+    ove.lvgl.animateX(widget, 128, 300);
+    ove.lvgl.animateY(widget, 97, 300);
+    ove.lvgl.animateWidth(widget, 118, 300);
+    ove.lvgl.animateOpa(widget, 72, 300);
+
+    c.lv_tick_inc(100);
+    c.lv_anim_refr_now();
+    c.lv_obj_update_layout(widget.obj);
+    const x = c.lv_obj_get_x(widget.obj);
+    const y = c.lv_obj_get_y(widget.obj);
+    const width = c.lv_obj_get_width(widget.obj);
+    const opacity = c.lv_obj_get_style_opa(widget.obj, c.LV_PART_MAIN);
+    try testing.expect(x > 5 and x < 128);
+    try testing.expect(y > 7 and y < 97);
+    try testing.expect(width > 32 and width < 118);
+    try testing.expect(opacity < 255 and opacity > 72);
+
+    c.lv_tick_inc(200);
+    c.lv_anim_refr_now();
+    c.lv_obj_update_layout(widget.obj);
+    try testing.expectEqual(128, c.lv_obj_get_x(widget.obj));
+    try testing.expectEqual(97, c.lv_obj_get_y(widget.obj));
+    try testing.expectEqual(118, c.lv_obj_get_width(widget.obj));
+    try testing.expectEqual(72, c.lv_obj_get_style_opa(widget.obj, c.LV_PART_MAIN));
+}

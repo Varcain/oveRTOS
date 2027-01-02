@@ -3781,16 +3781,16 @@ pub fn pathStep() c.lv_anim_path_cb_t {
 }
 
 // Shim callbacks adapting widget setters to the anim exec signature.
-fn animSetXShim(var_: ?*anyopaque, v: i32) callconv(.C) void {
+fn animSetXShim(var_: ?*anyopaque, v: i32) callconv(.c) void {
     c.lv_obj_set_x(@ptrCast(@alignCast(var_)), v);
 }
-fn animSetYShim(var_: ?*anyopaque, v: i32) callconv(.C) void {
+fn animSetYShim(var_: ?*anyopaque, v: i32) callconv(.c) void {
     c.lv_obj_set_y(@ptrCast(@alignCast(var_)), v);
 }
-fn animSetWidthShim(var_: ?*anyopaque, v: i32) callconv(.C) void {
+fn animSetWidthShim(var_: ?*anyopaque, v: i32) callconv(.c) void {
     c.lv_obj_set_width(@ptrCast(@alignCast(var_)), v);
 }
-fn animSetOpaShim(var_: ?*anyopaque, v: i32) callconv(.C) void {
+fn animSetOpaShim(var_: ?*anyopaque, v: i32) callconv(.c) void {
     c.lv_obj_set_style_opa(@ptrCast(@alignCast(var_)), @intCast(v), c.LV_PART_MAIN);
 }
 
