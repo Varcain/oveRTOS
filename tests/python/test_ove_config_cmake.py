@@ -23,6 +23,8 @@ BUNDLE = ["OUTPUT", HEADER, "COMMAND", "bash", UI + "bundle.sh", HEADER, "DEPEND
 PROFILES = {
     "minimal": "",
     "zero": "ZERO_HEAP",
+    "fb": "FB",
+    "fb_zero": "FB ZERO_HEAP",
     "dashboard": "THREAD_STATE_STATS TRACE_STREAM PROFILER NET NET_TLS NET_HTTPD",
     "linux": "LINUX",
     "psram": "LINUX LINUX_QEMU_PSRAM_256M",
@@ -150,14 +152,20 @@ class FirmwareConfigTest(unittest.TestCase):
         dashboard = profile == "dashboard"
         if dashboard:
             sources.append("src/ove_net.c")
-        if profile == "zero" and rtos != "zephyr":
+        if "ZERO_HEAP" in flags and rtos != "zephyr":
             sources.append(COMMON + "ove_heap_lock.c")
-        if profile == "display":
-            sources += ["src/ove_fb.c", "src/ove_ft5336.c"]
-            if (rtos, board) != ("nuttx", AN500):
+        if "FB" in flags:
+            sources.append("src/ove_fb.c")
+            if "FT5336" in flags:
+                sources.append("src/ove_ft5336.c")
+            if "LINUX" not in flags:
+                for module in ("BOARD", "BSP", "QSPI", "I2C", "FT5336"):
+                    self.assertEqual(result["OVE_" + module], ["OFF"])
+            native = board == STM or (board == AN500 and "LINUX" in flags)
+            if rtos != "nuttx" or not native:
                 sources.append("src/ove_fb_stub.c")
         sources.append(backend + "thread.c")
-        if profile == "zero" and rtos != "zephyr":
+        if "ZERO_HEAP" in flags and rtos != "zephyr":
             sources.append(backend + "heap_lock.c")
             if rtos == "nuttx":
                 sources.append(backend + "zh_reserved_heap.c")

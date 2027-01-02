@@ -5,12 +5,9 @@
  *
  * This file is part of oveRTOS.
  *
- * STM32F746G-Discovery Zephyr framebuffer backend for the Linux personality (/dev/fb0).
- * Zephyr's own stm32_ltdc display driver frames a linear 480x272 RGB565 buffer in the SDRAM1
- * region and scans it out continuously, so this backend hands the personality that buffer via
- * display_get_framebuffer(). The personality's /dev/fb0 copies guest pwrite scanlines into the
- * cacheable CPU view; present explicitly flushes those writes for LTDC scanout. Mirrors fb_port.c
- * on FreeRTOS / board_init.c on NuttX.
+ * STM32F746G-Discovery Zephyr framebuffer backend. The stm32_ltdc driver
+ * scans a linear 480x272 RGB565 buffer in SDRAM1. Both native apps and
+ * the Linux personality's /dev/fb0 use this buffer through the HAL.
  */
 
 #include "ove_config.h"
@@ -65,12 +62,7 @@ void *ove_hal_fb_buffer(void)
 
 void ove_hal_fb_present(int x, int y, int w, int h)
 {
-	/* Clean (flush) the framebuffer's dirty D-cache lines to SDRAM. The privileged /dev/fb0
-	 * writer and the guest both see SDRAM through Normal WBWA mappings, so pixels can remain in
-	 * cache while the LTDC bus master reads physical SDRAM. Called from the run-loop tick 16 ms
-	 * after a redraw's first write, which coalesces its scanline writes into one push. The
-	 * CPU-only guest program pool needs no such maintenance because coordinator and guest share
-	 * one coherent cacheable view. */
+	/* Flush dirty D-cache lines because LTDC reads physical SDRAM. */
 	uint8_t *fb = display_get_framebuffer(g_disp);
 	if (!fb || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > FB_W || y + h > FB_H)
 		return;

@@ -5,16 +5,13 @@
  *
  * This file is part of oveRTOS.
  *
- * STM32F746G-Discovery NuttX board bring-up for I2C3, the Linux personality's
- * QSPI-XIP rootfs and LTDC framebuffer. Put the N25Q128A QSPI NOR into memory-mapped
- * mode at 0x90000000 (read-only, the NOR is already programmed) so the personality
- * can XIP its rootfs from external flash, and add the FMC read-pipe delay the LTDC
- * needs. Runs from ove_hal_board_init (ove_board_init -> before ove_main / the
- * rootfs parse). Mirrors the FreeRTOS bsp.c bsp_qspi_init + bsp_sdram_fixup.
+ * STM32F746G-Discovery NuttX board bring-up for I2C3 and the Linux
+ * personality's QSPI-XIP rootfs, plus the raw LTDC framebuffer HAL.
+ * NuttX board startup configures SDRAM timing and initializes LTDC.
  */
 
 #include <nuttx/config.h>
-#include "ove_config.h" /* CONFIG_OVE_FB (via the app's DEV_FB select) — not in nuttx/config.h */
+#include "ove_config.h"
 #include <stdint.h>
 #if defined(CONFIG_OVE_I2C)
 #if !defined(CONFIG_STM32F7_I2C3) || !defined(CONFIG_I2C_DRIVER)
@@ -126,19 +123,19 @@ static void qspi_rootfs_memmap(void)
 #endif
 
 #if defined(CONFIG_OVE_FB)
-/* Framebuffer backend for the personality's /dev/fb0.  NuttX's own LTDC driver (fb_register at
- * board_late_initialize, CONFIG_STM32F7_LTDC) already frames a 480x272 RGB565 buffer at
- * LCD_FB_START (0xC0000000, == CONFIG_STM32F7_LTDC_FB_BASE) in SDRAM and scans it out
- * continuously, so this just hands the personality that buffer. The seam excludes its first 1 MB
- * SDRAM subregion from the WBWA pool mapping, leaving the framebuffer Device/non-cacheable, so
- * present needs no cache maintenance. These live in board_init.c — not a separate fb_port.c — so they LINK:
- * NuttX puts the app sources in an archive, and a strong override is only pulled if the object is
- * referenced; ove_board_init references ove_hal_board_init (below), pulling this whole object, so
- * these strong ove_hal_fb_* win over the weak ove_fb.c stubs.  A standalone fb_port.c would not be
- * pulled (its only symbols are the weak-overridden ove_hal_fb_*, already resolved by ove_fb.c). */
+/* NuttX registers /dev/fb0 in board_late_initialize(). Its LTDC driver
+ * centers the plane in the reserved region, so the region must fit the
+ * plane exactly for the raw buffer to start at FB_BASE. */
 #define FB_BASE OVE_MEMORY_SDRAM_START
 
 #include <arch/board/board.h> /* BOARD_LTDC_WIDTH / BOARD_LTDC_HEIGHT */
+#if !defined(CONFIG_BOARD_LATE_INITIALIZE) || !defined(CONFIG_VIDEO_FB) || \
+	!defined(CONFIG_STM32F7_FMC) || !defined(CONFIG_STM32F7_LTDC)
+#error "OVE_FB requires NuttX late board initialization, framebuffer, FMC and LTDC"
+#endif
+#if !defined(CONFIG_STM32F7_LTDC_L1_RGB565) || defined(CONFIG_STM32F7_LTDC_L2)
+#error "OVE_FB requires a single RGB565 LTDC layer"
+#endif
 #ifndef OVE_DISPLAY_FORMAT_RGB565
 #error "this framebuffer backend drives RGB565 only (board.yaml display.color_format)"
 #endif
@@ -146,10 +143,13 @@ _Static_assert(BOARD_LTDC_WIDTH == OVE_DISPLAY_WIDTH && BOARD_LTDC_HEIGHT == OVE
 	       "board.yaml display size differs from NuttX's board.h LTDC panel");
 _Static_assert(CONFIG_STM32F7_LTDC_FB_BASE == OVE_MEMORY_SDRAM_START,
 	       "NuttX's LTDC framebuffer must sit at the start of board.yaml's SDRAM");
+_Static_assert(CONFIG_STM32F7_LTDC_FB_SIZE ==
+		       OVE_DISPLAY_WIDTH * OVE_DISPLAY_HEIGHT * OVE_DISPLAY_BPP,
+	       "NuttX's LTDC reservation must exactly fit the framebuffer");
 
 int ove_hal_fb_init(void)
 {
-	return OVE_OK; /* NuttX started LTDC scanout of FB_BASE at board_late_initialize */
+	return OVE_OK; /* Assumes successful native framebuffer registration. */
 }
 
 void *ove_hal_fb_buffer(void)
@@ -173,17 +173,13 @@ void ove_hal_fb_present(int x, int y, int w, int h)
 	(void)y;
 	(void)w;
 	(void)h;
-	/* No-op: LTDC scans continuously and lxp_mpu_init() deliberately excludes
-	 * [0xC0000000, 0xC0100000) from its cacheable pool region. The framebuffer
-	 * therefore retains Device/non-cacheable attributes with D-cache enabled. */
+	/* LTDC scans continuously from non-cacheable SDRAM. The Linux
+	 * personality keeps the first MiB outside its cacheable pool. */
 }
 #endif /* CONFIG_OVE_FB */
 
-/* The board's ove_hal_board_init.  The BOARD backend (nuttx_board.c's stub) is excluded from the
- * link when this file is compiled (board CMakeLists), so this is the sole definition — and
- * ove_board_init() references it, which force-pulls this object (and its ove_hal_fb_* above) into
- * the NuttX app link.  Runs from ove_app_run before ove_main(), i.e. before demo_body parses the
- * rootfs at 0x90000000. */
+/* With OVE_BOARD enabled, ove_app_run calls this through ove_board_init
+ * before ove_main can access I2C3 or parse the rootfs. */
 int ove_hal_board_init(void)
 {
 #if defined(CONFIG_OVE_I2C)

@@ -41,7 +41,7 @@ target_sources(app PRIVATE
     ${OVE_BACKEND_SOURCES}
 )
 
-# Linux-personality framebuffer backend (/dev/fb0) over Zephyr's LTDC display driver.
+# Raw framebuffer over Zephyr's LTDC display driver.
 if(OVE_FB)
     target_sources(app PRIVATE ${OVE_BOARD_DIR}/fb_port.c)
 endif()

@@ -318,6 +318,19 @@ CONFIG_LV_USE_FLEX=y
 {% endif %}
 {% endif %}
 
+{% if get_bool("CONFIG_OVE_BOARD_STM32F746G_DISCO") and get_bool("CONFIG_OVE_FB") %}
+# fb_port.c uses a single RGB565 framebuffer in external SDRAM.
+{% if not get_bool("CONFIG_OVE_LVGL") %}
+CONFIG_DISPLAY=y
+{% endif %}
+{% if not get_bool("CONFIG_OVE_LINUX") %}
+CONFIG_MEMC=y
+{% endif %}
+CONFIG_STM32_LTDC=y
+CONFIG_STM32_LTDC_RGB565=y
+CONFIG_STM32_LTDC_FB_NUM=1
+{% endif %}
+
 {% if config.get("CONFIG_OVE_LINUX") == True %}
 # Linux personality (Cortex-M): run a loaded program unprivileged and trap its
 # svc. CONFIG_USERSPACE gives unprivileged user threads + MPU memory domains;
@@ -435,15 +448,6 @@ CONFIG_HEAP_MEM_POOL_SIZE=8192
 CONFIG_FLASH=y
 CONFIG_FLASH_STM32_QSPI=y
 CONFIG_STM32_MEMMAP=y
-{% if get_bool("CONFIG_OVE_FB") %}
-# lvbench on the panel: the LTDC display. The ove-linux-fb.overlay re-enables the display
-# nodes and applies display-active FMC timing.
-CONFIG_DISPLAY=y
-CONFIG_STM32_LTDC=y
-# board.yaml display.color_format; fb_port.c rejects any other format.
-CONFIG_STM32_LTDC_RGB565=y
-CONFIG_STM32_LTDC_FB_NUM=1
-{% endif %}
 # Enable the Cortex-M7 I-cache. Zephyr's stm32f7 soc init calls sys_cache_instr_enable() /
 # sys_cache_data_enable(), but both are no-ops unless CONFIG_CACHE_MANAGEMENT is set — so the M7
 # boots with caches OFF and the guest program (text XIP'd from an embedded flash CPIO or QSPI NOR)

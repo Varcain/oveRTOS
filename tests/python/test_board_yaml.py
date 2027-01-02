@@ -13,6 +13,8 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import kconfiglib
@@ -312,6 +314,36 @@ class MemoryTest(unittest.TestCase):
 
 
 class DisplayTest(unittest.TestCase):
+    def test_zephyr_framebuffer_options(self):
+        from ove.configure.templates import generate_configs
+
+        stm = "STM32F746G_DISCO"
+        panel = ["DISPLAY=y", "MEMC=y", "STM32_LTDC=y", "STM32_LTDC_RGB565=y",
+                 "STM32_LTDC_FB_NUM=1"]
+        for board, flags, expected in (
+            (stm, "", []),
+            (stm, "FB", panel),
+            (stm, "FB ZERO_HEAP", panel),
+            (stm, "LVGL", ["DISPLAY=y"]),
+            (stm, "FB LVGL", panel),
+            (stm, "LINUX FB", panel),
+            (stm, "LINUX FB LVGL", panel),
+            (stm, "LINUX", ["DISPLAY=n", "MEMC=y"]),
+            ("QEMU_MPS2_AN500", "FB", []),
+            ("QEMU_MPS2_AN500", "LINUX FB", ["MEMC=y"]),
+            ("QEMU_MPS2_AN521", "FB", []),
+        ):
+            with self.subTest(board=board, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                keys = ["RTOS_ZEPHYR", f"BOARD_{board}", *flags.split()]
+                config = {"CONFIG_OVE_" + key: True for key in keys}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    generate_configs(SimpleNamespace(config=config, gen_dir=tmp, ove_dir=TREE,
+                                                     board_name=None, board_dir=None, toolchain_dir=None))
+                lines = (Path(tmp) / "prj.conf").read_text().splitlines()
+                self.assertCountEqual(
+                    [line.removeprefix("CONFIG_") for line in lines if line.startswith(
+                        ("CONFIG_DISPLAY=", "CONFIG_MEMC=", "CONFIG_STM32_LTDC"))], expected)
+
     def test_board_desc_names_the_pixel_format(self):
         from ove.configure.board_desc import _generate_board_desc_header
 
