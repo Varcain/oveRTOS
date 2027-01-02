@@ -31,6 +31,8 @@
 //! reacquisition can extend elapsed time.
 
 const std = @import("std");
+const Io = std.Io;
+const io = @import("io.zig");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
@@ -187,36 +189,52 @@ pub fn Stream(comptime size: usize) type {
             return c.ove_stream_space_available(self.handle);
         }
 
-        // ----- std.io.GenericReader / GenericWriter integration -----
-        //
-        // `recv` / `send` are forever-blocking and infallible (panic on
-        // substrate programming-bug codes), so the `Reader.Error` /
-        // `Writer.Error` set is the empty `error{}` — every `std.io`
-        // consumer (`bufferedReader`, line parsers, codecs) composes
-        // with `Stream(N)` without an outer error union.
+        pub const Reader = struct {
+            owner: *const Self,
+            interface: Io.Reader,
 
-        const StreamReader = std.io.GenericReader(*const Self, error{}, struct {
-            fn read(self: *const Self, buf: []u8) error{}!usize {
-                return self.recv(buf);
+            fn stream(r: *Io.Reader, _: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+                if (limit == .nothing) return 0;
+                const self: *Reader = @alignCast(@fieldParentPtr("interface", r));
+                const buf = try io.refill(r, limit);
+                r.end += self.owner.recv(buf);
+                return 0;
             }
-        }.read);
+        };
 
-        const StreamWriter = std.io.GenericWriter(*const Self, error{}, struct {
-            fn write(self: *const Self, buf: []const u8) error{}!usize {
-                return self.send(buf);
+        pub const Writer = struct {
+            owner: *const Self,
+            interface: Io.Writer,
+
+            fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+                const self: *Writer = @alignCast(@fieldParentPtr("interface", w));
+                const bytes = io.firstSpan(w, data, splat) orelse return 0;
+                return w.consume(self.owner.send(bytes));
             }
-        }.write);
+        };
 
-        /// `std.io.GenericReader` view of this stream — forever-blocking
-        /// `recv` is wired as the read backend.
-        pub fn reader(self: *const Self) StreamReader {
-            return .{ .context = self };
+        /// Borrows this stream and a nonempty buffer. Prefetch removes
+        /// bytes from the ring using forever-blocking recv.
+        pub fn reader(self: *const Self, buffer: []u8) Reader {
+            std.debug.assert(buffer.len != 0);
+            return .{
+                .owner = self,
+                .interface = .{
+                    .buffer = buffer,
+                    .seek = 0,
+                    .end = 0,
+                    .vtable = &.{ .stream = Reader.stream },
+                },
+            };
         }
 
-        /// `std.io.GenericWriter` view of this stream — forever-blocking
-        /// `send` is wired as the write backend.
-        pub fn writer(self: *const Self) StreamWriter {
-            return .{ .context = self };
+        /// Borrows this stream and buffer. Flush before relying on delivery.
+        /// Pass &.{} for immediate writes. Uses forever-blocking send.
+        pub fn writer(self: *const Self, buffer: []u8) Writer {
+            return .{
+                .owner = self,
+                .interface = .{ .buffer = buffer, .vtable = &.{ .drain = Writer.drain } },
+            };
         }
     };
 }

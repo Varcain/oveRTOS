@@ -11,6 +11,8 @@
 //! when `CONFIG_OVE_FS` is enabled.
 
 const std = @import("std");
+const Io = std.Io;
+const io = @import("io.zig");
 const c = @import("c.zig").raw;
 const err = @import("error.zig");
 const Error = err.Error;
@@ -129,30 +131,68 @@ pub const File = struct {
         try err.fromCode(c.ove_fs_sync(self.handle));
     }
 
-    // ----- std.io.GenericReader / GenericWriter integration -----
+    pub const Reader = struct {
+        file: File,
+        interface: Io.Reader,
+        err: ?Error = null,
 
-    const FileReader = std.io.GenericReader(File, Error, struct {
-        fn read(self: File, buf: []u8) Error!usize {
-            return File.read(self, buf);
+        fn stream(r: *Io.Reader, _: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+            if (limit == .nothing) return 0;
+            const self: *Reader = @alignCast(@fieldParentPtr("interface", r));
+            const buf = try io.refill(r, limit);
+            const n = self.file.read(buf) catch |e| {
+                self.err = e;
+                return error.ReadFailed;
+            };
+            if (n == 0) return error.EndOfStream;
+            r.end += n;
+            return 0;
         }
-    }.read);
+    };
 
-    const FileWriter = std.io.GenericWriter(File, Error, struct {
-        fn write(self: File, buf: []const u8) Error!usize {
-            return File.write(self, buf);
+    pub const Writer = struct {
+        file: File,
+        interface: Io.Writer,
+        err: ?Error = null,
+
+        fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+            const self: *Writer = @alignCast(@fieldParentPtr("interface", w));
+            const bytes = io.firstSpan(w, data, splat) orelse return 0;
+            const n = self.file.write(bytes) catch |e| {
+                self.err = e;
+                return error.WriteFailed;
+            };
+            if (n == 0) {
+                self.err = error.Io;
+                return error.WriteFailed;
+            }
+            return w.consume(n);
         }
-    }.write);
+    };
 
-    /// `std.io.GenericReader` view of this file.  `Reader.Error =
-    /// ove.Error` since the substrate FS layer can fail at runtime
-    /// (I/O errors, EOF signalled via `Ok(0)`).
-    pub fn reader(self: File) FileReader {
-        return .{ .context = self };
+    /// Borrows the file and a nonempty buffer. Prefetch advances the file
+    /// position. Inspect Reader.err after ReadFailed.
+    pub fn reader(self: File, buffer: []u8) Reader {
+        std.debug.assert(buffer.len != 0);
+        return .{
+            .file = self,
+            .interface = .{
+                .buffer = buffer,
+                .seek = 0,
+                .end = 0,
+                .vtable = &.{ .stream = Reader.stream },
+            },
+        };
     }
 
-    /// `std.io.GenericWriter` view of this file.
-    pub fn writer(self: File) FileWriter {
-        return .{ .context = self };
+    /// Borrows the file and buffer. Pass &.{} for immediate writes.
+    /// Flush before syncing, seeking or closing. Writer.err retains the
+    /// backend error or error.Io if a nonempty write made no progress.
+    pub fn writer(self: File, buffer: []u8) Writer {
+        return .{
+            .file = self,
+            .interface = .{ .buffer = buffer, .vtable = &.{ .drain = Writer.drain } },
+        };
     }
 };
 

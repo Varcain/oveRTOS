@@ -192,15 +192,38 @@ const log = std.log.scoped(.producer);
 log.info("queue at {*}", .{&queue});
 ```
 
-## `std.io` integration
+## `std.Io` integration
 
-`Stream(N).reader()` / `Stream(N).writer()` return `std.io.GenericReader` / `std.io.GenericWriter`. Same for `fs.File`. Compose with every std-shaped reader chain:
+In Zig 0.16, pass a buffer to `reader` or `writer` on `ove.Stream(N)` or
+`ove.fs.File`. Use the adapter's `.interface` in place. Pass its address
+to functions expecting a `*std.Io.Reader` or `*std.Io.Writer`.
 
 ```zig
-const stream = try ove.Stream(256).create(allocator, .{});
-const w = stream.writer();
-try std.fmt.format(w, "value = {d}\n", .{42});
+var stream = try ove.Stream(256).create(allocator, 1);
+defer stream.deinit();
+
+var out: [32]u8 = undefined;
+var writer = stream.writer(&out);
+try writer.interface.print("value = {d}\n", .{42});
+try writer.interface.flush();
+
+var in: [32]u8 = undefined;
+var reader = stream.reader(&in);
+const line = try reader.interface.takeDelimiterInclusive('\n');
+std.debug.assert(std.mem.eql(u8, line, "value = 42\n"));
 ```
+
+Keep the owner and buffers alive and stationary during use. Keep the adapter
+in place while borrowing its interface. Readers require a nonempty buffer.
+Prefetch advances the file position or removes bytes from the ring. Finish
+using buffered data before switching to direct operations. Stream adapters
+use forever-blocking `send` and `recv`. Use trigger 1 for byte parsing.
+
+Use `writer(&.{})` for immediate writes. Flush buffered writes before
+switching direction, seeking, syncing or closing. Flushing does not call
+`File.sync`. After `ReadFailed` or `WriteFailed`, check the File adapter's
+`.err` for the underlying error. A nonempty write that makes no progress
+sets `.err` to `error.Io`. File EOF returns `error.EndOfStream` on `takeByte`.
 
 ## Key APIs demonstrated
 

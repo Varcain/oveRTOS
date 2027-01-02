@@ -1990,7 +1990,7 @@ fn testFsDirOpenNonexistentFails() !void {
 }
 
 // ---------------------------------------------------------------------------
-// Stream tests (7)
+// Stream tests (10)
 // ---------------------------------------------------------------------------
 
 fn testStreamCreateDestroy() !void {
@@ -2016,6 +2016,25 @@ fn testStreamSendReceive() !void {
     const received = try s.recvFor(&buf, .millis(1000));
     try expectEqual(usize, 4, received);
     try expect(std.mem.eql(u8, buf[0..4], &data));
+}
+
+fn testStreamIo() !void {
+    var s = try ove.Stream(32).create(test_allocator, 1);
+    defer s.deinit();
+    var out: [8]u8 = undefined;
+    var writer = s.writer(&out);
+    try writer.interface.print("n={d}", .{42});
+    try expect(s.bytesAvailable() == 0);
+    try writer.interface.flush();
+    try expect(s.bytesAvailable() == 4);
+    var immediate = s.writer(&.{});
+    try immediate.interface.writeAll("!");
+    try expect(s.bytesAvailable() == 5);
+    var in: [2]u8 = undefined;
+    var reader = s.reader(&in);
+    try expect(std.mem.eql(u8, try reader.interface.take(2), "n="));
+    try reader.interface.discardAll(1);
+    try expect(std.mem.eql(u8, try reader.interface.take(2), "2!"));
 }
 
 fn testStreamBytesAvailable() !void {
@@ -2638,6 +2657,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .name = "create_destroy", .func = testStreamCreateDestroy },
         .{ .name = "deinit_idempotent", .func = testStreamDeinitIdempotent },
         .{ .name = "send_receive", .func = testStreamSendReceive },
+        .{ .name = "io", .func = testStreamIo },
         .{ .name = "bytes_available", .func = testStreamBytesAvailable },
         .{ .name = "space_available", .func = testStreamSpaceAvailable },
         .{ .name = "reset", .func = testStreamReset },
