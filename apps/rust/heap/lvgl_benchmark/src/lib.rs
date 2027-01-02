@@ -7,7 +7,7 @@
 //! LVGL Rendering Benchmark (Rust)
 //!
 //! Reimplements LVGL's benchmark demo scenes using the oveRTOS Rust
-//! binding API. 15 rendering scenes stress-test widgets, animations,
+//! binding API. The scenes stress-test widgets, animations,
 //! layout, images, and compositing. A summary table shows per-scene
 //! FPS / CPU / render / flush metrics.
 
@@ -101,12 +101,11 @@ mod perf_ffi {
             let Ok(scene_idx) = SCENE.try_get() else {
                 return;
             };
-            if scene_idx < 15 {
-                let name = SCENES[scene_idx].name;
+            if let Some(scene) = SCENES.get(scene_idx) {
                 label
                     .set_text_fmt(format_args!(
                         "{}: {} FPS, {}% CPU\nrefr. {} ms = {} ms render + {} ms flush",
-                        name,
+                        scene.name,
                         m.fps,
                         m.cpu,
                         m.render_avg_time + m.flush_avg_time,
@@ -145,6 +144,10 @@ mod perf_ffi {
         SLIDESHOW_TV.store(tv.as_raw(), Ordering::Release);
         SLIDESHOW_IDX.store(0, Ordering::Release);
         start_tab_anim(tab);
+    }
+
+    pub(super) fn clear_slideshow() {
+        SLIDESHOW_TV.store(core::ptr::null_mut(), Ordering::Release);
     }
 
     fn start_tab_anim(tab: Obj) {
@@ -303,7 +306,7 @@ struct SceneStats {
     measurement_cnt: u32,
 }
 
-static SCENES: [SceneDsc; 17] = [
+const SCENES: &[SceneDsc] = &[
     SceneDsc::new("Empty screen", empty_screen_cb, 3000),
     SceneDsc::new("Moving wallpaper", moving_wallpaper_cb, 3000),
     SceneDsc::new("Single rectangle", single_rectangle_cb, 3000),
@@ -328,7 +331,6 @@ static SCENES: [SceneDsc; 17] = [
         5000,
     ),
     SceneDsc::new("Widgets demo", widgets_demo_cb, 20000),
-    SceneDsc::new("", empty_screen_cb, 0),
 ];
 
 // =========================================================================
@@ -336,14 +338,14 @@ static SCENES: [SceneDsc; 17] = [
 // =========================================================================
 
 static SCENE: SharedCell<usize> = SharedCell::new(0);
-static STATS: SharedCell<[SceneStats; 17]> = SharedCell::new(
+static STATS: SharedCell<[SceneStats; SCENES.len()]> = SharedCell::new(
     [SceneStats {
         cpu_avg_usage: 0,
         fps_avg: 0,
         render_avg_time: 0,
         flush_avg_time: 0,
         measurement_cnt: 0,
-    }; 17],
+    }; SCENES.len()],
 );
 
 ove::shared!(STYLE_RED: Style);
@@ -432,7 +434,7 @@ fn set_row_wrap(scr: Obj, main: FlexAlign, cross: FlexAlign, track: FlexAlign) {
 }
 
 // =========================================================================
-//  Scene callbacks — 15 scenes
+//  Scene callbacks
 // =========================================================================
 
 fn empty_screen_cb() {
@@ -879,8 +881,9 @@ fn widgets_demo_cb() {
 //  Scene management
 // =========================================================================
 
-fn load_scene(idx: usize) {
+fn load_scene(idx: usize) -> Option<u32> {
     let scr = lvgl::screen_active();
+    perf_ffi::clear_slideshow();
     // SAFETY: Only scene widgets live here. The scene timer and overlay
     // are separate and LVGL cancels the scene's animations on deletion.
     #[allow(unsafe_code)]
@@ -905,9 +908,9 @@ fn load_scene(idx: usize) {
 
     rnd_reset();
 
-    if idx < 15 {
-        (SCENES[idx].create_cb)();
-    }
+    let scene = SCENES.get(idx)?;
+    (scene.create_cb)();
+    Some(scene.scene_time)
 }
 
 fn next_scene_tick() {
@@ -917,9 +920,11 @@ fn next_scene_tick() {
     }) else {
         return;
     };
-    load_scene(acti);
-
-    if acti >= 15 || SCENES[acti].scene_time == 0 {
+    if let Some(scene_time) = load_scene(acti) {
+        if let Some(t) = SCENE_TIMER.try_get() {
+            t.period(scene_time);
+        }
+    } else {
         // SAFETY: LVGL serializes ticks under its lock. This plain function
         // callback holds no borrow of the timer wrapper on the final tick.
         #[allow(unsafe_code)]
@@ -927,18 +932,15 @@ fn next_scene_tick() {
             SCENE_TIMER.shutdown()
         };
         summary_create();
-    } else if let Some(t) = SCENE_TIMER.try_get() {
-        t.period(SCENES[acti].scene_time);
     }
 }
 
 fn perf_tick(m: PerfMetrics) {
     let Ok(cur) = SCENE.try_get() else { return };
-    if cur >= 15 {
-        return;
-    }
     let _ = STATS.try_with_mut(|stats| {
-        let scene = &mut stats[cur];
+        let Some(scene) = stats.get_mut(cur) else {
+            return;
+        };
         if scene.measurement_cnt != 0 {
             scene.cpu_avg_usage += m.cpu;
             scene.fps_avg += m.fps;
@@ -999,12 +1001,12 @@ fn summary_create() {
     let mut total_flush: i32 = 0;
     let mut valid: i32 = 0;
 
-    for i in 0..15u32 {
-        let idx = i as usize;
-        let name = SCENES[idx].name;
+    for (idx, (scene, stat)) in SCENES.iter().zip(&stats).enumerate() {
+        let i = idx as u32;
+        let name = scene.name;
         table.cell_value(i + 2, 0, name).expect("LVGL text");
 
-        if stats[idx].measurement_cnt <= 1 {
+        if stat.measurement_cnt <= 1 {
             table
                 .cell_value(i + 2, 1, "N/A")
                 .expect("LVGL text")
@@ -1013,11 +1015,11 @@ fn summary_create() {
                 .cell_value(i + 2, 3, "N/A")
                 .expect("LVGL text");
         } else {
-            let cnt = stats[idx].measurement_cnt - 1;
-            let cpu = stats[idx].cpu_avg_usage / cnt;
-            let fps = stats[idx].fps_avg / cnt;
-            let render = stats[idx].render_avg_time / cnt;
-            let flush = stats[idx].flush_avg_time / cnt;
+            let cnt = stat.measurement_cnt - 1;
+            let cpu = stat.cpu_avg_usage / cnt;
+            let fps = stat.fps_avg / cnt;
+            let render = stat.render_avg_time / cnt;
+            let flush = stat.flush_avg_time / cnt;
 
             table
                 .cell_value_fmt(i + 2, 1, format_args!("{} %", cpu))
@@ -1165,9 +1167,7 @@ fn app_main() {
             .font(lvgl::font_montserrat_14())
             .width(lv_pct(100));
 
-        load_scene(0);
-
-        let scene_time = SCENES[0].scene_time;
+        let scene_time = load_scene(0).expect("benchmark needs a scene");
         SCENE_TIMER.init(lvgl::Timer::new_fn(next_scene_tick, scene_time));
 
         if !perf_ffi::register_perf_overlay(title, perf_tick) {
