@@ -25,6 +25,7 @@
 #ifndef CONFIG_OVE_ZERO_HEAP
 #include <memory>
 #endif
+#include <etl/macros.h>
 #include <etl/string.h>
 #include <etl/string_stream.h>
 
@@ -199,11 +200,13 @@ static void page_chart(lv::ObjectView p)
 
 static void page_table(lv::ObjectView p)
 {
+	static constexpr char version[] = ETL_STRINGIFY(LVGL_VERSION_MAJOR) "." ETL_STRINGIFY(
+		LVGL_VERSION_MINOR) "." ETL_STRINGIFY(LVGL_VERSION_PATCH);
 	auto table = lv::Table::create(p).column_count(2).row_count(4);
 	table.column_width(0, 120).column_width(1, 120);
 	table.cell_value(0, 0, "Key").cell_value(0, 1, "Value");
 	table.cell_value(1, 0, "Language").cell_value(1, 1, "C++");
-	table.cell_value(2, 0, "LVGL").cell_value(2, 1, "9.2");
+	table.cell_value(2, 0, "LVGL").cell_value(2, 1, version);
 	table.cell_value(3, 0, "RTOS").cell_value(3, 1, "oveRTOS");
 	table.max_height(LV_PCT(100)).center();
 }

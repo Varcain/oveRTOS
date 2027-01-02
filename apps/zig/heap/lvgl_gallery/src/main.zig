@@ -178,11 +178,16 @@ fn pChart(c: lvgl.Obj) void {
 }
 
 fn pTable(c: lvgl.Obj) void {
+    const version = std.fmt.comptimePrint("{d}.{d}.{d}", .{
+        ove.ffi.LVGL_VERSION_MAJOR,
+        ove.ffi.LVGL_VERSION_MINOR,
+        ove.ffi.LVGL_VERSION_PATCH,
+    });
     const t = lvgl.Table.create(c).columnCount(2).rowCount(4);
     _ = t.columnWidth(0, 120).columnWidth(1, 120)
         .cellValue(0, 0, "Key").cellValue(0, 1, "Value")
         .cellValue(1, 0, "Language").cellValue(1, 1, "Zig")
-        .cellValue(2, 0, "LVGL").cellValue(2, 1, "9.2")
+        .cellValue(2, 0, "LVGL").cellValue(2, 1, version)
         .cellValue(3, 0, "RTOS").cellValue(3, 1, "oveRTOS");
     _ = t.maxHeight(lvgl.PCT(100), lvgl.PART_MAIN).center();
 }

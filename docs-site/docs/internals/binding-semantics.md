@@ -1260,6 +1260,7 @@ widget tree explicitly with `.del()`. LVGL timer wrappers own their timers.
 
 | Contract | C++ | Rust | Zig |
 |---|---|---|---|
+| LVGL header version | C/C++ macros `LVGL_VERSION_MAJOR`, `LVGL_VERSION_MINOR`, `LVGL_VERSION_PATCH` | `const fn lvgl::version() -> (u32, u32, u32)` | `ove.ffi.LVGL_VERSION_*` |
 | Thread-safety lock | `LvglGuard` (RAII) | `lock() -> LvglGuard` (`Drop`) | `lock() -> LvglGuard` (`defer .deinit()`) |
 | `init()` | `int` (raw rc) | `Result<()>` | `Error!void` |
 | `tick(ms)` / `handler()` | `void` | `void` | `void` |

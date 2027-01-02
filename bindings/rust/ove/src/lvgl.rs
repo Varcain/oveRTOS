@@ -45,6 +45,16 @@ use core::pin::Pin;
 //  Constants
 // =========================================================================
 
+/// Returns the LVGL header version as `(major, minor, patch)`.
+/// Requires no initialization or LVGL lock.
+pub const fn version() -> (u32, u32, u32) {
+    (
+        bindings::LVGL_VERSION_MAJOR,
+        bindings::LVGL_VERSION_MINOR,
+        bindings::LVGL_VERSION_PATCH,
+    )
+}
+
 /// LVGL alignment constant: default (inherit from parent).
 pub const ALIGN_DEFAULT: u8 = 0;
 /// LVGL alignment constant: align to the top-left of the parent.

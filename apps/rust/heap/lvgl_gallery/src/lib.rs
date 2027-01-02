@@ -273,6 +273,7 @@ fn p_chart(c: Obj) {
 }
 
 fn p_table(c: Obj) {
+    let (major, minor, patch) = lvgl::version();
     let t = Table::create(c).column_count(2).row_count(4);
     t.column_width(0, 120)
         .column_width(1, 120)
@@ -286,7 +287,7 @@ fn p_table(c: Obj) {
         .expect("LVGL text")
         .cell_value(2, 0, "LVGL")
         .expect("LVGL text")
-        .cell_value(2, 1, "9.2")
+        .cell_value_fmt(2, 1, format_args!("{major}.{minor}.{patch}"))
         .expect("LVGL text")
         .cell_value(3, 0, "RTOS")
         .expect("LVGL text")

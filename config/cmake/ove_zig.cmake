@@ -303,6 +303,9 @@ file(WRITE \"${ZIG_SIZES_HDR}\" \"\${_HDR}\")\n"
     # ── Collect Zig source files for dependency tracking ─────────────────
     file(GLOB_RECURSE ZIG_APP_SOURCES CONFIGURE_DEPENDS "${APP_ZIG_SRC_DIR}/*.zig")
     file(GLOB_RECURSE ZIG_OVE_SOURCES CONFIGURE_DEPENDS "${OVE_ZIG_BINDINGS}/src/*.zig")
+    if(OVE_LVGL)
+        list(APPEND ZIG_OVE_SOURCES "${_LVGL_INC}/lv_version.h")
+    endif()
 
     # ── Build the Zig library ────────────────────────────────────────────
     # We use `zig build-lib` to compile a static library from the app's

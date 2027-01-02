@@ -37,6 +37,19 @@ fn value(label: Label) -> String {
 }
 
 #[test]
+fn version_matches_lvgl_headers() {
+    const VERSION: (u32, u32, u32) = ove::lvgl::version();
+    assert_eq!(
+        VERSION,
+        (
+            ove::ffi::LVGL_VERSION_MAJOR,
+            ove::ffi::LVGL_VERSION_MINOR,
+            ove::ffi::LVGL_VERSION_PATCH,
+        )
+    );
+}
+
+#[test]
 fn native_state_conversions() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     struct Percent(u8);

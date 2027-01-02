@@ -382,6 +382,7 @@ fn main() {
             .expect("LVGL_INCLUDE_PATH env var must be set by build system");
         let lvgl_parent = env::var("LVGL_PARENT_PATH")
             .expect("LVGL_PARENT_PATH env var must be set by build system");
+        println!("cargo:rerun-if-changed={lvgl_include}/lv_version.h");
         builder = builder
             .parse_callbacks(Box::new(LvglCommentCallbacks))
             .clang_args([format!("-I{lvgl_include}"), format!("-I{lvgl_parent}")])
@@ -428,6 +429,7 @@ fn main() {
             .allowlist_type("lv_grid_align_t")
             .allowlist_type("lv_screen_load_anim_t")
             .allowlist_type("lv_opa_t")
+            .allowlist_var("LVGL_VERSION_(MAJOR|MINOR|PATCH)")
             .allowlist_var("LV_ALIGN_.*")
             .allowlist_var("LV_SCR_LOAD_ANIM_.*")
             .allowlist_var("LV_EVENT_.*")

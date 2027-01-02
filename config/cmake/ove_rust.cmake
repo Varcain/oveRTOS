@@ -157,6 +157,9 @@ function(ove_build_rust_crate TARGET)
         "${OVE_DIR}/bindings/rust/ove-macros/src/*.rs"
         "${OVE_DIR}/bindings/rust/ove-allocator/src/*.rs"
     )
+    if(OVE_LVGL)
+        list(APPEND OVE_CRATE_SOURCES "${LVGL_INC_PATH}/lv_version.h")
+    endif()
 
     # App build.rs is optional (bindgen may live in shared crate)
     set(APP_BUILD_RS_DEP "")
