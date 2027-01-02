@@ -61,13 +61,13 @@ else()
     ove_nuttx_build_lvgl()
 endif()
 
-# Board source for the personality's QSPI-XIP rootfs + LTDC /dev/fb0 (real-panel LVGL).
+# Board source for I2C3 registration, the QSPI-XIP rootfs and LTDC /dev/fb0.
 # board_init.c provides ove_hal_board_init AND (when OVE_FB) the ove_hal_fb_* backend. Exclude the
 # BOARD backend stub so board_init.c is the sole ove_hal_board_init — ove_board_init references it,
 # which force-pulls this object (and its strong fb overrides) into the NuttX app archive link (a
 # standalone fb source would not be pulled — the weak ove_fb.c stubs would win). nuttx_add_
 # application SRCS needs an absolute path (the board dir is copied under nuttx-apps).
-if(OVE_QSPI)
+if(OVE_QSPI OR OVE_I2C)
     ove_nuttx_exclude_backends(BOARD)
     ove_nuttx_add_sources(${CMAKE_CURRENT_LIST_DIR}/src/board_init.c)
 endif()

@@ -5,8 +5,8 @@
  *
  * This file is part of oveRTOS.
  *
- * STM32F746G-Discovery NuttX board bring-up for the Linux personality's QSPI-XIP
- * rootfs + LTDC framebuffer: put the on-board N25Q128A QSPI NOR into memory-mapped
+ * STM32F746G-Discovery NuttX board bring-up for I2C3, the Linux personality's
+ * QSPI-XIP rootfs and LTDC framebuffer. Put the N25Q128A QSPI NOR into memory-mapped
  * mode at 0x90000000 (read-only, the NOR is already programmed) so the personality
  * can XIP its rootfs from external flash, and add the FMC read-pipe delay the LTDC
  * needs. Runs from ove_hal_board_init (ove_board_init -> before ove_main / the
@@ -16,7 +16,10 @@
 #include <nuttx/config.h>
 #include "ove_config.h" /* CONFIG_OVE_FB (via the app's DEV_FB select) — not in nuttx/config.h */
 #include <stdint.h>
-#if defined(CONFIG_OVE_FT5336)
+#if defined(CONFIG_OVE_I2C)
+#if !defined(CONFIG_STM32F7_I2C3) || !defined(CONFIG_I2C_DRIVER)
+#error "OVE_I2C requires NuttX STM32F7_I2C3 and I2C_DRIVER for /dev/i2c2"
+#endif
 #include <nuttx/i2c/i2c_master.h>
 #endif
 #include <nuttx/spi/qspi.h> /* qspi_meminfo_s / qspi_cmdinfo_s + QSPI_* ops + QSPIMEM_/QSPICMD_ */
@@ -36,16 +39,18 @@ extern struct qspi_dev_s *stm32f7_qspi_initialize(int intf);
 extern void stm32f7_qspi_enter_memorymapped(struct qspi_dev_s *dev,
 					    const struct qspi_meminfo_s *meminfo, uint32_t lpto);
 
-#if defined(CONFIG_OVE_FT5336)
+#if defined(CONFIG_OVE_I2C)
 /* NuttX numbers STM32 peripherals from one, while ove's portable I2C instances
  * are zero-based. Expose physical I2C3 as /dev/i2c2 for nuttx_i2c.c. */
 extern struct i2c_master_s *stm32_i2cbus_initialize(int port);
+extern int stm32_i2cbus_uninitialize(struct i2c_master_s *dev);
 
-static void touch_i2c_register(void)
+static void board_i2c3_register(void)
 {
 	struct i2c_master_s *i2c = stm32_i2cbus_initialize(3);
-	if (i2c != NULL)
-		(void)i2c_register(i2c, 2);
+	/* A registered device keeps the bus reference for the board's lifetime. */
+	if (i2c != NULL && i2c_register(i2c, 2) < 0)
+		(void)stm32_i2cbus_uninitialize(i2c);
 }
 #endif
 
@@ -181,8 +186,8 @@ void ove_hal_fb_present(int x, int y, int w, int h)
  * rootfs at 0x90000000. */
 int ove_hal_board_init(void)
 {
-#if defined(CONFIG_OVE_FT5336)
-	touch_i2c_register();
+#if defined(CONFIG_OVE_I2C)
+	board_i2c3_register();
 #endif
 #if defined(CONFIG_OVE_LINUX_ROOTFS_QSPI)
 	qspi_rootfs_memmap();

@@ -4,7 +4,7 @@
 #
 # This file is part of oveRTOS.
 
-"""Tests for rtos_menuconfig delta handling and Zephyr config merging."""
+"""Tests for rtos_menuconfig delta handling and native config merging."""
 
 import contextlib
 import io
@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ove import rtos_menuconfig
+from ove.workspace import parse_dotconfig
 
 
 class MenuconfigDeltaTest(unittest.TestCase):
@@ -82,6 +83,32 @@ class MenuconfigDeltaTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as exc:
             self._run_delta(lambda *_a, **_kw: SimpleNamespace(returncode=2))
         self.assertEqual(exc.exception.code, 2)
+
+
+class NuttxBoardOverlayTest(unittest.TestCase):
+    def test_f746_i2c_controller_and_timeout(self):
+        tree = Path(__file__).resolve().parents[2]
+        board = "stm32f746g-discovery"
+        benchmark = tree / "tests/benchmarks/c/heap"
+        with tempfile.TemporaryDirectory() as gen:
+            (Path(gen) / "nuttx_defconfig").touch()
+            ws = SimpleNamespace(gen_dir=gen, board_name=board,
+                                 board_dir=tree / "boards" / board)
+            for enabled, linux, app, ticks in (
+                (False, False, None, None),
+                (True, False, None, 3),
+                (True, True, None, 25),
+                (True, False, benchmark, 25),
+            ):
+                with self.subTest(i2c=enabled, linux=linux, app=app):
+                    ws.config = {"CONFIG_OVE_I2C": enabled, "CONFIG_OVE_LINUX": linux}
+                    ws.app_dir = app
+                    cfg = parse_dotconfig(rtos_menuconfig.merge_rtos_config_layers(ws, "nuttx"))
+                    for key in ("I2C", "I2C_DRIVER", "STM32F7_I2C3", "I2C_POLLED"):
+                        self.assertEqual(cfg.get("CONFIG_" + key, False), enabled, key)
+                    self.assertEqual(cfg.get("CONFIG_STM32F7_I2CTIMEOMS"), 25 if enabled else None)
+                    self.assertEqual(cfg.get("CONFIG_STM32F7_I2CTIMEOTICKS"), ticks)
+                    self.assertEqual(cfg.get("CONFIG_USEC_PER_TICK"), 1000 if linux or app else None)
 
 
 class WriteZephyrMergedConfTest(unittest.TestCase):

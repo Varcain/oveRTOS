@@ -1,0 +1,10 @@
+# Portable instance 2 uses I2C3 on PH7 (SCL) and PH8 (SDA).
+CONFIG_I2C=y
+CONFIG_I2C_DRIVER=y
+CONFIG_STM32F7_I2C3=y
+CONFIG_I2C_POLLED=y
+
+# Round 25 ms up to three default 10 ms ticks. Overlays changing
+# USEC_PER_TICK must also adjust I2CTIMEOTICKS, as the Linux overlay does.
+CONFIG_STM32F7_I2CTIMEOMS=25
+CONFIG_STM32F7_I2CTIMEOTICKS=3

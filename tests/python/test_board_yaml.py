@@ -130,6 +130,25 @@ class BoardKconfigTest(unittest.TestCase):
         self.assertEqual(self._sym("OVE_BOARD_NAME"), "qemu-mps2-an521")
         self.assertEqual(self._sym("OVE_FT5336"), "n")
 
+    def test_i2c_requires_board_init_only_on_nuttx_f746(self):
+        for name in ("OVE_FT5336", "OVE_BSP", "OVE_BOARD"):
+            self.kconf.syms[name].set_value(0)
+        self.kconf.syms["OVE_I2C"].set_value(2)
+        for rtos in RTOSES:
+            with self.subTest(rtos=rtos):
+                self.kconf.syms[f"OVE_RTOS_{rtos.upper()}"].set_value(2)
+                self.assertEqual(self._sym("OVE_BOARD_NAME"), "stm32f746g-discovery")
+                self.assertEqual(self._sym("OVE_I2C"), "y")
+                self.assertEqual(self._sym("OVE_BOARD"), "y" if rtos == "nuttx" else "n")
+
+        self.kconf.syms["OVE_RTOS_NUTTX"].set_value(2)
+        self.kconf.syms["OVE_I2C"].set_value(0)
+        self.assertEqual(self._sym("OVE_BOARD"), "n")
+        self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
+        self.kconf.syms["OVE_I2C"].set_value(2)
+        self.assertEqual(self._sym("OVE_BOARD_NAME"), "qemu-mps2-an500")
+        self.assertEqual(self._sym("OVE_BOARD"), "n")
+
     def test_board_kconfig_attributes(self):
         self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         self.assertEqual(self._sym("OVE_SIM"), "y")

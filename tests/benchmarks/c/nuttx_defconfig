@@ -10,3 +10,7 @@
 # 1 kHz tick costs ~0.1% CPU on Cortex-M7 @ 216 MHz (one SysTick ISR
 # every 216 000 cycles); negligible for benchmarking purposes.
 CONFIG_USEC_PER_TICK=1000
+
+# Keep the STM32F7 I2C timeout at 25 ms with the benchmark's 1 ms tick.
+# ove:optional
+CONFIG_STM32F7_I2CTIMEOTICKS=25

@@ -32,6 +32,13 @@ with `I2C_M_NOSTOP` to preserve the public repeated-start contract.
 
 ## Configuration
 
+On STM32F746G-Discovery with NuttX, enabling `CONFIG_OVE_I2C` selects
+board initialization and registers I2C3 as `/dev/i2c2` (instance 2).
+Reserve PH7 (SCL) and PH8 (SDA) even when no portable handle is open.
+The polled driver uses a fixed timeout of three 10 ms ticks by default.
+Linux and benchmark profiles use 25 ticks of 1 ms each. If you override
+`CONFIG_USEC_PER_TICK`, adjust `CONFIG_STM32F7_I2CTIMEOTICKS` to match.
+
 <!-- ove:body -->
 ```c
 struct ove_i2c_cfg {

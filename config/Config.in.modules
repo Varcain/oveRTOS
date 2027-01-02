@@ -734,6 +734,7 @@ config OVE_I2C
     bool "I2C bus master"
     default n
     select OVE_SYNC
+    select OVE_BOARD if OVE_RTOS_NUTTX && OVE_BOARD_STM32F746G_DISCO
     help
       I2C master driver with standard/fast/fast-plus speed,
       register-level convenience APIs, and thread-safe bus locking.
