@@ -14,3 +14,6 @@ defconfig:
   - CONFIG_OVE_BSP=y
   - CONFIG_OVE_LVGL=y
   - CONFIG_OVE_TIMER=y
+rtos_defconfig:
+  zephyr:
+    - CONFIG_ZEPHYR_LV_MEM_POOL_SIZE=98304

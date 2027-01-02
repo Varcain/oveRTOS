@@ -38,6 +38,13 @@ make && make run
 
 On embedded targets (`qemu.freertos.lvgl_gallery_cpp`, `stm32f746.freertos.lvgl_gallery_cpp`, etc.) the build is identical — the same gallery code lights up the QEMU framebuffer or the Discovery board's display.
 
+On Zephyr, the gallery reserves a dedicated 96 KiB static LVGL pool to
+cover page transitions such as Table to List. This costs 80 KiB more RAM
+than the 16 KiB default, even in zero-heap builds. The kernel heap is
+unchanged. For an existing workspace, regenerate the configuration from
+fragments (for example, `make stm32f746.zephyr.lvgl_gallery_cpp_heap`)
+before rebuilding.
+
 ## Live demo
 
 The gallery's browser demos are not yet built for the docs site: [C++](demo:freertos/lvgl_gallery_cpp_heap){:target="_blank"} · [Rust](demo:freertos/lvgl_gallery_rust_heap){:target="_blank"} · [Zig](demo:freertos/lvgl_gallery_zig_heap){:target="_blank"}.

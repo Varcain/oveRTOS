@@ -17,3 +17,5 @@ rtos_defconfig:
     # Leave internal SRAM for LVGL's 96 KiB pool, the 20-line draw buffer
     # and the gallery's 8 KiB RGB565 canvas.
     - CONFIG_FREERTOS_TOTAL_HEAP_SIZE=110592
+  zephyr:
+    - CONFIG_ZEPHYR_LV_MEM_POOL_SIZE=98304

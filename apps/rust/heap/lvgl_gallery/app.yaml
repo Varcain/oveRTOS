@@ -18,3 +18,5 @@ rtos_defconfig:
     # buffer and this app's 16 KB canvas, which the board's 128 KB heap overflows. Peak use on
     # the real panel is under 6 KB.
     - CONFIG_FREERTOS_TOTAL_HEAP_SIZE=110592
+  zephyr:
+    - CONFIG_ZEPHYR_LV_MEM_POOL_SIZE=98304
