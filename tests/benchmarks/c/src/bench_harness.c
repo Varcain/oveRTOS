@@ -322,11 +322,15 @@ void bench_run_case(const bench_case_t *bc, bench_result_t *result)
 		bc->setup(NULL);
 
 	unsigned int inner = bc->inner_iters ? bc->inner_iters : 1;
+	if (bc->check && inner != 1)
+		goto failed;
 
 	/* Warmup */
 	for (unsigned int i = 0; i < warmup; i++) {
 		for (unsigned int j = 0; j < inner; j++)
 			bc->run(NULL);
+		if (bc->check && !bc->check())
+			goto failed;
 	}
 
 #if CONFIG_OVE_BENCHMARK_PERCENTILES || CONFIG_OVE_BENCHMARK_NOISE_AUDIT
@@ -347,6 +351,8 @@ void bench_run_case(const bench_case_t *bc, bench_result_t *result)
 		for (unsigned int j = 0; j < inner; j++)
 			bc->run(NULL);
 		uint64_t end = bench_timestamp();
+		if (bc->check && !bc->check())
+			goto failed;
 
 		uint64_t elapsed = bench_elapsed_ns(start, end) / inner;
 
@@ -399,4 +405,11 @@ void bench_run_case(const bench_case_t *bc, bench_result_t *result)
 	if (sample_count > 0)
 		compute_percentiles(sample_buffer, sample_count, result);
 #endif
+	return;
+
+failed:
+	if (bc->teardown)
+		bc->teardown(NULL);
+	memset(result, 0, sizeof(*result));
+	g_bench_failures++;
 }

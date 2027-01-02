@@ -242,12 +242,14 @@ add_executable(ove_test_bench_stats
     benchmarks/test_stats.c
     benchmarks/c/src/bench_harness.c
     benchmarks/c/src/bench_output.c
+    benchmarks/c/src/bench_workqueue.c
 )
 target_include_directories(ove_test_bench_stats PRIVATE
     ${OVE_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR} ${POSIX_CORE_DIR}/include
     ${OVE_ROOT}/backends/common benchmarks/c/include
 )
 target_compile_definitions(ove_test_bench_stats PRIVATE
+    CONFIG_OVE_ZERO_HEAP=1
     _GNU_SOURCE CONFIG_OVE_BENCHMARK_WARMUP=0 CONFIG_OVE_BENCHMARK_PERCENTILES=1
     CONFIG_OVE_BENCHMARK_NOISE_AUDIT=1 CONFIG_OVE_BENCHMARK_OUTPUT_JSON=1
 )

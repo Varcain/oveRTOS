@@ -78,6 +78,7 @@ pub const CBenchCase = extern struct {
     iterations: u32,
     /// For sub-µs cases: ×N inner reps per timestamp pair (0 = 1).
     inner_iters: u32,
+    check: ?*const fn () callconv(.c) c_int,
 };
 
 /// Mirrors C `bench_suite_t`. Construct via [`makeSuite`].
@@ -111,6 +112,7 @@ pub const CaseSpec = struct {
     teardown: ?*const fn () void = null,
     iterations: u32 = 0,
     inner_iters: u32 = 0,
+    check: ?*const fn () callconv(.c) c_int = null,
 };
 
 /// Build a `CBenchCase` from a spec. Comptime — each invocation synthesises
@@ -135,6 +137,7 @@ pub fn case(comptime spec: CaseSpec) CBenchCase {
         .teardown = if (spec.teardown != null) &Tramps.teardownTramp else null,
         .iterations = spec.iterations,
         .inner_iters = spec.inner_iters,
+        .check = spec.check,
     };
 }
 
@@ -173,6 +176,7 @@ pub fn caseAudited(comptime suite_tag: [:0]const u8, comptime spec: CaseSpec) CB
         .teardown = if (spec.teardown != null) &Tramps.teardownTramp else null,
         .iterations = spec.iterations,
         .inner_iters = spec.inner_iters,
+        .check = spec.check,
     };
 }
 

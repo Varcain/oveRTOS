@@ -37,7 +37,6 @@ use ove::{
 // =========================================================================
 
 fn wq_work_handler() {
-    WQ_WORK_EXECUTED.store(true, core::sync::atomic::Ordering::Relaxed);
     if let Some(sem) = WQ_WORK_SEM.try_get() {
         sem.release();
     }
@@ -908,11 +907,11 @@ bench_suite!(
 // =========================================================================
 
 ove::shared!(WQ_BENCH: Workqueue);
-ove::shared!(WQ_WORK: Work<'static>);
+ove::shared_mut!(WQ_WORK: Work<'static>);
 ove::shared!(WQ_WORK_SEM: Semaphore);
 #[cfg(not(zero_heap))]
 ove::shared!(WQ_MEM: Workqueue);
-static WQ_WORK_EXECUTED: AtomicBool = AtomicBool::new(false);
+static WQ_RECEIVED: AtomicBool = AtomicBool::new(false);
 
 fn workqueue_is_enabled() -> bool {
     true
@@ -930,21 +929,28 @@ fn wq_submit_setup() {
 }
 
 fn wq_submit_run() {
-    WQ_WORK_EXECUTED.store(false, Ordering::Relaxed);
-    if let (Some(w), Some(sem)) = (WQ_WORK.try_get(), WQ_WORK_SEM.try_get()) {
-        let _ = w.submit();
-        let _ = sem.try_acquire_for(core::time::Duration::from_millis(1000));
-    }
+    let received = WQ_WORK.get().submit().is_ok()
+        && WQ_WORK_SEM
+            .get()
+            .try_acquire_for(core::time::Duration::from_secs(1))
+            .is_ok();
+    WQ_RECEIVED.store(received, Ordering::Relaxed);
+}
+
+fn wq_submit_check() -> bool {
+    // SAFETY: The serial runner's submit borrow ended. Only the semaphore
+    // is accessed by the callback, never the Rust work owner.
+    WQ_RECEIVED.load(Ordering::Relaxed)
+        && unsafe { WQ_WORK.get_mut() }.cancel() == Err(ove::Error::Inval)
 }
 
 fn wq_submit_teardown() {
     // SAFETY: Only the runner borrows the owner. The handler borrows
     // just the semaphore and runs against stable native storage.
-    let mut work = unsafe { WQ_WORK.take() }.unwrap();
-    work.close().unwrap();
-    drop(work);
-    // SAFETY: The handler has drained and the queue borrow has ended.
     unsafe {
+        WQ_WORK.get_mut().close().unwrap();
+        WQ_WORK.shutdown();
+        // The handler has drained and the queue borrow has ended.
         WQ_BENCH.shutdown();
         WQ_WORK_SEM.shutdown();
     }
@@ -983,6 +989,7 @@ bench_case!(static WQ_SUBMIT_EXECUTE: BenchCase = {
     setup: wq_submit_setup,
     teardown: wq_submit_teardown,
     iterations: 500,
+    check: wq_submit_check,
 });
 
 bench_suite!(

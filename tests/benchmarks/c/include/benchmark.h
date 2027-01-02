@@ -57,6 +57,9 @@ typedef struct {
 	 * divide elapsed by inner_iters before recording, amortising the
 	 * timer cost across multiple operations.  Default 0 = treat as 1. */
 	unsigned int inner_iters;
+	/* Optional unbatched latency/throughput check after each warmup or
+	 * end timestamp. Zero rejects the entire case (result count zero). */
+	int (*check)(void);
 } bench_case_t;
 
 /* One snapshot of running mean / stddev at an iteration-count

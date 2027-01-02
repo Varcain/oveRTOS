@@ -835,14 +835,13 @@ var wq_bench_wq: ove.Workqueue(2048) = undefined;
 var wq_bench_wq_in: bool = false;
 var wq_bench_work: ove.Work = undefined;
 var wq_bench_work_in: bool = false;
-var wq_work_executed: volatile_int = volatile_int.init(0);
+var wq_received: bool = false;
 var wq_work_sem: ove.Semaphore = undefined;
 var wq_work_sem_in: bool = false;
 var wq_mem_wq: ove.Workqueue(2048) = undefined;
 var wq_mem_wq_in: bool = false;
 
 fn workHandler() void {
-    wq_work_executed.store(1, .release);
     wq_work_sem.post();
 }
 
@@ -864,9 +863,15 @@ fn wqSubmitSetup() void {
     wq_bench_work_in = true;
 }
 fn wqSubmitRun() void {
-    wq_work_executed.store(0, .release);
-    wq_bench_work.submit() catch {};
-    wq_work_sem.timedWait(.millis(1000)) catch {};
+    wq_received = false;
+    wq_bench_work.submit() catch return;
+    wq_work_sem.timedWait(.millis(1000)) catch return;
+    wq_received = true;
+}
+fn wqSubmitCheck() callconv(.c) c_int {
+    if (!wq_received) return 0;
+    wq_bench_work.cancel() catch |err| return @intFromBool(err == error.Inval);
+    return 0;
 }
 fn wqSubmitTeardown() void {
     if (wq_bench_work_in) wq_bench_work.deinit() catch @panic("workqueue cleanup failed");
@@ -893,7 +898,7 @@ fn workqueueIsEnabled() bool {
 
 const wq_case_memory = bench.CaseSpec{ .name = "memory", .kind = .memory, .run = &wqMemoryRun, .teardown = &wqMemoryTeardown };
 const wq_case_create_destroy = bench.CaseSpec{ .name = "create_destroy", .kind = .latency, .run = &wqCreateDestroyRun, .iterations = 200 };
-const wq_case_submit_execute = bench.CaseSpec{ .name = "submit_execute", .kind = .latency, .run = &wqSubmitRun, .setup = &wqSubmitSetup, .teardown = &wqSubmitTeardown, .iterations = 500 };
+const wq_case_submit_execute = bench.CaseSpec{ .name = "submit_execute", .kind = .latency, .run = &wqSubmitRun, .setup = &wqSubmitSetup, .teardown = &wqSubmitTeardown, .iterations = 500, .check = &wqSubmitCheck };
 
 const wq_cases_full = [_]bench.CBenchCase{
     bench.caseAudited("workqueue", wq_case_memory),

@@ -9,7 +9,6 @@
 #include <ove/ove.hpp>
 #include "ove_bench.hpp"
 
-#include <atomic>
 #include <chrono>
 #include <optional>
 
@@ -20,11 +19,10 @@ using BenchWQ = ove::Workqueue<2048>;
 static std::optional<BenchWQ> bench_wq;
 static std::optional<ove::Work> bench_work;
 static std::optional<ove::Semaphore> work_sem;
-static std::atomic<bool> work_executed{false};
+static bool received;
 
 static void work_handler()
 {
-	work_executed.store(true, std::memory_order_release);
 	work_sem->release();
 }
 
@@ -50,9 +48,15 @@ static void wq_submit_setup()
 
 static void wq_submit_run()
 {
-	work_executed.store(false, std::memory_order_release);
-	(void)bench_work->submit();
-	(void)work_sem->try_acquire_for(1s);
+	received = bench_work->submit() && work_sem->try_acquire_for(1s);
+}
+
+static int wq_submit_check()
+{
+	if (!received)
+		return 0;
+	auto result = bench_work->cancel();
+	return !result && result.error() == ove::Error::Inval;
 }
 
 static void wq_submit_teardown()
@@ -106,6 +110,7 @@ static constexpr bench::CaseSpec wq_submit_spec{
 	.setup = &wq_submit_setup,
 	.teardown = &wq_submit_teardown,
 	.iterations = 500,
+	.check = &wq_submit_check,
 };
 
 static constexpr bench_case_t workqueue_cases[] = {

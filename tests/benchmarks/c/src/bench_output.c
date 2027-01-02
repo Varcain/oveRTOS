@@ -35,6 +35,11 @@ void bench_print_header(const char *suite_name)
 
 void bench_print_result(const bench_case_t *bc, const bench_result_t *result)
 {
+	if (bc->check && !result->count) {
+		OVE_LOG("| %-27s | FAILED   | no timings recorded                           |\n",
+			bc->name);
+		return;
+	}
 	if (bc->type == BENCH_TYPE_MEMORY) {
 		if (result->heap_delta >= 0) {
 			OVE_LOG("| %-27s | %-8s |"
@@ -173,6 +178,8 @@ void bench_emit_suite_json(const bench_suite_t *suite, const bench_case_t *cases
 	char json_buf[896];
 	int emitted = 0;
 	for (unsigned int i = 0; i < n; i++) {
+		if (cases[i].check && !results[i].count)
+			continue;
 		int payload_len =
 			json_case_format(json_buf, sizeof(json_buf), &cases[i], &results[i]);
 		/* Skipping a case (format failure or buffer overflow) must NOT
@@ -197,6 +204,8 @@ void bench_emit_suite_json(const bench_suite_t *suite, const bench_case_t *cases
 	 * actually dropped (emitted < n); json_case_format is pure formatting. */
 	if (emitted < (int)n) {
 		for (unsigned int i = 0; i < n; i++) {
+			if (cases[i].check && !results[i].count)
+				continue;
 			int payload_len = json_case_format(json_buf, sizeof(json_buf), &cases[i],
 							   &results[i]);
 			if (payload_len <= 0 || (size_t)payload_len >= sizeof(json_buf))

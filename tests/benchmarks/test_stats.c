@@ -137,6 +137,107 @@ static void check_durations(void)
 	}
 }
 
+/* Model a worker preempted after the semaphore post, before returning idle. */
+static ove_work_fn handler;
+static int active, posted;
+static unsigned int submits, takes, drains, reject_at;
+
+int ove_sem_init(ove_sem_t *sem, ove_sem_storage_t *mem, unsigned int initial, unsigned int max)
+{
+	*sem = (ove_sem_t)mem;
+	posted = initial;
+	return OVE_OK;
+}
+
+int ove_workqueue_init(ove_workqueue_t *queue, ove_workqueue_storage_t *mem, const char *name,
+		       ove_prio_t priority, size_t size, void *stack)
+{
+	*queue = (ove_workqueue_t)mem;
+	return OVE_OK;
+}
+
+int ove_work_bind_static(ove_work_t *work, ove_work_storage_t *mem, ove_workqueue_t queue,
+			 ove_work_fn fn)
+{
+	*work = (ove_work_t)mem;
+	handler = fn;
+	return OVE_OK;
+}
+
+int ove_work_schedule(ove_work_t work)
+{
+	submits++;
+	now_ns += 5;
+	if (active || submits == reject_at)
+		return OVE_ERR_BUSY;
+	active = 1;
+	handler(work);
+	return OVE_OK;
+}
+
+void ove_sem_give(ove_sem_t sem)
+{
+	CHECK(!posted);
+	posted = 1;
+}
+
+int ove_sem_take(ove_sem_t sem, uint64_t timeout)
+{
+	takes++;
+	if (!posted) {
+		now_ns += timeout;
+		return OVE_ERR_TIMEOUT;
+	}
+	posted = 0;
+	now_ns += 10;
+	return OVE_OK;
+}
+
+int ove_work_cancel(ove_work_t work)
+{
+	drains++;
+	now_ns += 5000;
+	active = 0;
+	return OVE_ERR_INVAL;
+}
+
+void ove_work_deinit(ove_work_t work)
+{
+	active = 0;
+}
+
+void ove_workqueue_deinit(ove_workqueue_t wq)
+{
+}
+
+void ove_sem_deinit(ove_sem_t sem)
+{
+}
+
+static void check_workqueue(void)
+{
+	const bench_suite_t *suite = &bench_suite_workqueue;
+	bench_case_t bc = suite->cases[0];
+	bench_result_t result;
+	CHECK(strcmp(bc.name, "submit_execute") == 0);
+	bc.iterations = 5;
+	reset_output();
+	bench_run_case(&bc, &result);
+	CHECK(submits == 5 && takes == 5 && drains == 5);
+	CHECK(result.count == 5 && result.total_ns == 75 && result.max_ns == 15);
+	CHECK(g_bench_failures == 0);
+
+	submits = takes = drains = 0;
+	reject_at = 3;
+	bench_run_case(&bc, &result);
+	CHECK(submits == 3 && takes == 2);
+	CHECK(g_bench_failures != 0);
+	CHECK(result.count == 0);
+	reset_output();
+	bench_emit_suite_json(suite, &bc, &result, 1);
+	CHECK(strstr(output, "\"avg_ns\"") == NULL);
+}
+
 int main(void)
 {
 	check_json();
@@ -153,5 +254,6 @@ int main(void)
 	CHECK(result.audit_count == 6);
 	CHECK(result.audit_points[0].stddev_ns_q == 100000000000ULL);
 	CHECK(result.audit_points[5].stddev_ns_q == result.stddev_ns_q);
+	check_workqueue();
 	return failures != 0;
 }

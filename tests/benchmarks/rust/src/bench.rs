@@ -97,6 +97,8 @@ pub struct CBenchCase {
     pub iterations: u32,
     /// For sub-µs ops: ×N inner reps per timestamp pair (0 = treat as 1).
     pub inner_iters: u32,
+    /// Only the serial runner may call this, after the run borrow ends.
+    pub check: Option<unsafe extern "C" fn() -> core::ffi::c_int>,
 }
 
 // SAFETY: CBenchCase contains only function pointers and a `'static` name

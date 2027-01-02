@@ -46,6 +46,7 @@ struct CaseSpec {
 	uint32_t iterations = 0;      /**< Iteration count (0 = harness default). */
 	uint32_t inner_iters =
 		0; /**< For sub-µs cases: ×N inner reps per timestamp pair (0 = 1). */
+	int (*check)() = nullptr;
 };
 
 namespace detail
@@ -93,6 +94,7 @@ template <const CaseSpec &Spec> constexpr ::bench_case_t case_()
 		.teardown = &detail::teardown_trampoline<Spec>,
 		.iterations = Spec.iterations,
 		.inner_iters = Spec.inner_iters,
+		.check = Spec.check,
 	};
 }
 

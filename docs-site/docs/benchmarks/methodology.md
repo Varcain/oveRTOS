@@ -33,6 +33,12 @@ Two configurations are benchmarked separately:
 - **Statistics** include minimum, p50, p95, p99, maximum and trimmed mean in nanoseconds per operation. The harness divides the sample count by the total measured time in seconds to compute operations per second.
 - **Sample standard deviation** uses Welford’s algorithm over all timed samples with divisor `n − 1` and is zero for fewer than two samples. In case results and audit checkpoints, JSON reports `stddev_ns_q1000` in thousandths of a nanosecond, rounded to the nearest integer and capped at `UINT64_MAX`. Divide by 1000 to obtain nanoseconds.
 
+In C, C++, Rust and Zig, `workqueue/submit_execute` times 500 iterations from work submission until the runner acquires the semaphore posted by the handler.
+The runner waits for the handler to return after each warmup and after each timed interval, outside the measurement.
+A rejected submission skips the semaphore wait.
+Any failed iteration invalidates the entire case, which appears as `FAILED` in the table and is omitted from JSON.
+Older runs could include a one-second semaphore timeout after a rejected submission, inflating the reported latency.
+
 !!! warning "Historical noise measurements"
     Earlier harnesses could miscalculate standard deviation and truncate it to 32 bits in JSON. Rerun measurements with the corrected harness before relying on historical standard deviations, coefficients of variation (CV) or iteration counts calibrated from those CVs.
 

@@ -30,6 +30,11 @@
 /// ```
 #[macro_export]
 macro_rules! bench_case {
+    (@check) => { None };
+    (@check $check:ident) => {{
+        unsafe extern "C" fn trampoline() -> core::ffi::c_int { $check().into() }
+        Some(trampoline)
+    }};
     ($vis:vis static $name:ident : BenchCase = {
         name: $byte_name:expr,
         kind: $kind:expr,
@@ -38,6 +43,7 @@ macro_rules! bench_case {
         $(, teardown: $teardown:ident)?
         $(, iterations: $iter:expr)?
         $(, inner_iters: $inner:expr)?
+        $(, check: $check:ident)?
         $(,)?
     }) => {
         $vis static $name: $crate::bench::CBenchCase = {
@@ -83,6 +89,7 @@ macro_rules! bench_case {
                 teardown,
                 iterations,
                 inner_iters,
+                check: $crate::bench_case!(@check $($check)?),
             }
         };
     };
