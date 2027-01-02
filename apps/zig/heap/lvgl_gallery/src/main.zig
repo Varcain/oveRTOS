@@ -184,7 +184,7 @@ fn pTable(c: lvgl.Obj) void {
         .cellValue(1, 0, "Language").cellValue(1, 1, "Zig")
         .cellValue(2, 0, "LVGL").cellValue(2, 1, "9.2")
         .cellValue(3, 0, "RTOS").cellValue(3, 1, "oveRTOS");
-    _ = t.center();
+    _ = t.maxHeight(lvgl.PCT(100), lvgl.PART_MAIN).center();
 }
 
 fn pList(c: lvgl.Obj) void {
@@ -216,7 +216,11 @@ fn pCanvas(c: lvgl.Obj) void {
 }
 
 fn pCalendar(c: lvgl.Obj) void {
-    _ = lvgl.Calendar.create(c).size(240, 240).today(2026, 4, 13).showed(2026, 4).center();
+    _ = lvgl.Calendar.create(c).size(240, 240)
+        .maxHeight(lvgl.PCT(100), lvgl.PART_MAIN)
+        .today(2026, 4, 13)
+        .showed(2026, 4)
+        .center();
 }
 
 fn pMsgbox(c: lvgl.Obj) void {
@@ -287,7 +291,10 @@ fn clearLiveWidgets() void {
 fn rebuildPage() void {
     clearLiveWidgets();
 
-    if (g_content) |c| c.clean();
+    if (g_content) |c| {
+        c.clean();
+        _ = c.layout(ove.ffi.LV_LAYOUT_NONE);
+    }
 
     const page: usize = @intCast(g_page);
     if (g_content) |c| pages[page].build(c);

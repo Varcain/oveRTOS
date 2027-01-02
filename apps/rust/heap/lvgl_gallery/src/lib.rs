@@ -24,6 +24,10 @@ use ove::lvgl::{
 };
 use ove::{Priority, SharedCell, Thread, Timer};
 
+const CONTENT_HEIGHT: i32 = 232;
+const CONTENT_PADDING: i32 = 8;
+const INNER_HEIGHT: i32 = CONTENT_HEIGHT - 2 * CONTENT_PADDING;
+
 // Auto-generated glue module — carries the lone `unsafe extern "C"` block
 // for linking against LVGL-formatted C image assets. Narrowly scoped.
 #[allow(unsafe_code)]
@@ -288,7 +292,7 @@ fn p_table(c: Obj) {
         .expect("LVGL text")
         .cell_value(3, 1, "oveRTOS")
         .expect("LVGL text");
-    t.center();
+    t.max_height(INNER_HEIGHT, PART_MAIN).center();
 }
 
 fn p_list(c: Obj) {
@@ -325,6 +329,7 @@ fn p_canvas(c: Obj) {
 fn p_calendar(c: Obj) {
     Calendar::create(c)
         .size(240, 240)
+        .max_height(INNER_HEIGHT, PART_MAIN)
         .today(2026, 4, 13)
         .showed(2026, 4)
         .center();
@@ -423,6 +428,7 @@ fn rebuild_page(nav: NavState) {
         unsafe {
             c.clean();
         }
+        c.layout(lvgl::LayoutKind::None);
     }
 
     let page = nav.page as usize;
@@ -478,10 +484,10 @@ fn create_ui() {
 
     // ── Content ──
     let content = Box::create(screen)
-        .size(480, 232)
+        .size(480, CONTENT_HEIGHT)
         .bg_opa(0)
         .border_width(0)
-        .pad_all(8)
+        .pad_all(CONTENT_PADDING)
         .flex_grow(1);
 
     let initial = NavState {

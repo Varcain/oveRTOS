@@ -205,7 +205,7 @@ static void page_table(lv::ObjectView p)
 	table.cell_value(1, 0, "Language").cell_value(1, 1, "C++");
 	table.cell_value(2, 0, "LVGL").cell_value(2, 1, "9.2");
 	table.cell_value(3, 0, "RTOS").cell_value(3, 1, "oveRTOS");
-	table.center();
+	table.max_height(LV_PCT(100)).center();
 }
 
 static void page_list(lv::ObjectView p)
@@ -237,7 +237,12 @@ static void page_canvas(lv::ObjectView p)
 
 static void page_calendar(lv::ObjectView p)
 {
-	lv::Calendar::create(p).size(240, 240).today(2026, 4, 13).showed(2026, 4).center();
+	lv::Calendar::create(p)
+		.size(240, 240)
+		.max_height(LV_PCT(100))
+		.today(2026, 4, 13)
+		.showed(2026, 4)
+		.center();
 }
 
 static void page_msgbox(lv::ObjectView p)
@@ -313,6 +318,7 @@ static void rebuild_page()
 {
 	clear_live_widgets();
 	g_content.clean();
+	g_content.layout(LV_LAYOUT_NONE);
 
 	pages[g_page].build(g_content);
 
