@@ -57,6 +57,17 @@ Next, `appMain` creates and starts the 100 ms periodic UI timer and calls
 `ove.run()`. Navigation calls `rebuildPage()`, which selects the current
 page at runtime and calls `pages[page].build(c)`.
 
+The timer callback only increments an atomic counter. The graphics thread
+takes the pending count and resets it to zero in one atomic operation
+while holding the LVGL lock, just before `lvgl.handler()`. Each delivered
+callback advances the gallery by one tick. NuttX and Zephyr can merge
+pending expirations.
+
+After a delayed frame, the label, bar and arc use the latest tick. The LED
+toggles if the batch crossed an odd number of ten-tick boundaries. The
+chart appends only the newest 60 samples if the batch exceeds its capacity.
+The label wraps to zero after 2,147,483,647 ticks.
+
 ## LVGL configuration
 
 Enable the widgets the gallery uses in the LVGL configuration. Zig imports

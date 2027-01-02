@@ -32,7 +32,9 @@ const lvgl = ove.lvgl;
 // Shared state
 // ---------------------------------------------------------------------------
 
-var tick_counter: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
+var pending_ticks = std.atomic.Value(u32).init(0);
+var tick_counter: u64 = 0;
+const chart_points = 60;
 
 var bar_w: lvgl.Bar = undefined;
 var arc_w: lvgl.Arc = undefined;
@@ -62,15 +64,29 @@ extern const badge: lvgl.ImageDsc;
 // ---------------------------------------------------------------------------
 
 fn uiTimerCallback() void {
-    const tick = tick_counter.fetchAdd(1, .release) + 1;
-    const guard = lvgl.lock();
-    defer guard.deinit();
+    _ = pending_ticks.fetchAdd(1, .monotonic);
+}
 
-    if (bar_live) _ = bar_w.value(@intCast(@mod(tick, 101)));
-    if (arc_live) _ = arc_w.value(@intCast(@mod(tick, 101)));
-    if (led_live and @mod(tick, 10) == 0) _ = led_w.toggle();
-    if (chart_live) _ = series_w.nextValue(@intCast(@mod(tick * 3, 100)));
-    counter_state.set(tick);
+// Called only by the graphics thread with the LVGL lock held.
+fn updateWidgets() void {
+    const count: u64 = pending_ticks.swap(0, .monotonic);
+    if (count == 0) return;
+
+    const toggles = (tick_counter % 10 + count) / 10;
+    tick_counter +%= count;
+    const value: i32 = @intCast(tick_counter % 101);
+    if (bar_live) _ = bar_w.value(value);
+    if (arc_live) _ = arc_w.value(value);
+    if (led_live and toggles % 2 == 1) _ = led_w.toggle();
+    if (chart_live) {
+        var remaining = @min(count, chart_points);
+        while (remaining > 0) {
+            remaining -= 1;
+            const sample = tick_counter -% remaining;
+            _ = series_w.nextValue(@intCast((sample % 100) * 3 % 100));
+        }
+    }
+    counter_state.set(@as(u31, @truncate(tick_counter)));
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +172,7 @@ fn pTextarea(c: lvgl.Obj) void {
 }
 
 fn pChart(c: lvgl.Obj) void {
-    chart_w = lvgl.Chart.create(c).size(400, 190).chartType(lvgl.CHART_TYPE_LINE).pointCount(60).range(lvgl.CHART_AXIS_PRIMARY_Y, 0, 100).updateMode(lvgl.CHART_UPDATE_MODE_SHIFT).divLineCount(5, 6).center();
+    chart_w = lvgl.Chart.create(c).size(400, 190).chartType(lvgl.CHART_TYPE_LINE).pointCount(chart_points).range(lvgl.CHART_AXIS_PRIMARY_Y, 0, 100).updateMode(lvgl.CHART_UPDATE_MODE_SHIFT).divLineCount(5, 6).center();
     series_w = chart_w.addSeries(lvgl.colorHex(0x00BCD4), lvgl.CHART_AXIS_PRIMARY_Y);
     chart_live = true;
 }
@@ -342,12 +358,13 @@ fn graphicsEntry() void {
     while (true) {
         var now_us: u64 = 0;
         _ = ove.ffi.ove_time_get_us(&now_us);
-        const elapsed_ms: u32 = @intCast((now_us - last_us) / 1000);
+        const elapsed_ms: u32 = @truncate((now_us -| last_us) / 1000);
         last_us = now_us;
         {
             const guard = lvgl.lock();
             defer guard.deinit();
             lvgl.tick(elapsed_ms);
+            updateWidgets();
             lvgl.handler();
         }
         ove.thread.sleepMs(30);
