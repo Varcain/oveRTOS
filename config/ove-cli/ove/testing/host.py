@@ -1799,6 +1799,7 @@ def _run_zig_owner(ove_dir, output_dir, result, owner, *, debug, zero_heap):
     cmd = [_find_zig(ove_dir), "test", "-target", "native-native-gnu",
            "-ODebug" if debug else "-OReleaseSafe", "--dep", "ove",
            "-Mroot=" + os.path.join(ove_dir, "tests", "zig", owner + ".zig"),
+           *(["-DCONFIG_OVE_NET_HTTPD=1"] if owner == "tcp" else []),
            "-Move=" + os.path.join(ove_dir, "bindings", "zig", "ove", "src", "root.zig"),
            "-I" + native, "-I" + os.path.join(ove_dir, "include"),
            "-I" + os.path.join(ove_dir, "tests", "host", "posix", "include"),

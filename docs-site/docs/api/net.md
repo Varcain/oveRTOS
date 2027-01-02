@@ -20,14 +20,15 @@ private termination and native copying during handshake. Certificate bytes
 retain explicit lengths including NUL for PEM. `TlsConfigCStr` supports native
 interop. Both Rust configurations require a CA certificate and hostname.
 
-HTTP route registration rejects method over7 or path over63 bytes before slot
-reservation; WS routes have the same63-byte path limit. Rust text inputs use
-ordinary strings. Counted `ove_httpd_resp_send_n` / `send_gz_n` borrow metadata;
-binary bodies keep explicit lengths. Complete headers must fit256 bytes
-including NUL (`NoMemory` on overflow). `ove_httpd_resp_error_n` checks full
-JSON escaping:191 encoded bytes fit, the next returns `NoSpace`, without
-clipping. NUL is `InvalidParam`. Preparation errors allow retry/fallback;
-after the first socket attempt the response stays sent even on partial failure.
+HTTP route registration rejects methods over 7 bytes or paths over 63 bytes
+before reserving a slot. WS routes have the same 63-byte path limit. Rust
+text inputs use ordinary strings. Counted `ove_httpd_resp_send_n` and
+`send_gz_n` borrow metadata. Binary bodies keep explicit lengths. Complete
+headers must fit in 256 bytes including NUL. Overflow returns `NoMemory` in
+Rust and `OutOfMemory` in Zig. `ove_httpd_resp_error_n` accepts up to 191
+bytes after JSON escaping and returns `NoSpace` for longer messages without
+clipping. NUL is `InvalidParam`. Preparation errors allow retry or fallback.
+After the first socket attempt the response stays sent even on partial failure.
 Rust `Response::json` preserves every body byte, including NUL.
 
 `ove_httpd_log_append_n` rejects NUL before publication, keeps127 ring bytes

@@ -8,6 +8,10 @@ const TcpStream = ove.TcpStream;
 const testing = std.testing;
 const timeout = std.time.ns_per_s;
 
+test {
+    _ = @import("httpd.zig");
+}
+
 test "TCP accept reserves storage before consuming a connection" {
     const allocator = testing.allocator;
     var server_slot: TcpStream.Storage = .{};

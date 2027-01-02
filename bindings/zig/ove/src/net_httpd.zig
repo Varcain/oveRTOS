@@ -71,8 +71,8 @@ pub const ResponseWriter = struct {
     }
 
     /// Send a response with explicit content type. Full-header overflow is
-    /// NoMemory before I/O, permitting retry/fallback. Any socket attempt keeps
-    /// the response sent, even after a partial write or failure.
+    /// OutOfMemory before I/O, permitting retry/fallback. Any socket attempt
+    /// keeps the response sent, even after a partial write or failure.
     pub fn send(self: ResponseWriter, status_code: i32, content_type: [:0]const u8, body_data: []const u8) Error!void {
         try err.fromCode(c.ove_httpd_resp_send(self.raw, status_code, content_type.ptr, body_data.ptr, body_data.len));
     }
@@ -136,7 +136,7 @@ pub fn route(
             handler(zig_req, zig_resp) catch |e| {
                 return switch (e) {
                     error.InvalidParam => c.OVE_ERR_INVALID_PARAM,
-                    error.NoMemory => c.OVE_ERR_NO_MEMORY,
+                    error.OutOfMemory => c.OVE_ERR_NO_MEMORY,
                     error.NotSupported => c.OVE_ERR_NOT_SUPPORTED,
                     else => -1,
                 };
