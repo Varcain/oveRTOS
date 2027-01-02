@@ -46,12 +46,22 @@ output/
         └── <app>/
             ├── .config         # Expanded Kconfig
             ├── build/          # CMake build directory
+            ├── build.log       # Firmware build output
             ├── generated/      # Generated config headers (ove_config.h, etc.)
             ├── images/         # Final binary images (.elf, .bin, .hex)
             └── serve/          # `web` variant only: the browser bundle
 ```
 
 The workspace path is derived from the active configuration. The `.elf` file in `images/` is the primary build product for flashing or QEMU.
+
+The build checklist counts distinct warning messages that the CLI recognizes
+in each phase. It shows each message once, in first-seen order, ignoring
+terminal colors. The same warning counts again in a later phase.
+
+The CLI skips some formats, including `CMake Warning (policy)` and
+`ld.bfd: warning:` linker messages. Check the workspace’s `build.log` for
+firmware diagnostics, including repeated warnings and those missing from
+the checklist.
 
 ## Cross-Compilation
 

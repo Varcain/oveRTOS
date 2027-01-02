@@ -225,6 +225,24 @@ class WarningExtractorTest(unittest.TestCase):
 
 
 class BuildUIRenderTest(unittest.TestCase):
+    def test_distinct_warnings_keep_first_seen_order_per_phase(self):
+        buf = io.StringIO()
+        a = "src/a.c:1: warning: unused x"
+        b = "src/b.c:2: warning: unused y"
+        with _pin_size(), ui.BuildUI(["Configure", "Firmware"], stream=buf) as u:
+            u.start_phase("Configure")
+            for warning in (a, b, f"\x1b[33m{a}\x1b[0m"):
+                u.warn(warning)
+            u.finish_phase()
+            u.start_phase("Firmware")
+            for warning in (b, b, a, a, b, a):
+                u.warn(warning)
+            u.finish_phase()
+
+        out = ui.strip_ansi(buf.getvalue())
+        self.assertEqual(re.findall(r"src/.*warning: unused [xy]", out), [a, b, b, a])
+        self.assertEqual(out.count("(2 warnings)"), 2)
+
     def test_tty_renders_checklist_and_bitbake_footer(self):
         buf = _FakeTTY()
         with _pin_size(), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
@@ -389,7 +407,7 @@ class BuildUIRenderTest(unittest.TestCase):
                        "echo 'src/a.c:1: warning: ignored'"],
                       stream=True, extract_warnings=False, milestones_only=True)
             self.assertEqual(u._task_text, "busybox Building")
-            self.assertEqual(u._phase_warnings, [])
+            self.assertFalse(u._phase_warnings)
 
     def test_milestones_only_ignores_nested_progress(self):
         with _pin_size(), mock.patch.dict(os.environ, _clean_tty_env(), clear=True):
@@ -1479,6 +1497,7 @@ with ui.BuildUI(["Firmware"]):
                 u.start_phase("Firmware", "FreeRTOS")
                 for i in range(10):
                     u.warn(f"src/f{i}.c:{i}: warning: unused v{i}")
+                u.warn("src/f0.c:0: warning: unused v0")
                 u.finish_phase("FreeRTOS")
 
         raw = buf.getvalue()
@@ -1500,7 +1519,7 @@ with ui.BuildUI(["Firmware"]):
         rendered = "\n".join(screen)
         for i in range(10):
             self.assertIn(f"pkg-{i}: cloning...", rendered)
-            self.assertIn(f"src/f{i}.c:{i}: warning: unused v{i}", rendered)
+            self.assertEqual(rendered.count(f"src/f{i}.c:{i}: warning: unused v{i}"), 1)
         self.assertIn("✓ Download", rendered)
         self.assertIn("✓ Firmware", rendered)
         self.assertNotIn("● Download", rendered)

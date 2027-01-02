@@ -587,7 +587,7 @@ class BuildUI:
         self._phase_start = 0.0
         self._phase_detail = ""
         self._header_committed = False
-        self._phase_warnings: list[str] = []
+        self._phase_warnings: set[str] = set()
         self._phase_events: list[tuple[str, str]] = []
         self._flushed_events = 0
         self._unflushed_line_count = 0
@@ -992,7 +992,7 @@ class BuildUI:
             self._phase_start = time.monotonic()
             self._phase_detail = _sanitize_inline(strip_ansi(detail))
             self._header_committed = False
-            self._phase_warnings = []
+            self._phase_warnings.clear()
             self._phase_events = []
             self._flushed_events = 0
             self._unflushed_line_count = 0
@@ -1053,9 +1053,9 @@ class BuildUI:
                 return
             w_sym = self._g["warn"]
             if self._phase_idx is not None:
-                if self._phase_warnings and self._phase_warnings[-1] == clean:
+                if clean in self._phase_warnings:
                     return
-                self._phase_warnings.append(clean)
+                self._phase_warnings.add(clean)
                 self._record_phase_event("warn", clean)
             else:
                 self._clear_live()
@@ -1102,7 +1102,7 @@ class BuildUI:
             idx = self._phase_idx
             name = self.phases[idx]
             elapsed = time.monotonic() - self._phase_start
-            warns = list(self._phase_warnings)
+            warning_count = len(self._phase_warnings)
             unflushed = self._phase_events[self._flushed_events:]
             detail = (
                 _sanitize_inline(strip_ansi(summary))
@@ -1112,7 +1112,7 @@ class BuildUI:
             self._completed.add(idx)
             self._phase_idx = None
             self._header_committed = False
-            self._phase_warnings = []
+            self._phase_warnings.clear()
             self._phase_events = []
             self._flushed_events = 0
             self._unflushed_line_count = 0
@@ -1127,9 +1127,9 @@ class BuildUI:
             self._clear_live()
             pad = name.ljust(self._col_width)
             warn_badge = ""
-            if warns:
-                noun = "warning" if len(warns) == 1 else "warnings"
-                warn_badge = "  " + self.style.yellow(f"({len(warns)} {noun})")
+            if warning_count:
+                noun = "warning" if warning_count == 1 else "warnings"
+                warn_badge = "  " + self.style.yellow(f"({warning_count} {noun})")
             left = (
                 f"  {self.style.green(self._g['ok'])} {self.style.bold(pad)}"
                 f"{detail}{warn_badge}"
@@ -1162,7 +1162,7 @@ class BuildUI:
 
             self._phase_idx = None
             self._header_committed = False
-            self._phase_warnings = []
+            self._phase_warnings.clear()
             self._phase_events = []
             self._flushed_events = 0
             self._unflushed_line_count = 0
