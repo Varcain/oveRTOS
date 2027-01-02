@@ -105,12 +105,9 @@ function(ove_build_zig_lib TARGET)
         endif()
     elseif(OVE_RTOS STREQUAL "nuttx")
         list(APPEND ZIG_INCLUDE_ARGS "-I${OVE_DIR}/backends/nuttx/include")
-        # NuttX provides its own libc (stdio.h, stdlib.h, etc.) via
-        # its generated include dir. Add as -isystem so it takes priority
-        # over the ARM toolchain's newlib headers.
+        # Match NuttX's system include for generated headers such as
+        # nuttx/config.h. Its libc headers come from the source tree.
         list(APPEND ZIG_INCLUDE_ARGS "-isystem" "${CMAKE_BINARY_DIR}/include")
-        # NuttX's cmake generated config directory for nuttx/config.h
-        list(APPEND ZIG_INCLUDE_ARGS "-I${CMAKE_BINARY_DIR}/include")
     endif()
 
     # Board directory
@@ -184,6 +181,10 @@ function(ove_build_zig_lib TARGET)
     get_property(_DIR_INCS DIRECTORY PROPERTY INCLUDE_DIRECTORIES)
     if(_DIR_INCS)
         _zig_append_includes(ZIG_INCLUDE_ARGS ${_DIR_INCS})
+    endif()
+    if(OVE_RTOS STREQUAL "nuttx")
+        # Inheritance reintroduces the system directory as a conflicting -I.
+        list(REMOVE_ITEM ZIG_INCLUDE_ARGS "-I${CMAKE_BINARY_DIR}/include")
     endif()
 
     # ── Collect defines ──────────────────────────────────────────────────
