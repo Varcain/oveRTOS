@@ -13,6 +13,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -46,24 +47,57 @@ def find_board_lv_conf(ws):
     return None
 
 
-def _parse_lv_color_depth(lv_conf_path):
-    """Parse `#define LV_COLOR_DEPTH <n>` from the given header."""
-    if not lv_conf_path or not os.path.isfile(lv_conf_path):
-        return None
+def _image_color_depth(ws):
+    """Evaluate the board's LV_COLOR_DEPTH after includes and conditionals."""
+    from ..ui import current_ui, decode_stream_bytes, sanitize_text, write_stdout_safe
+
+    header = find_board_lv_conf(ws)
+    if not header:
+        return 32
+    header = os.path.abspath(header)
+
+    def fail(reason):
+        message = sanitize_text(f"Cannot determine LV_COLOR_DEPTH from {header}: {reason}")
+        ui = current_ui()
+        if ui is not None:
+            ui.error(message)
+        else:
+            write_stdout_safe(f"  Error: {message}\n")
+        sys.exit(1)
+
+    cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
+    if not cc:
+        fail("install GCC or Clang on the host")
+
+    probe = b"""
+#ifndef LV_COLOR_DEPTH
+#error LV_COLOR_DEPTH is missing
+#elif (LV_COLOR_DEPTH) == 16
+OVE_IMAGE_DEPTH_16
+#elif (LV_COLOR_DEPTH) == 24
+OVE_IMAGE_DEPTH_24
+#elif (LV_COLOR_DEPTH) == 32
+OVE_IMAGE_DEPTH_32
+#else
+#error unsupported LV_COLOR_DEPTH (expected 16, 24 or 32)
+#endif
+"""
     try:
-        with open(lv_conf_path) as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("#define") and "LV_COLOR_DEPTH" in line:
-                    parts = line.split()
-                    if len(parts) >= 3:
-                        try:
-                            return int(parts[2])
-                        except ValueError:
-                            pass
-    except OSError:
-        pass
-    return None
+        result = subprocess.run(
+            [cc, "-E", "-P", "-x", "c", "-I", os.path.join(ws.ove_dir, "include"),
+             "-include", header, "-"],
+            input=probe, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(str(exc))
+    if result.returncode:
+        fail(decode_stream_bytes(result.stderr).strip() or "preprocessing failed")
+
+    # Included system headers can emit declarations before the probe.
+    lines = result.stdout.rstrip().splitlines()
+    for depth in (16, 24, 32):
+        if lines and lines[-1].strip() == f"OVE_IMAGE_DEPTH_{depth}".encode():
+            return depth
+    fail("unexpected preprocessor output")
 
 
 def _pick_image_format(color_depth):
@@ -72,9 +106,6 @@ def _pick_image_format(color_depth):
         return "rgb565"
     if color_depth == 24:
         return "rgb888"
-    # 32-bit default — use XRGB8888 for opaque images and rely on
-    # runtime upcast for transparency if the user supplies a PNG with
-    # alpha. (argb8888 would double RAM cost on everything.)
     return "xrgb8888"
 
 
@@ -100,8 +131,7 @@ def _process_app_images(ws, app, app_dir):
     if not images:
         return []
 
-    lv_conf_path = find_board_lv_conf(ws)
-    color_depth = _parse_lv_color_depth(lv_conf_path) or 32
+    color_depth = _image_color_depth(ws)
     fmt = _pick_image_format(color_depth)
 
     gen_images_dir = os.path.join(ws.gen_dir, "generated_images")
