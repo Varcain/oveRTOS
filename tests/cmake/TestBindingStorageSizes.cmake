@@ -22,11 +22,30 @@ file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${SOURCE}/include/ove" "${SOURCE}/config/scripts")
 configure_file("${OVE_ROOT}/config/scripts/extract_storage_sizes.py"
     "${SOURCE}/config/scripts/extract_storage_sizes.py" COPYONLY)
-file(WRITE "${SOURCE}/include/ove/storage.h" "#include \"backend_layout.h\"\n")
+file(WRITE "${SOURCE}/include/ove/storage.h" [=[
+#include "backend_layout.h"
+#if OVE_NET_TLS
+#include <mbedtls/ssl.h>
+#endif
+]=])
+file(WRITE "${SOURCE}/zephyr/mbedtls/ssl.h"
+    "#error The vendored mbedTLS headers must precede Zephyr's\n")
+file(WRITE "${SOURCE}/vendor/mbedtls/ssl.h" [=[
+#include MBEDTLS_USER_CONFIG_FILE
+typedef struct { char data[MBEDTLS_SSL_OUT_CONTENT_LEN]; } tls_layout;
+]=])
+file(WRITE "${SOURCE}/config/fixture_config.h" [=[
+#if !defined(MBEDTLS_PLATFORM_MEMORY) || !defined(MBEDTLS_MEMORY_BUFFER_ALLOC_C)
+#error Missing zero-heap allocator definitions
+#endif
+]=])
 file(WRITE "${SOURCE}/include/backend_layout.h"
     "struct layout { char data[8]; };\n")
 file(WRITE "${SOURCE}/probe.c" [=[
 #include "ove/storage.h"
+#if OVE_NET_TLS
+unsigned char _sizeof_ove_tls_storage_t[sizeof(tls_layout)];
+#endif
 unsigned char _sizeof_ove_thread_storage_t[sizeof(struct layout)];
 unsigned char _alignof_ove_thread_storage_t[_Alignof(struct layout)];
 ]=])
@@ -35,8 +54,19 @@ cmake_minimum_required(VERSION 3.14)
 project(StorageSizes C)
 set(OVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 include("@OVE_ROOT@/cmake/OveBindingsCommon.cmake")
-add_library(sizes OBJECT probe.c)
-target_include_directories(sizes PRIVATE "${OVE_DIR}/include")
+set(OVE_RTOS zephyr)
+add_library(zephyr_interface INTERFACE)
+target_include_directories(zephyr_interface INTERFACE "${OVE_DIR}/zephyr")
+if(OVE_NET_TLS)
+    target_compile_definitions(zephyr_interface INTERFACE OVE_NET_TLS=1)
+    add_library(ove_mbedtls INTERFACE)
+    target_include_directories(ove_mbedtls INTERFACE "${OVE_DIR}/vendor" "${OVE_DIR}/config")
+    target_compile_definitions(ove_mbedtls INTERFACE
+        MBEDTLS_USER_CONFIG_FILE=\"fixture_config.h\"
+        MBEDTLS_SSL_OUT_CONTENT_LEN=3072
+        MBEDTLS_PLATFORM_MEMORY MBEDTLS_MEMORY_BUFFER_ALLOC_C)
+endif()
+_ove_binding_build_sizes_probe(sizes app probe.c)
 _ove_binding_extract_sizes("${CMAKE_CURRENT_BINARY_DIR}/sizes.env" sizes
     "Extract storage sizes")
 add_custom_target(extracted ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/sizes.env")
@@ -91,3 +121,10 @@ if(NOT AFTER_NOOP STREQUAL AFTER_TOOL)
     message(FATAL_ERROR "An unchanged build rewrote sizes.env")
 endif()
 message(STATUS "${TEST_GENERATOR}: incremental storage sizes and alignment refresh correctly")
+
+run_cmake(-G "${TEST_GENERATOR}" -S "${SOURCE}" -B "${WORK}/tls" -DOVE_NET_TLS=ON)
+run_cmake(--build "${WORK}/tls")
+file(READ "${WORK}/tls/sizes.env" TLS_SIZES)
+if(NOT TLS_SIZES MATCHES "(^|\n)SIZEOF_OVE_TLS_STORAGE=3072(\n|$)")
+    message(FATAL_ERROR "Expected the provider's TLS layout, got:\n${TLS_SIZES}")
+endif()

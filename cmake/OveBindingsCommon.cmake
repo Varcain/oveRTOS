@@ -240,6 +240,13 @@ function(_ove_binding_build_sizes_probe LIB_NAME TARGET SIZES_C)
         # Inherit Zephyr's defines/flags AND build-order deps for generated
         # syscall headers. Add oveRTOS includes that aren't in zephyr_interface.
         target_link_libraries(${LIB_NAME} PRIVATE zephyr_interface)
+        if(OVE_NET_TLS)
+            # Storage embeds mbedTLS contexts. Match app's header order and config.
+            target_include_directories(${LIB_NAME} PRIVATE
+                $<TARGET_PROPERTY:ove_mbedtls,INTERFACE_INCLUDE_DIRECTORIES>)
+            target_compile_definitions(${LIB_NAME} PRIVATE
+                $<TARGET_PROPERTY:ove_mbedtls,INTERFACE_COMPILE_DEFINITIONS>)
+        endif()
         target_include_directories(${LIB_NAME} PRIVATE
             ${OVE_DIR}/include
             ${OVE_DIR}/backends/zephyr/include
