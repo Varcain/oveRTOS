@@ -1,6 +1,6 @@
 lang: rust
 config_name: lvgl_gallery_rust_heap
-description: "LVGL widget gallery (Rust) — showcases every wrapped LVGL API"
+description: "LVGL widget gallery (Rust) — 22 pages of widget examples"
 rust:
   lib_name: lvgl_gallery_rust
 images:

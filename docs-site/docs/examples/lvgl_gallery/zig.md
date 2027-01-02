@@ -13,38 +13,38 @@ make && make run
 
 ## Page builders
 
+The Slider builder takes the content area as an `lvgl.Obj` and sets
+the initial value to 50.
+
 ```zig
-fn buildSliderPage(parent: lvgl.Object) void {
-    var slider = lvgl.Slider.new(parent);
-    slider.setSize(200, 12);
-    slider.center();
-    slider.setRange(0, 100);
-    slider.setValue(42);
-    slider.onChange(struct {
-        fn cb(v: i32) void { _ = v; /* … */ }
-    }.cb);
+fn pSlider(c: lvgl.Obj) void {
+    _ = lvgl.Slider.create(c)
+        .size(300, 20)
+        .range(0, 100)
+        .value(50)
+        .indicatorColor(lvgl.paletteMain(lvgl.PALETTE_GREEN))
+        .center();
 }
 ```
 
-Closures aren't first-class in Zig the way they are in Rust, but a nested `struct { fn cb(...) }.cb` pattern produces an equivalent function pointer at comptime with no allocator involvement.
-
 ## Page table
 
-```zig
-const Page = struct {
-    name: []const u8,
-    build: *const fn (lvgl.Object) void,
-};
+Each `PageEntry` pairs a null-terminated title with a builder function
+pointer. These are the first six entries.
 
-const pages = [_]Page{
-    .{ .name = "Object", .build = buildObjectPage },
-    .{ .name = "Label",  .build = buildLabelPage  },
-    .{ .name = "Slider", .build = buildSliderPage },
-    /* … */
+```zig
+const PageEntry = struct { name: [*:0]const u8, build: *const fn (lvgl.Obj) void };
+
+const pages = [_]PageEntry{
+    .{ .name = "Label", .build = pLabel },
+    .{ .name = "Button", .build = pButton },
+    .{ .name = "Switch", .build = pSwitch },
+    .{ .name = "Checkbox", .build = pCheckbox },
+    .{ .name = "Bar", .build = pBar },
+    .{ .name = "Slider", .build = pSlider },
+    // ...
 };
 ```
-
-`comptime` array — sits in `.rodata`.
 
 ## Entry point
 

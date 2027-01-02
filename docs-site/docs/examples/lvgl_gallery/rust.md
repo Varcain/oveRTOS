@@ -2,7 +2,9 @@
 
 Source: `apps/rust/heap/lvgl_gallery/src/lib.rs` (both modes).
 
-The Rust port uses `ove::lvgl::*` safe wrappers and `ove::lvgl::lock()` for the build phase. Widget text uses ordinary `&str`. The binding checks and converts it privately; formatted text uses `format_args!` and reports preparation failures through `Result`.
+The Rust port builds the UI under `ove::lvgl::lock()`. Widget text uses
+`&str` and formatted text uses `format_args!`. Both report preparation
+failures through `Result`.
 
 ## Build
 
@@ -13,7 +15,7 @@ make && make run
 
 ## Page builders
 
-Each page is a plain `fn(Obj)` that builds widgets into the content area:
+Each builder takes the content area as its `Obj` argument.
 
 ```rust
 fn p_slider(c: Obj) {
@@ -28,7 +30,7 @@ fn p_slider(c: Obj) {
 
 ## Canvas pixels
 
-The Canvas page asks the binding for native-owned pixels:
+The Canvas page allocates its pixels through the binding and draws a gradient.
 
 ```rust
 let canvas = Canvas::create(c)
@@ -36,7 +38,12 @@ let canvas = Canvas::create(c)
     .allocate_buffer(32, 32, ColorFormat::RGB565)
     .expect("LVGL canvas pixels")
     .fill_bg(Color::hex(0x202020), 255);
-canvas.set_pixel(1, 1, Color::white());
+for y in 0..32i32 {
+    for x in 0..32i32 {
+        canvas.set_pixel(x, y, Color::make((x * 8) as u8, (y * 8) as u8, 128));
+    }
+}
+canvas.center();
 ```
 
 The RGB565 pixels occupy 2 KiB and use LVGL's pool in both heap modes. Pixel storage stays with the native
@@ -49,25 +56,28 @@ eight palette bytes before their packed rows.
 
 ## Page table
 
-```rust
-type PageFn = fn(Obj);
+The gallery defines `PageFn` as `fn(Obj)`. The first six entries in the
+static page table pair each title with its builder.
 
+```rust
 static PAGES: &[(&str, PageFn)] = &[
     ("Label", p_label),
     ("Button", p_button),
+    ("Switch", p_switch),
+    ("Checkbox", p_checkbox),
+    ("Bar", p_bar),
     ("Slider", p_slider),
-    /* … */
+    // ...
 ];
 ```
 
-`'static` string names and function pointers: no allocator pressure for
-the table itself. Showing a page builds it and puts its name in the title
-label, formatted by the binding:
+The table holds string literals and function pointers. After calling the
+builder, `rebuild_page` formats the title with the current page number.
 
 ```rust
 let name = PAGES[page].0;
 lbl.set_text_fmt(format_args!("{} ({}/{})", name, nav.page + 1, N_PAGES))
-    .expect("title text");
+    .expect("LVGL text");
 ```
 
 ## Entry point

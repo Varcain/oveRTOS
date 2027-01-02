@@ -2,7 +2,7 @@
 
 Source: `apps/cpp/heap/lvgl_gallery/src/app.cpp` (both modes).
 
-The C++ port uses `ove::lvgl::*` typed wrappers for every widget and the fluent style builder for configuration. The top bar has previous and next buttons.
+The gallery uses `namespace lv = ove::lvgl;` to shorten widget names.
 
 ## Build
 
@@ -13,31 +13,38 @@ make && make run
 
 ## Page registration
 
-Each widget gets its own page builder:
+The Slider builder takes a view of the content container and creates a
+centered slider with an initial value of 50.
 
 ```cpp
-static void build_slider_page(ove::lvgl::Object parent)
+static void page_slider(lv::ObjectView p)
 {
-    auto slider = ove::lvgl::Slider(parent);
-    slider.size(200, 12).align(LV_ALIGN_CENTER);
-    slider.range(0, 100).value(42);
-    slider.on_change([](int v) { /* … */ });
+    lv::Slider::create(p)
+        .size(300, 20)
+        .range(0, 100)
+        .value(50)
+        .indicator_color(lv_palette_main(LV_PALETTE_GREEN))
+        .center();
 }
 ```
 
-The pages live in a table:
+The first six entries pair the titles with their builders. On each visit,
+`rebuild_page()` calls `pages[g_page].build(g_content)`.
 
 ```cpp
 struct Page {
     const char *name;
-    void (*build)(ove::lvgl::Object);
+    void (*build)(lv::ObjectView);
 };
 
 static const Page pages[] = {
-    { "Label",    build_label_page    },
-    { "Slider",   build_slider_page   },
-    { "Switch",   build_switch_page   },
-    /* … 22 entries total … */
+    {"Label", page_label},
+    {"Button", page_button},
+    {"Switch", page_switch},
+    {"Checkbox", page_checkbox},
+    {"Bar", page_bar},
+    {"Slider", page_slider},
+    // ...
 };
 ```
 
@@ -48,34 +55,31 @@ LVGL lock. The first page creates the counter state when observers are
 enabled. The zero-heap entry point starts graphics after the guard expires.
 
 ```cpp
-OVE_MAIN()
 {
-    if (ove_lvgl_init() != OVE_OK)
-        return;
-    {
-        lv::LvglGuard guard;
-        create_ui();
-    }
-    static ove::Thread<16384> gfx_thread(graphics_thread, nullptr,
-                                         OVE_PRIO_HIGH, "graphics");
-    ove::run();
+    lv::LvglGuard guard;
+    create_ui();
 }
 ```
 
 ## Fluent styles
 
-The style builder chains:
+The Box page chains setters directly on the container to give it a dark
+background, a white border and rounded corners.
 
 ```cpp
-button.style()
-    .background_color(0x1565c0)
-    .border_color(0x0d47a1)
-    .border_width(2)
-    .radius(8)
-    .text_color(0xffffff);
+static void page_box(lv::ObjectView p)
+{
+    lv::Box::create(p)
+        .size(200, 120)
+        .bg_color(lv_color_hex(0x1A237E))
+        .bg_opa(LV_OPA_COVER)
+        .border_color(lv_color_white())
+        .border_width(2)
+        .radius(16)
+        .pad_all(16)
+        .center();
+}
 ```
-
-Each setter returns the builder by reference and the compiler inlines the chain into a flat sequence of `lv_obj_set_style_*` calls — no per-link overhead beyond what the underlying LVGL setter would cost on its own.
 
 ## Image assets
 

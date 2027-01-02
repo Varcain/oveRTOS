@@ -1,26 +1,45 @@
 # LVGL Gallery
 
-A one-widget-per-page tour of every wrapped LVGL widget in oveRTOS. Top nav bar walks through the pages; each page exercises one widget type at full size with its typical configuration.
-
-Source: `apps/{cpp,rust,zig}/heap/lvgl_gallery/` (both modes). **No C port** — the gallery is the showcase for the typed wrappers, which the C port wouldn't add anything to.
-
-## Why no C variant
-
-The gallery's purpose is to show the binding's *ergonomics* — the fluent style builder, the typed widget hierarchy, the RAII patterns. The C source would just be a procession of `lv_*` calls indistinguishable from the upstream LVGL examples. Run the LVGL upstream demo if you want raw-C; run the gallery if you want to gauge the binding.
+Explore 22 pages of LVGL examples in [C++](cpp.md), [Rust](rust.md) or
+[Zig](zig.md). All three ports use the same page order. Each port shares
+its source in `apps/{cpp,rust,zig}/heap/lvgl_gallery/` between heap and
+zero-heap builds. There is no C port.
 
 ## Widgets covered
 
-22 widget types, one per page:
+Use `<` and `>` in the top bar to move between pages. The title shows your
+position, for example `Slider (6/22)`. Navigation wraps in both directions.
+Each visit rebuilds the page, so returning to Slider resets it to 50.
 
-- **Basics**: Object, Label, Image, Button, Image Button
-- **Inputs**: Slider, Switch, Roller, Spinbox, Keyboard
-- **Containers**: Tile View, Tab View, Window, Menu
-- **Indicators**: Bar, Arc, Spinner, LED, Meter
-- **Data**: Table, Chart, Calendar, List
-
-The list tracks what's wrapped in `bindings/cpp/ove/lvgl.hpp` — if a widget is missing here, it's missing from the binding.
+| Page | Title | What to look for |
+| ---: | --- | --- |
+| 1 | Label | A “Hello, oveRTOS!” greeting |
+| 2 | Button | A button that toggles when pressed |
+| 3 | Switch | A switch that starts on |
+| 4 | Checkbox | “Enable option” starts checked |
+| 5 | Bar | A blue progress bar updated by a timer |
+| 6 | Slider | A green slider with a range of 0 to 100 |
+| 7 | Arc | An orange arc updated by a timer |
+| 8 | Spinner | A spinning segment |
+| 9 | Led | A blinking red indicator |
+| 10 | Dropdown | Four colors with Blue selected |
+| 11 | Roller | Days of the week, four rows visible |
+| 12 | Spinbox | Four digits with two decimal places |
+| 13 | Text+Kbd | A single-line text area and an on-screen keyboard |
+| 14 | Chart | A scrolling line chart with 60 points |
+| 15 | Table | The language, compiled LVGL version and RTOS label |
+| 16 | List | Settings, About, Help and Quit buttons |
+| 17 | Image | A badge generated from a PNG |
+| 18 | Canvas | An RGB565 gradient, 64 × 64 pixels in C++ and Zig, 32 × 32 in Rust |
+| 19 | Calendar | April 2026 with the 13th set as today |
+| 20 | Msgbox | Press **Show Msgbox** to open a dialog with a close button |
+| 21 | Box | A rounded container with a white border |
+| 22 | Tabview | Two tabs with separate content labels |
 
 ## Running it
+
+Choose a port. The bare target selects the heap build. Append `_heap` to
+select it explicitly or `_zh` for zero-heap.
 
 ```bash
 # C++ port
@@ -36,7 +55,8 @@ make qemu.freertos.lvgl_gallery_zig
 make && make run
 ```
 
-On embedded targets (`qemu.freertos.lvgl_gallery_cpp`, `stm32f746.freertos.lvgl_gallery_cpp`, etc.) the build is identical — the same gallery code lights up the QEMU framebuffer or the Discovery board's display.
+For the STM32F746G Discovery, replace `qemu` with `stm32f746` in the
+configuration target, for example `make stm32f746.freertos.lvgl_gallery_cpp`.
 
 On Zephyr, the gallery reserves a dedicated 96 KiB static LVGL pool to
 cover page transitions such as Table to List. This costs 80 KiB more RAM
@@ -47,20 +67,10 @@ before rebuilding.
 
 ## Live demo
 
-The gallery's browser demos are not yet built for the docs site: [C++](demo:freertos/lvgl_gallery_cpp_heap){:target="_blank"} · [Rust](demo:freertos/lvgl_gallery_rust_heap){:target="_blank"} · [Zig](demo:freertos/lvgl_gallery_zig_heap){:target="_blank"}.
+The gallery's browser demos are not yet built for the docs site. [C++](demo:freertos/lvgl_gallery_cpp_heap){:target="_blank"} · [Rust](demo:freertos/lvgl_gallery_rust_heap){:target="_blank"} · [Zig](demo:freertos/lvgl_gallery_zig_heap){:target="_blank"}.
 
 ## Per-language walkthroughs
 
-- [C++](cpp.md) — `ove::lvgl::*` typed wrappers, fluent style builder
-- [Rust](rust.md) — safe wrappers and LVGL pool-backed widget storage
+- [C++](cpp.md) — `ove::lvgl::*` typed wrappers, chained widget setters
+- [Rust](rust.md) — text formatting and LVGL canvas storage
 - [Zig](zig.md) — guarded UI setup and runtime page selection
-
-## What to read it for
-
-The gallery is the easiest way to:
-
-- See **every wrapped widget** and the canonical way to configure it in your language of choice.
-- Compare **API ergonomics** across the three high-level bindings on identical functionality.
-- Find **starter code** to copy — each page is a complete widget instantiation.
-
-If you want to know whether oveRTOS's binding exposes a particular LVGL feature, search this app first. If you can build it here, you can build it in your own app.
