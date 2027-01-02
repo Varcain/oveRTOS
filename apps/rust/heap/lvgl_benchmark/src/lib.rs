@@ -21,6 +21,7 @@ use ove::lvgl::{
     Spinbox, Style, Styleable, Switch, Table, Tabview, Textarea,
 };
 use ove::{Priority, SharedCell, Thread};
+use perf_ffi::lv_pct;
 
 // =========================================================================
 //  Perf FFI — thin `#[allow(unsafe_code)]` glue for app-private C helpers
@@ -29,9 +30,9 @@ use ove::{Priority, SharedCell, Thread};
 #[allow(unsafe_code)]
 mod perf_ffi {
     //! Narrow FFI boundary for the app-private benchmark perf subject,
-    //! image assets, and the slideshow state machine. Safe callers use
-    //! the `pub fn` helpers below; the `unsafe extern "C"` blocks and
-    //! trampolines stay confined to this module.
+    //! image assets, percentage sizes, and the slideshow state machine.
+    //! Safe callers use the helpers below. The `unsafe extern "C"` blocks
+    //! and trampolines stay confined to this module.
 
     use super::{PerfMetrics, SCENE, SCENES};
     use core::ffi::c_void;
@@ -47,6 +48,11 @@ mod perf_ffi {
 
         fn benchmark_get_perf_subject() -> *mut ove::ffi::lv_subject_t;
         fn benchmark_extract_perf_metrics(info: *const c_void, out: *mut PerfMetrics);
+    }
+
+    pub(super) fn lv_pct(x: i32) -> i32 {
+        // SAFETY: LVGL clamps and encodes the integer without accessing widget state.
+        unsafe { ove::ffi::lv_pct(x) }
     }
 
     pub fn logo_rgb() -> ImageSrc<'static> {
@@ -258,15 +264,6 @@ fn rnd_next(min: i32, max: i32) -> i32 {
 // =========================================================================
 //  Coordinate helpers
 // =========================================================================
-
-const fn lv_pct(x: i32) -> i32 {
-    const PCT_FLAG: i32 = (1 << 29) | (1 << 30);
-    if x < 0 {
-        (1000 - x) | PCT_FLAG
-    } else {
-        x | PCT_FLAG
-    }
-}
 
 fn lv_dpx(n: i32) -> i32 {
     let dpi = lvgl::display::dpi();
@@ -967,6 +964,9 @@ fn summary_create() {
     scr.pad_left(0).pad_right(0);
 
     let table = Table::create(scr);
+    let font = lvgl::font_montserrat_14();
+    table.set_style_text_font(font, PART_MAIN);
+    table.set_style_text_font(font, PART_ITEMS);
     table.width(lv_pct(100));
     table.max_height(lv_pct(100), PART_MAIN);
     table.add_flag(LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
