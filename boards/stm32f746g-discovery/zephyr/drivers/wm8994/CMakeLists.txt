@@ -4,5 +4,7 @@
 #
 # This file is part of oveRTOS.
 
-zephyr_library()
-zephyr_library_sources_ifdef(CONFIG_AUDIO_CODEC_WM8994 wm8994.c)
+if(CONFIG_AUDIO_CODEC_WM8994)
+    zephyr_library()
+    zephyr_library_sources(wm8994.c)
+endif()

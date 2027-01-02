@@ -1,0 +1,25 @@
+# Copyright (C) 2027 Kamil Lulko <kamil.lulko@gmail.com>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of oveRTOS.
+
+mainmenu "Zephyr Kernel Configuration"
+
+# Keep a private 512-byte FatFs data window per open file to avoid repeatedly
+# recycling the volume cache under SQLite. Store the resulting FIL pool in
+# CPU-only DTCM. The SDMMC driver owns a separate DMA-safe staging buffer.
+configdefault FS_FATFS_TINY
+	default n
+
+configdefault FS_FATFS_FILE_POOL_DTCM
+	default y
+
+# Zephyr's userspace kobject gperf table varies with absolute object addresses.
+# Fifty percent covers every supported profile (the worst observed final table
+# was 1.23x its prebuilt estimate) without letting the default 100% reserve push
+# BSS across an MPU alignment boundary. The linker fails closed on overflow.
+configdefault KOBJECT_DATA_AREA_RESERVE_EXTRA_PERCENT
+	default 50
+
+source "Kconfig.zephyr"
