@@ -71,7 +71,7 @@ if(OVE_UART OR OVE_SPI OR OVE_I2C OR OVE_NET OR OVE_ASYNC_NET OR OVE_I2S)
     ove_add_board_sources(src/bus_msp_init.c)
 endif()
 
-if(OVE_AUDIO OR (OVE_LINUX AND OVE_LINUX_DEV AND OVE_FT5336))
+if(OVE_AUDIO OR OVE_FT5336)
     ove_add_compile_definitions(OVE_F746_SHARED_I2C3)
     ove_add_board_sources(src/f746_i2c3.c)
 endif()

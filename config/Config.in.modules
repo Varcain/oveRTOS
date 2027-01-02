@@ -501,6 +501,8 @@ config OVE_LINUX_DEV_INPUT_DASHBOARD
 
 config OVE_FT5336
     bool "FT5336 capacitive touch controller (STM32F746-Discovery)"
+    # AN521 lacks the display dimensions used to validate touch coordinates.
+    depends on !OVE_BOARD_QEMU_MPS2_AN521
     default n
     select OVE_I2C
     help

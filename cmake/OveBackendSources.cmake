@@ -29,7 +29,7 @@ if(OVE_LVGL)
         "${OVE_DIR}/src/ove_lvgl_canvas.c"
         "${OVE_DIR}/src/ove_lvgl_assert.c")
 endif()
-_ove_append_modules("${OVE_DIR}/src/ove" PM UART SPI I2C I2S FB)
+_ove_append_modules("${OVE_DIR}/src/ove" PM UART SPI I2C I2S FB FT5336)
 # NuttX AN500 Linux needs the strong qemu_fb.c alone.
 if(OVE_FB AND NOT (OVE_RTOS STREQUAL "nuttx" AND OVE_BOARD_QEMU_MPS2_AN500 AND OVE_LINUX))
     list(APPEND OVE_BACKEND_SOURCES "${OVE_DIR}/src/ove_fb_stub.c")

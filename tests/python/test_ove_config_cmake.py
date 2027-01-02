@@ -117,6 +117,21 @@ class FirmwareConfigTest(unittest.TestCase):
             "backends/nuttx/nuttx_lvgl.c", "backends/nuttx/nuttx_irq.c",
         ])
 
+    def test_ft5336_without_linux_devices(self):
+        engines = ("freertos", "nuttx", "zephyr")
+        for rtos, zero, linux, touch in product(engines, (False, True), (False, True), (False, True)):
+            with self.subTest(rtos=rtos, zero=zero, linux=linux, touch=touch):
+                result = evaluate({
+                    f"CONFIG_OVE_RTOS_{rtos.upper()}": True, f"CONFIG_OVE_BOARD_{STM}": True,
+                    "CONFIG_OVE_ZERO_HEAP": zero, "CONFIG_OVE_LINUX": linux,
+                    "CONFIG_OVE_I2C": True, "CONFIG_OVE_FT5336": touch,
+                })
+                sources = result["OVE_BACKEND_SOURCES"]
+                self.assertIn("src/ove_i2c.c", sources)
+                self.assertEqual(sources.count("src/ove_ft5336.c"), int(touch))
+                self.assertNotIn("LXP_ENABLE_TOUCH=1", result["definitions"])
+                self.assertNotIn("LXP_ENABLE_DEV_INPUT=1", result["definitions"])
+
     def test_profiles(self):
         for rtos, board, profile in product(("freertos", "nuttx", "zephyr"), (STM, AN500, AN521), PROFILES):
             with self.subTest(rtos=rtos, board=board, profile=profile):
@@ -138,7 +153,7 @@ class FirmwareConfigTest(unittest.TestCase):
         if profile == "zero" and rtos != "zephyr":
             sources.append(COMMON + "ove_heap_lock.c")
         if profile == "display":
-            sources.append("src/ove_fb.c")
+            sources += ["src/ove_fb.c", "src/ove_ft5336.c"]
             if (rtos, board) != ("nuttx", AN500):
                 sources.append("src/ove_fb_stub.c")
         sources.append(backend + "thread.c")
@@ -169,7 +184,7 @@ class FirmwareConfigTest(unittest.TestCase):
                 dma = (f"drivers/{rtos}/stm32f7/stm32f7_dma2d.c" if board == STM and rtos != "freertos"
                        else COMMON + "ove_hal_dma2d.c")
                 sources += ["DEV", COMMON + "lxp_ove_display_adapter.c", "DEV_FB", "DEV_DMA2D",
-                            dma, "DEV_INPUT", "src/ove_ft5336.c"]
+                            dma, "DEV_INPUT"]
             if profile == "pointer":
                 self.assertEqual(result["OVE_LINUX_DEV_INPUT_DASHBOARD"], ["ON"])
                 definitions += ["LXP_ENABLE_DEV=1", "LXP_ENABLE_DEV_INPUT=1",

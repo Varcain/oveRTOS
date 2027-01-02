@@ -120,6 +120,16 @@ class BoardKconfigTest(unittest.TestCase):
         self.kconf.syms["OVE_RTOS_NUTTX"].set_value(2)
         self.assertEqual(self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN521"].visibility, 0)
 
+    def test_ft5336_requires_display_dimensions(self):
+        self.kconf.syms["OVE_RTOS_ZEPHYR"].set_value(2)
+        self.kconf.syms["OVE_FT5336"].set_value(2)
+        self.assertEqual(self._sym("OVE_BOARD_NAME"), "stm32f746g-discovery")
+        self.assertEqual(self._sym("OVE_FT5336"), "y")
+        self.assertEqual(self._sym("OVE_I2C"), "y")
+        self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN521"].set_value(2)
+        self.assertEqual(self._sym("OVE_BOARD_NAME"), "qemu-mps2-an521")
+        self.assertEqual(self._sym("OVE_FT5336"), "n")
+
     def test_board_kconfig_attributes(self):
         self.kconf.syms["OVE_BOARD_QEMU_MPS2_AN500"].set_value(2)
         self.assertEqual(self._sym("OVE_SIM"), "y")
