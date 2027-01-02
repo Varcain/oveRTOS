@@ -353,11 +353,18 @@ OVE_NODISCARD int ove_fs_unlink(const char *path);
  */
 OVE_NODISCARD int ove_fs_rename(const char *old_path, const char *new_path);
 
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+#endif
 /** @brief Query metadata for a path without opening it. */
 OVE_NODISCARD int ove_fs_stat(const char *path, struct ove_fs_stat *out_stat);
 
 /** @brief Query allocation statistics for the currently mounted volume. */
 OVE_NODISCARD int ove_fs_statvfs(struct ove_fs_statvfs *out_stat);
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 /** @brief Create a directory. */
 OVE_NODISCARD int ove_fs_mkdir(const char *path);
@@ -466,6 +473,10 @@ OVE_NODISCARD static inline int ove_fs_rename(const char *old_path, const char *
 	(void)new_path;
 	return OVE_ERR_NOT_SUPPORTED;
 }
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+#endif
 OVE_NODISCARD static inline int ove_fs_stat(const char *path, struct ove_fs_stat *out_stat)
 {
 	(void)path;
@@ -477,6 +488,9 @@ OVE_NODISCARD static inline int ove_fs_statvfs(struct ove_fs_statvfs *out_stat)
 	(void)out_stat;
 	return OVE_ERR_NOT_SUPPORTED;
 }
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 OVE_NODISCARD static inline int ove_fs_mkdir(const char *path)
 {
 	(void)path;

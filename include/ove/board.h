@@ -53,6 +53,10 @@ OVE_NODISCARD int ove_board_init(void);
  */
 const char *ove_board_name(void);
 
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+#endif
 /**
  * @brief Return a pointer to the current board's descriptor structure.
  *
@@ -63,6 +67,9 @@ const char *ove_board_name(void);
  *         descriptor is registered.
  */
 const struct ove_board_desc *ove_board_desc(void);
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #else /* !CONFIG_OVE_BOARD */
 
@@ -74,10 +81,17 @@ static inline const char *ove_board_name(void)
 {
 	return "unknown";
 }
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+#endif
 static inline const struct ove_board_desc *ove_board_desc(void)
 {
 	return (const struct ove_board_desc *)0;
 }
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #endif /* CONFIG_OVE_BOARD */
 

@@ -132,6 +132,16 @@ endfunction()
 # --- C++ test target ---
 ove_add_cpp_variant(ove_test_cpp)
 
+# Compile the C headers as C++ with both declarations and disabled stubs.
+foreach(target IN ITEMS ove_cpp_shadow ove_cpp_shadow_stubs)
+    add_library(${target} OBJECT header_shadow.cpp)
+    target_include_directories(${target} PRIVATE
+        ${OVE_INCLUDE} ${OVE_ROOT}/tests ${POSIX_CORE_DIR}/include)
+    target_compile_options(${target} PRIVATE -Werror=shadow)
+    add_dependencies(ove_test_cpp ${target})
+endforeach()
+target_compile_definitions(ove_cpp_shadow_stubs PRIVATE OVE_TEST_STUBS)
+
 # --- Coverage variant — gcov instrumentation for the `coverage` target. ---
 # See tests/CMakeLists.txt for why we build a second zero-heap twin — the
 # *_init() static-storage paths would otherwise never be exercised.
